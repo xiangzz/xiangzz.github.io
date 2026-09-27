@@ -346,45 +346,157 @@ public class Person {
             </div>
         </section>
 
-        <!-- Slide 52: Java Module System -->
+        <!-- Slide 52: Why Modules - When Access Modifiers Fall Short -->
         <section class="slide">
             <div class="slide-content">
-                <h2>模块系统 (*)</h2>
-                <p>从Java 9开始，引入了<strong>模块系统</strong>，旨在解决大型应用中依赖关系复杂、类路径混乱的问题。</p>
+                <h2>为什么需要模块：当 public 力不从心 (*)</h2>
+                <p>你已经会用 <code>private</code> 把<strong>字段</strong>藏进类里。那项目变大、分成多个包之后，一个<strong>类</strong>想藏起来怎么办？</p>
+                <h3>场景：学生管理系统里的学号生成器</h3>
+                <pre><code class="language-java">// school/util/IdGenerator.java：内部工具，学号只该由报名流程统一发
+package school.util;
+
+public class IdGenerator {              // 为什么只能 public？往下看
+    private static int count = 0;       // 字段藏得住：private 没问题
+    public static String next() {
+        return "S" + String.format("%03d", ++count);
+    }
+}
+
+// school/manager/StudentManager.java：对外提供报名功能
+package school.manager;
+import school.util.IdGenerator;         // 跨包调用 → IdGenerator 必须 public
+
+public class StudentManager {
+    public static String enroll(String name) {
+        return name + " -> " + IdGenerator.next();   // 报名时统一发学号
+    }
+}</code></pre>
+                <p>逐个排查四种修饰符，会发现一个更尴尬的事实：<code>private</code> 和 <code>protected</code> <strong>根本不允许修饰顶级类</strong>；能用的只有 <code>default</code>（仅同包可见，跨包就废）和 <code>public</code>（对全项目开放）——<strong>还是只剩 <code>public</code> 一条路</strong>。</p>
+                <pre><code class="language-java">// 于是项目里任何代码都能绕过 StudentManager 直接发学号：
+String id = IdGenerator.next();   // 编译通过！学号规则形同虚设
+// 而且日后想改学号规则时，根本查不清还有谁在直接调它</code></pre>
+                <p class="conclusion">症结：访问控制的最小粒度是"类"。<code>private</code> 藏得住字段，却藏不住类；<code>public</code> 一旦跨包就等于对全项目开放。Java 缺一个"仅部分包可见"的中间档。</p>
+            </div>
+        </section>
+
+        <!-- Slide 52-1: How Modules Fix It -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>模块怎么补上这个洞 (*)</h2>
+                <p>在项目源码根目录放一个 <code>module-info.java</code>，只导出 <code>manager</code> 包：</p>
+                <pre><code class="language-java">// school/src/module-info.java
+module school {
+    exports school.manager;   // 只开这一扇门
+    // school.util 没写 exports → IdGenerator 对外彻底不可见
+}</code></pre>
+                <pre><code class="language-java">// 别人的项目再想直接用你的学号生成器：
+import school.util.IdGenerator;
+// 编译直接报错：
+// 错误: 程序包 school.util 不可见
+//      (该包位于模块 school 中，但未被导出)</code></pre>
                 <div class="concept-comparison">
                     <div class="concept-item">
                         <h4>模块化之前</h4>
-                        <p>所有依赖（JAR包）都放在类路径上，导致：</p>
-                        <ul>
-                            <li><strong>强封装性缺失</strong>: 无法隐藏不应暴露的包。</li>
-                            <li><strong>依赖关系模糊</strong>: 难以清晰地了解项目依赖。</li>
-                            <li><strong>巨大的运行时</strong>: 即使只用到一小部分功能，也需引入整个JAR包。</li>
-                        </ul>
+                        <p>跨包只能 <code>public</code>，而 <code>public</code> = 对整个项目开放，内部工具被迫"裸奔"。</p>
                     </div>
                     <div class="concept-item">
                         <h4>模块化之后</h4>
-                        <p>通过 <code>module-info.java</code> 文件明确定义模块边界：</p>
-                        <ul>
-                            <li><code>requires</code>: 声明依赖哪些其他模块。</li>
-                            <li><code>exports</code>: 声明将哪些包暴露给其他模块使用。</li>
-                        </ul>
-                        <p>这带来了更好的封装性、更清晰的依赖和更小的运行时镜像。</p>
+                        <p>封装从"类级"升到"模块级"：<code>private</code> 管类内，跨包靠 <code>public</code>，出模块只认 <code>exports</code>。</p>
                     </div>
                 </div>
+                <p class="conclusion">模块只是给"包的集合"加了一道带门禁的墙。JDK 当年就因 <code>sun.misc.Unsafe</code> 等 public 内部类被用得不敢删，才在 Java 9 修了这堵墙。</p>
+            </div>
+        </section>
 
-                <h3>module-info.java 示例</h3>
+        <!-- Slide 52-1b: Minimal Working Example -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>五分钟上手：把项目变成模块 (*)</h2>
+                <pre><code class="language-bash">src/
+├── module-info.java                    # ① 模块描述文件，必须放在源码根目录
+├── school/manager/StudentManager.java  # 对外功能
+└── school/util/IdGenerator.java        # 内部工具</code></pre>
+                <pre><code class="language-java">// ② module-info.java
+module school {
+    exports school.manager;   // 只导出 manager 包
+}
+// 注：String、ArrayList 所在的 java.base 模块默认可用；
+// 以后用到其他模块（如 java.sql）时，才需要用 requires 登记。</code></pre>
+                <pre><code class="language-java">// ③ Java 代码本身没有任何新语法（文件头部与第 1 页相同）
+package school.manager;
+import school.util.IdGenerator;
+
+public class StudentManager {
+    public static void main(String[] args) {
+        System.out.println(enroll("小明"));   // 小明 -> S001
+    }
+    public static String enroll(String name) {
+        return name + " -> " + IdGenerator.next();
+    }
+}</code></pre>
+                <pre><code class="language-bash"># ④ 编译 &amp; 运行
+javac -d out src/module-info.java src/school/manager/*.java src/school/util/*.java
+java -p out -m school/school.manager.StudentManager
+#     └─ 模块路径        └─ 模块名/主类</code></pre>
+                <p class="conclusion">核心动作只有两个：<code>exports</code> 是"开门给别人用"，<code>requires</code> 是"登记我要用谁"。</p>
+            </div>
+        </section>
+
+        <!-- Slide 52-2: Module Directives -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>常用模块指令 (*)</h2>
+                <p>除了 <code>requires</code> 和 <code>exports</code>，<code>module-info.java</code> 还提供了几个更精细的指令：</p>
+                <ul>
+                    <li><code>requires transitive 模块名;</code> —— <strong>传递依赖</strong>：谁依赖我的模块，就自动可以读我所依赖的这个模块。</li>
+                    <li><code>exports 包名 to 模块A, 模块B;</code> —— <strong>定向导出</strong>：只对指定模块开放，其他模块不可见。</li>
+                    <li><code>opens 包名 to 模块A;</code> —— <strong>反射开放</strong>：允许指定模块在<strong>运行期通过反射</strong>访问该包（第 12 讲反射会再次遇到它）。</li>
+                    <li><code>uses 服务接口;</code> 与 <code>provides 服务接口 with 实现类;</code> —— <strong>服务加载</strong>：配合 <code>ServiceLoader</code> 实现可插拔的 SPI 解耦。</li>
+                </ul>
                 <pre><code class="language-java">// module-info.java
 module com.example.features {
-    // 声明依赖模块
-    requires java.sql;
-    requires com.google.gson; // 第三方库（自动模块名）
+    requires transitive java.sql;            // 传递依赖
 
-    // 导出对外可用的包
-    exports com.example.features.api;
-    exports com.example.features.core;
+    exports com.example.features.api;        // 对所有模块导出
+    exports com.example.features.internal    // 定向导出
+        to com.example.test;
+
+    opens   com.example.features.model       // 反射开放（ORM 框架需要）
+        to org.hibernate.orm.core;
 }
 </code></pre>
-                <p class="conclusion">核心语义：<code>requires</code> 声明依赖；<code>exports</code> 控制对外可见包。未导出的包默认对其他模块不可访问。</p>
+                <p class="conclusion">一句话区分：<code>exports</code> 是"编译期可见"，<code>opens</code> 是"运行期反射可见"。同一个包可以既 export 又 open。</p>
+            </div>
+        </section>
+
+        <!-- Slide 52-3: Module Types & Common Confusions -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>三种模块与常见混淆 (*)</h2>
+                <p>引入模块系统后，项目里的所有代码都会被归入三种模块之一：</p>
+                <ul>
+                    <li><strong>具名模块（Named）:</strong> 自带 <code>module-info.java</code>，完全遵循模块规则。</li>
+                    <li><strong>自动模块（Automatic）:</strong> 没有模块描述的普通 JAR 放上模块路径，自动导出并开放所有包——你用的第三方库大多属于这一类。</li>
+                    <li><strong>未命名模块（Unnamed）:</strong> 仍留在类路径上的类，等价于"模块化之前"的世界，可以读到所有具名模块导出的包。</li>
+                </ul>
+                <div class="concept-comparison">
+                    <div class="concept-item">
+                        <h4>类路径 classpath（-cp）</h4>
+                        <ul>
+                            <li>JAR 平铺，缺类要到运行时才暴露（<code>NoClassDefFoundError</code>）。</li>
+                            <li>第 1 讲命令行中编译运行用的就是它。</li>
+                        </ul>
+                    </div>
+                    <div class="concept-item">
+                        <h4>模块路径 module-path（-p）</h4>
+                        <ul>
+                            <li>启动时解析模块依赖图，缺失或冲突<strong>立刻报错</strong>。</li>
+                            <li>错误发现得更早，但对生态兼容性要求更高。</li>
+                        </ul>
+                    </div>
+                </div>
+                <p class="warning">面试高频混淆：<strong>JPMS 模块 ≠ Maven 多模块</strong>。前者是语言级模块（module-info.java，管封装与可见性），后者是构建级模块（聚合 POM 拆分工程，管构建与依赖管理），两者互补而非替代。</p>
+                <p class="conclusion">当前主流业务项目仍以 Maven + 类路径为主，模块系统属于加分项——理解概念、能应对面试追问即可。</p>
             </div>
         </section>
 

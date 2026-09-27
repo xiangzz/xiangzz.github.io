@@ -1,7 +1,7 @@
 # 面试考点对照：5-oop-5-features
 
 - 课程页面：../5-oop-5-features.html
-- 主要目标：围绕“封装/继承/多态 + 接口/抽象类 + Object 基础方法”组织面试问答
+- 主要目标：围绕“封装/继承/多态 + 接口/抽象类 + Object 基础方法”组织面试问答（含模块系统选学内容）
 
 ## 面向对象三大特征（摘录）
 
@@ -83,4 +83,34 @@
 
 - `equals()` 相等，则 `hashCode()` 必须相等
 - `hashCode()` 相等，不代表 `equals()` 一定相等
+
+## 模块系统（摘录）
+
+### 什么是 Java 模块系统（JPMS）？解决了什么问题？
+
+- Java 9 正式引入（Project Jigsaw），核心是 `module-info.java` 描述文件
+- 解决三个痛点：
+  - 强封装缺失：以前 `public` 等于对整个类路径可见，无法隐藏内部实现包
+  - 依赖不透明：JAR 平铺在 classpath 上，缺类要到运行时才暴露
+  - 运行时臃肿：无法按需裁剪 JDK
+- 核心语义：`requires` 声明依赖，`exports` 控制对外可见包，未导出的包外部不可访问
+
+### exports 和 opens 有什么区别？
+
+- `exports`：编译期即可直接访问（普通 import 调用）
+- `opens`：只在运行期开放给反射（`setAccessible`），编译期并不能因此直接访问
+- 框架（Spring、Hibernate 等）大量依赖反射，所以常见 `opens ... to ...` 定向开放
+
+### classpath 和 module-path 有什么区别？
+
+- classpath（-cp）：JAR 平铺，类缺失等到运行时才报 `NoClassDefFoundError`
+- module-path（-p）：启动即解析模块依赖图，缺失或冲突立刻失败，错误发现前移
+- 同一 JAR 放不同路径身份不同：普通 JAR 放模块路径是自动模块（自带 module-info 的则是具名模块），放类路径属于未命名模块
+
+### JPMS 模块和 Maven 模块是一回事吗？（高频陷阱）
+
+- 不是一回事：
+  - JPMS 是语言级模块：`module-info.java`，解决运行期封装与可见性
+  - Maven 模块是构建级模块：聚合/父子 POM 拆分工程，解决构建与依赖管理
+- 实践关系：两者互补而非替代；多数业务项目只用 Maven + classpath 也能正常工作
 
