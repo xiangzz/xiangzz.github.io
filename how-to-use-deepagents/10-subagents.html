@@ -113,7 +113,7 @@
                     </div>
                 </div>
                 <div class="warning">
-                    <strong>关于默认子代理：</strong>Deep Agents 会自动添加一个 <code>general-purpose</code> 子代理（具有文件系统工具），除非你已经提供了一个同名的子代理。要禁用它，设置 <code>general_purpose_subagent.enabled = False</code>，而不是用 <code>excluded_middleware</code>。
+                    <strong>关于默认子代理：</strong>Deep Agents 会自动添加一个 <code>general-purpose</code> 子代理（具有文件系统工具），除非你已经提供了一个同名的子代理。要禁用它，设置 <code>generalPurposeSubagent.enabled: false</code>（在 harness profile 中），而不是用 <code>excludedMiddleware</code>。
                 </div>
             </div>
         </section>
@@ -122,7 +122,7 @@
         <section class="slide">
             <div class="slide-content">
                 <h2>SubAgent 字段</h2>
-                <h4>字典方式定义子代理时，有 3 个必填字段和 7 个可选字段</h4>
+                <h4>字典方式定义子代理时，有 3 个必填字段和 8 个可选字段</h4>
                 <table>
                     <thead>
                         <tr><th>字段</th><th>必填</th><th>说明</th></tr>
@@ -141,7 +141,12 @@
                         <tr>
                             <td><code>systemPrompt</code></td>
                             <td>是</td>
-                            <td>子代理的指令，不继承主代理的提示词</td>
+                            <td>子代理的指令，不继承主代理的提示词。使用 <code>mode: "fork"</code> 时可省略</td>
+                        </tr>
+                        <tr>
+                            <td><code>mode</code></td>
+                            <td>否</td>
+                            <td><code>"isolated"</code>（默认，只看任务描述）或 <code>"fork"</code>（继承父代理的完整对话历史与状态）</td>
                         </tr>
                         <tr>
                             <td><code>tools</code></td>
@@ -151,7 +156,7 @@
                         <tr>
                             <td><code>model</code></td>
                             <td>否</td>
-                            <td>覆盖主代理模型。可传字符串如 <code>"openai:gpt-5.4"</code>（<code>"provider:model"</code> 格式）或 LangChain 聊天模型对象（如 <code>await initChatModel("gpt-5.4")</code>）。默认从主代理继承。</td>
+                            <td>覆盖主代理模型。可传字符串如 <code>"deepseek:deepseek-flash"</code>（<code>"provider:model"</code> 格式）或 <code>ChatDeepSeek</code> 实例。默认从主代理继承。</td>
                         </tr>
                         <tr>
                             <td><code>middleware</code></td>
@@ -182,6 +187,49 @@
                 </table>
                 <div class="key-point">
                     <strong>继承规则：</strong><code>tools</code> 和 <code>model</code> 默认从主代理继承；<code>systemPrompt</code>、<code>middleware</code>、<code>skills</code> 则不继承，必须显式定义。记清楚哪些会自动继承，哪些需要手动设置。
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================== Slide 6.5: Forked subagents ==================== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>Fork 子代理</h2>
+                <h4>让子代理继承父代理的完整对话，而不是只看一段任务描述</h4>
+                <p>默认的 <code>mode: "isolated"</code> 子代理只能看到你在 <code>task</code> 里写的任务描述。如果子任务需要完整的上下文（例如“接着刚才的讨论继续”），把它设为 <code>mode: "fork"</code>——子代理会继承父代理的对话历史和状态，同时仍然拥有独立的执行线程。</p>
+                <pre><code class="language-javascript">import { createDeepAgent } from "deepagents";
+
+const agent = createDeepAgent({
+  model: "deepseek:deepseek-v4-pro",
+  subagents: [
+    {
+      name: "reviewer",
+      description: "基于完整对话上下文做代码审查",
+      mode: "fork",          // 继承父代理的对话历史
+      // systemPrompt 可省略；设置时只作为追加指令
+    },
+  ],
+});</code></pre>
+                <div class="card-grid">
+                    <div class="card">
+                        <h4>isolated（默认）</h4>
+                        <ul>
+                            <li>只看到任务描述</li>
+                            <li>上下文完全隔离，token 最省</li>
+                            <li>适合独立、可并行的子任务</li>
+                        </ul>
+                    </div>
+                    <div class="card">
+                        <h4>fork</h4>
+                        <ul>
+                            <li>继承父代理的完整对话与状态</li>
+                            <li>适合需要“前情提要”的后续任务</li>
+                            <li>共享前缀更短，prompt 缓存收益更低</li>
+                        </ul>
+                    </div>
+                </div>
+                <div class="warning">
+                    <strong>注意：</strong>fork 子代理会携带父代理的完整历史，token 消耗明显高于 isolated。只在确实需要上下文时使用；<code>systemPrompt</code> 设置后是<strong>追加</strong>而非替换，会进一步缩短可缓存的共享前缀。
                 </div>
             </div>
         </section>
@@ -241,276 +289,14 @@ const researchSubagent = {
   description: "Used to research more in depth questions",  // 主 Agent 据此决定何时委派
   systemPrompt: "You are a great researcher",  // 子代理的指令，不继承主代理的提示词
   tools: [internetSearch],              // 仅限搜索工具，保持子代理专注
-  model: "google-genai:gemini-3.1-pro-preview", // 可选：覆盖主代理模型
+  model: "deepseek:deepseek-v4-pro", // 可选：子代理用更强的 V4 Pro，主代理用 Flash
 };
 
 // 3. 创建主代理，注册子代理
 const agent = createDeepAgent({
-  model: "google-genai:gemini-3.1-pro-preview",  // 主代理使用的模型
+  model: "deepseek:deepseek-flash",  // 主代理使用的模型
   subagents: [researchSubagent],  // 主 Agent 会自动获得 task 工具来委派任务
 });</code></pre>
-                <details class="provider-details">
-                    <summary><strong>各提供商完整代码（点击展开）</strong></summary>
-                    <p>以下代码与上方示例基本相同，唯一区别是 <code>model</code> 字段的值。单击提供商名称查看完整代码：</p>
-                    <details class="provider-tab">
-                        <summary>OpenAI — <code>"openai:gpt-5.4"</code></summary>
-                        <pre><code class="language-javascript">import { tool } from "langchain";
-import { TavilySearch } from "@langchain/tavily";
-import { createDeepAgent, type SubAgent } from "deepagents";
-import { z } from "zod";
-
-const internetSearch = tool(
-  async ({
-    query, maxResults = 5, topic = "general", includeRawContent = false,
-  }: {
-    query: string; maxResults?: number; topic?: "general" | "news" | "finance"; includeRawContent?: boolean;
-  }) => {
-    const tavilySearch = new TavilySearch({
-      maxResults, tavilyApiKey: process.env.TAVILY_API_KEY, includeRawContent, topic,
-    });
-    return await tavilySearch._call({ query });
-  },
-  {
-    name: "internet_search", description: "Run a web search",
-    schema: z.object({
-      query: z.string().describe("The search query"),
-      maxResults: z.number().optional().default(5),
-      topic: z.enum(["general", "news", "finance"]).optional().default("general"),
-      includeRawContent: z.boolean().optional().default(false),
-    }),
-  },
-);
-
-const researchSubagent: SubAgent = {
-  name: "research-agent",
-  description: "Used to research more in depth questions",
-  systemPrompt: "You are a great researcher",
-  tools: [internetSearch],
-  model: "openai:gpt-5.4",
-};
-const subagents = [researchSubagent];
-
-const agent = createDeepAgent({
-  model: "google-genai:gemini-3.1-pro-preview",
-  subagents,
-});</code></pre>
-                    </details>
-                    <details class="provider-tab">
-                        <summary>Anthropic — <code>"anthropic:claude-sonnet-4-6"</code></summary>
-                        <pre><code class="language-javascript">import { tool } from "langchain";
-import { TavilySearch } from "@langchain/tavily";
-import { createDeepAgent, type SubAgent } from "deepagents";
-import { z } from "zod";
-
-const internetSearch = tool(
-  async ({
-    query, maxResults = 5, topic = "general", includeRawContent = false,
-  }: {
-    query: string; maxResults?: number; topic?: "general" | "news" | "finance"; includeRawContent?: boolean;
-  }) => {
-    const tavilySearch = new TavilySearch({
-      maxResults, tavilyApiKey: process.env.TAVILY_API_KEY, includeRawContent, topic,
-    });
-    return await tavilySearch._call({ query });
-  },
-  {
-    name: "internet_search", description: "Run a web search",
-    schema: z.object({
-      query: z.string().describe("The search query"),
-      maxResults: z.number().optional().default(5),
-      topic: z.enum(["general", "news", "finance"]).optional().default("general"),
-      includeRawContent: z.boolean().optional().default(false),
-    }),
-  },
-);
-
-const researchSubagent: SubAgent = {
-  name: "research-agent",
-  description: "Used to research more in depth questions",
-  systemPrompt: "You are a great researcher",
-  tools: [internetSearch],
-  model: "anthropic:claude-sonnet-4-6",
-};
-const subagents = [researchSubagent];
-
-const agent = createDeepAgent({
-  model: "google-genai:gemini-3.1-pro-preview",
-  subagents,
-});</code></pre>
-                    </details>
-                    <details class="provider-tab">
-                        <summary>OpenRouter — <code>"openrouter:anthropic/claude-sonnet-4-6"</code></summary>
-                        <pre><code class="language-javascript">import { tool } from "langchain";
-import { TavilySearch } from "@langchain/tavily";
-import { createDeepAgent, type SubAgent } from "deepagents";
-import { z } from "zod";
-
-const internetSearch = tool(
-  async ({
-    query, maxResults = 5, topic = "general", includeRawContent = false,
-  }: {
-    query: string; maxResults?: number; topic?: "general" | "news" | "finance"; includeRawContent?: boolean;
-  }) => {
-    const tavilySearch = new TavilySearch({
-      maxResults, tavilyApiKey: process.env.TAVILY_API_KEY, includeRawContent, topic,
-    });
-    return await tavilySearch._call({ query });
-  },
-  {
-    name: "internet_search", description: "Run a web search",
-    schema: z.object({
-      query: z.string().describe("The search query"),
-      maxResults: z.number().optional().default(5),
-      topic: z.enum(["general", "news", "finance"]).optional().default("general"),
-      includeRawContent: z.boolean().optional().default(false),
-    }),
-  },
-);
-
-const researchSubagent: SubAgent = {
-  name: "research-agent",
-  description: "Used to research more in depth questions",
-  systemPrompt: "You are a great researcher",
-  tools: [internetSearch],
-  model: "openrouter:anthropic/claude-sonnet-4-6",
-};
-const subagents = [researchSubagent];
-
-const agent = createDeepAgent({
-  model: "google-genai:gemini-3.1-pro-preview",
-  subagents,
-});</code></pre>
-                    </details>
-                    <details class="provider-tab">
-                        <summary>Fireworks — <code>"fireworks:accounts/fireworks/models/qwen3p5-397b-a17b"</code></summary>
-                        <pre><code class="language-javascript">import { tool } from "langchain";
-import { TavilySearch } from "@langchain/tavily";
-import { createDeepAgent, type SubAgent } from "deepagents";
-import { z } from "zod";
-
-const internetSearch = tool(
-  async ({
-    query, maxResults = 5, topic = "general", includeRawContent = false,
-  }: {
-    query: string; maxResults?: number; topic?: "general" | "news" | "finance"; includeRawContent?: boolean;
-  }) => {
-    const tavilySearch = new TavilySearch({
-      maxResults, tavilyApiKey: process.env.TAVILY_API_KEY, includeRawContent, topic,
-    });
-    return await tavilySearch._call({ query });
-  },
-  {
-    name: "internet_search", description: "Run a web search",
-    schema: z.object({
-      query: z.string().describe("The search query"),
-      maxResults: z.number().optional().default(5),
-      topic: z.enum(["general", "news", "finance"]).optional().default("general"),
-      includeRawContent: z.boolean().optional().default(false),
-    }),
-  },
-);
-
-const researchSubagent: SubAgent = {
-  name: "research-agent",
-  description: "Used to research more in depth questions",
-  systemPrompt: "You are a great researcher",
-  tools: [internetSearch],
-  model: "fireworks:accounts/fireworks/models/qwen3p5-397b-a17b",
-};
-const subagents = [researchSubagent];
-
-const agent = createDeepAgent({
-  model: "google-genai:gemini-3.1-pro-preview",
-  subagents,
-});</code></pre>
-                    </details>
-                    <details class="provider-tab">
-                        <summary>Baseten — <code>"baseten:zai-org/GLM-5"</code></summary>
-                        <pre><code class="language-javascript">import { tool } from "langchain";
-import { TavilySearch } from "@langchain/tavily";
-import { createDeepAgent, type SubAgent } from "deepagents";
-import { z } from "zod";
-
-const internetSearch = tool(
-  async ({
-    query, maxResults = 5, topic = "general", includeRawContent = false,
-  }: {
-    query: string; maxResults?: number; topic?: "general" | "news" | "finance"; includeRawContent?: boolean;
-  }) => {
-    const tavilySearch = new TavilySearch({
-      maxResults, tavilyApiKey: process.env.TAVILY_API_KEY, includeRawContent, topic,
-    });
-    return await tavilySearch._call({ query });
-  },
-  {
-    name: "internet_search", description: "Run a web search",
-    schema: z.object({
-      query: z.string().describe("The search query"),
-      maxResults: z.number().optional().default(5),
-      topic: z.enum(["general", "news", "finance"]).optional().default("general"),
-      includeRawContent: z.boolean().optional().default(false),
-    }),
-  },
-);
-
-const researchSubagent: SubAgent = {
-  name: "research-agent",
-  description: "Used to research more in depth questions",
-  systemPrompt: "You are a great researcher",
-  tools: [internetSearch],
-  model: "baseten:zai-org/GLM-5",
-};
-const subagents = [researchSubagent];
-
-const agent = createDeepAgent({
-  model: "google-genai:gemini-3.1-pro-preview",
-  subagents,
-});</code></pre>
-                    </details>
-                    <details class="provider-tab">
-                        <summary>Ollama — <code>"ollama:devstral-2"</code></summary>
-                        <pre><code class="language-javascript">import { tool } from "langchain";
-import { TavilySearch } from "@langchain/tavily";
-import { createDeepAgent, type SubAgent } from "deepagents";
-import { z } from "zod";
-
-const internetSearch = tool(
-  async ({
-    query, maxResults = 5, topic = "general", includeRawContent = false,
-  }: {
-    query: string; maxResults?: number; topic?: "general" | "news" | "finance"; includeRawContent?: boolean;
-  }) => {
-    const tavilySearch = new TavilySearch({
-      maxResults, tavilyApiKey: process.env.TAVILY_API_KEY, includeRawContent, topic,
-    });
-    return await tavilySearch._call({ query });
-  },
-  {
-    name: "internet_search", description: "Run a web search",
-    schema: z.object({
-      query: z.string().describe("The search query"),
-      maxResults: z.number().optional().default(5),
-      topic: z.enum(["general", "news", "finance"]).optional().default("general"),
-      includeRawContent: z.boolean().optional().default(false),
-    }),
-  },
-);
-
-const researchSubagent: SubAgent = {
-  name: "research-agent",
-  description: "Used to research more in depth questions",
-  systemPrompt: "You are a great researcher",
-  tools: [internetSearch],
-  model: "ollama:devstral-2",
-};
-const subagents = [researchSubagent];
-
-const agent = createDeepAgent({
-  model: "google-genai:gemini-3.1-pro-preview",
-  subagents,
-});</code></pre>
-                    </details>
-                </details>
                 <div class="card-grid">
                     <div class="card">
                         <h4>关键点</h4>
@@ -521,18 +307,14 @@ const agent = createDeepAgent({
                         </ul>
                     </div>
                     <div class="card">
-                        <h4>各提供商 model 值</h4>
-                        <p>子代理的 <code>model</code> 字段使用 <code>"provider:model"</code> 格式。省略则继承主代理。</p>
+                        <h4>子代理模型选择</h4>
+                        <p>子代理的 <code>model</code> 字段使用 <code>"provider:model"</code> 格式，也可以直接传模型实例；省略则继承主代理。</p>
                         <table>
-                            <thead><tr><th>提供商</th><th>model 值示例</th></tr></thead>
+                            <thead><tr><th>场景</th><th>model 值示例</th></tr></thead>
                             <tbody>
-                                <tr><td>Google</td><td><code>"google-genai:gemini-3.1-pro-preview"</code></td></tr>
-                                <tr><td>OpenAI</td><td><code>"openai:gpt-5.4"</code></td></tr>
-                                <tr><td>Anthropic</td><td><code>"anthropic:claude-sonnet-4-6"</code></td></tr>
-                                <tr><td>OpenRouter</td><td><code>"openrouter:anthropic/claude-sonnet-4-6"</code></td></tr>
-                                <tr><td>Fireworks</td><td><code>"fireworks:accounts/fireworks/models/qwen3p5-397b-a17b"</code></td></tr>
-                                <tr><td>Baseten</td><td><code>"baseten:zai-org/GLM-5"</code></td></tr>
-                                <tr><td>Ollama</td><td><code>"ollama:devstral-2"</code></td></tr>
+                                <tr><td>默认（跟随主代理）</td><td>省略</td></tr>
+                                <tr><td>轻量并行任务</td><td><code>"deepseek:deepseek-flash"</code></td></tr>
+                                <tr><td>复杂推理子任务</td><td><code>"deepseek:deepseek-v4-pro"</code></td></tr>
                             </tbody>
                         </table>
                     </div>
@@ -565,7 +347,7 @@ const customSubagent = {
 
 // 3. 注册到主代理，子代理即可通过 task 工具被调用
 const agent = createDeepAgent({
-  model: "google-genai:gemini-3.1-pro-preview",
+  model: "deepseek:deepseek-flash",
   tools: [internetSearch],
   systemPrompt: researchInstructions,
   subagents: [customSubagent],
@@ -618,7 +400,7 @@ const researchSubagent = {
 };
 
 const agent = createDeepAgent({
-  model: "claude-sonnet-4-6",
+  model: "deepseek:deepseek-v4-pro",
   subagents: [researchSubagent],
 });
 
@@ -676,7 +458,7 @@ const agent = createDeepAgent({
                 </div>
                 <pre><code class="language-javascript">// 替换默认的 general-purpose 子代理（同名即覆盖内置的）
 const agent = createDeepAgent({
-  model: "google-genai:gemini-3.1-pro-preview",
+  model: "deepseek:deepseek-flash",
   tools: [internetSearch],
   subagents: [
     {
@@ -684,7 +466,7 @@ const agent = createDeepAgent({
       description: "General-purpose agent for research and multi-step tasks",
       systemPrompt: "You are a general-purpose assistant.",
       tools: [internetSearch],            // 可以自定义工具集
-      model: "openai:gpt-5.4",           // 使用不同于主代理的模型
+      model: "deepseek:deepseek-flash",           // 使用不同于主代理的模型
     },
   ],
 });</code></pre>
@@ -705,11 +487,11 @@ const agent = createDeepAgent({
   description: "Used to research more in depth questions",
   systemPrompt: "You are a great researcher",
   tools: [internetSearch],
-  model: "google-genai:gemini-3.1-pro-preview",
+  model: "deepseek:deepseek-flash",
 };
 
 const agent = createDeepAgent({
-  model: "google-genai:gemini-3.1-pro-preview",
+  model: "deepseek:deepseek-flash",
   subagents: [researchSubagent],
   name: "main-agent"          // 给主代理也命名
 });
@@ -744,12 +526,12 @@ research_subagent = {
     "description": "Used to research more in depth questions",
     "system_prompt": "You are a great researcher",
     "tools": [internet_search],
-    "model": "google-genai:gemini-3.1-pro-preview",  # 可选覆盖
+    "model": "deepseek:deepseek-flash",  # 可选覆盖
 }
 subagents = [research_subagent]
 
 agent = create_deep_agent(
-    model="google-genai:gemini-3.1-pro-preview",
+    model="deepseek:deepseek-flash",
     subagents=subagents,
     name="main-agent"
 )</code></pre>
@@ -879,7 +661,7 @@ const emailAgent = {
     description: "Reviews legal documents and contracts",
     systemPrompt: "You are an expert legal reviewer...",
     tools: [readDocument, analyzeContract],
-    model: "google-genai:gemini-3.1-pro-preview",
+    model: "deepseek:deepseek-flash",
     // 大上下文窗口，适合长文档审查
   },
   {
@@ -887,7 +669,7 @@ const emailAgent = {
     description: "Analyzes financial data and market trends",
     systemPrompt: "You are an expert financial analyst...",
     tools: [getStockPrice, analyzeFundamentals],
-    model: "gpt-5.4",
+    model: "deepseek:deepseek-v4-pro",
     // 更适合数值分析和推理
   },
 ];</code></pre>
@@ -904,10 +686,8 @@ const emailAgent = {
                     <div class="card">
                         <h4>模型覆盖格式</h4>
                         <ul>
-                            <li><code>"openai:gpt-5.4"</code></li>
-                            <li><code>"anthropic:claude-sonnet-4-6"</code></li>
-                            <li><code>"google-genai:gemini-3.1-pro-preview"</code></li>
-                            <li><code>"ollama:devstral-2"</code></li>
+                            <li><code>"deepseek:deepseek-flash"</code>（快）</li>
+                            <li><code>"deepseek:deepseek-v4-pro"</code>（强）</li>
                             <li>格式：<code>"provider:model"</code></li>
                         </ul>
                     </div>
@@ -942,7 +722,7 @@ const emailAgent = {
 ];
 
 const agent = createDeepAgent({
-  model: "google-genai:gemini-3.1-pro-preview",
+  model: "deepseek:deepseek-flash",
   systemPrompt: "You coordinate data analysis and reporting.",
   subagents,
 });</code></pre>
@@ -1011,7 +791,7 @@ const researchSubagent = {
 };
 
 const agent = createDeepAgent({
-  model: "google-genai:gemini-3.1-pro-preview",
+  model: "deepseek:deepseek-flash",
   subagents: [researchSubagent],
   contextSchema,  // 声明上下文结构
 });
@@ -1130,7 +910,7 @@ const researchSubagent = {
 };
 
 const agent = createDeepAgent({
-  model: "google-genai:gemini-3.1-pro-preview",
+  model: "deepseek:deepseek-flash",
   skills: ["/skills/main/"],              // 主代理和 GP 子代理获得这些
   subagents: [researchSubagent],          // 仅获得自己的技能路径
 });</code></pre>
@@ -1277,13 +1057,14 @@ const bigDataAgent = {
                             <li><strong>结构化输出</strong>让父代理获得可解析的 JSON</li>
                             <li>运行时上下文<strong>自动传播</strong>到所有子代理</li>
                             <li>技能继承规则：GP 子代理继承，自定义子代理不继承</li>
+                            <li><code>mode: "fork"</code> 让子代理继承父代理的完整对话历史</li>
                         </ul>
                     </div>
                     <div class="card">
                         <h4>后续章节预告</h4>
                         <ul>
                             <li><strong>异步子代理</strong>：长时间运行、并行工作流、中途取消</li>
-                            <li><strong>人机协作</strong>：interrupt_on 配置与人机交互</li>
+                            <li><strong>人机协作</strong>：interruptOn 配置与人机交互</li>
                             <li><strong>权限管理</strong>：控制子代理可以执行哪些操作</li>
                             <li><strong>内存管理</strong>：短期和长期记忆机制</li>
                             <li><strong>技能系统</strong>：为子代理加载专门的技能集</li>

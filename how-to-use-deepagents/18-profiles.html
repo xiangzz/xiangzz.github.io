@@ -16,7 +16,7 @@
             <div class="chapter-badge">第 18 章</div>
             <h1>Profiles（配置档案）</h1>
             <p>按 provider 和模型打包默认配置，让 harness 自动适配不同模型行为</p>
-            <strong>不修改 create_deep_agent 调用点，就能针对特定模型微调行为</strong>
+            <strong>不修改 createDeepAgent 调用点，就能针对特定模型微调行为</strong>
                 <div class="note" style="margin-top: 1.5rem; padding: 0.75rem 1rem; background: var(--accent-bg, #f0f4ff); border-radius: 8px; border-left: 4px solid var(--accent, #4f7cff);">
                     <strong>内置支持：</strong>Deep Agents 内置了针对 OpenAI 和 Anthropic (Claude) 模型的 harness profile，开箱即用。
                 </div>
@@ -34,7 +34,7 @@
                             <li>换了 GPT-5，回复太长——<strong>没有按模型调 system prompt</strong></li>
                             <li>Claude 不支持 execute 工具——<strong>每个调用点都要手动排除</strong></li>
                             <li>不同模型需要不同温度——<strong>散落在代码各处</strong></li>
-                            <li>想针对某模型加中间件——<strong>只能改 create_deep_agent</strong></li>
+                            <li>想针对某模型加中间件——<strong>只能改 createDeepAgent</strong></li>
                             <li>团队各用各的模型——<strong>配置没法复用</strong></li>
                         </ul>
                     </div>
@@ -59,26 +59,21 @@
         <section class="slide">
             <div class="slide-content">
                 <h2>认识 HarnessProfile</h2>
-                <h4>描述 create_deep_agent 在构造聊天模型之后应用的 prompt、工具、中间件调整</h4>
+                <h4>描述 createDeepAgent 在构造聊天模型之后应用的 prompt、工具、中间件调整</h4>
                 <p>说白了，<code>HarnessProfile</code> 就是一张<strong>"当选用某个模型时该怎么做"的清单</strong>。它不会改模型本身，而是调整 harness 的行为——追加 prompt、隐藏工具、增删中间件、配置通用子 Agent。在 JS/TS 里，它就是一个用对象字面量描述这些调整的配置对象。</p>
                 <div class="key-point">
                     <strong>卸甲：</strong>"清单"这个比喻只是为了帮助你直观理解。实际上，HarnessProfile 是一个包含 prompt、工具、中间件等配置字段的数据结构。harness 在构造 Agent 时读取它，按合并语义叠加到执行流程中。它不是一张物理清单，而是多层配置对象的运行时合并结果。
                 </div>
-                <pre><code class="language-javascript">import {
-  HarnessProfile,
-  registerHarnessProfile,
-} from "deepagents";
+                <pre><code class="language-javascript">import { registerHarnessProfile } from "deepagents";
 
-// 为 openai:gpt-5.4 注册一个专属 profile
-registerHarnessProfile(
-  "openai:gpt-5.4",
-  new HarnessProfile({
-    systemPromptSuffix: "Respond in under 100 words.", // 在 system prompt 末尾追加，限制回复长度
-    excludedTools: ["execute"],                        // 从工具集中移除 execute，防止该模型执行代码
-    excludedMiddleware: ["SummarizationMiddleware"],   // 按名称排除中间件，阻止自动摘要介入
-    generalPurposeSubagent: { enabled: false },        // 禁用通用子 Agent
-  }),
-);</code></pre>
+// 为 deepseek:deepseek-flash 注册一个专属 profile
+// 第二个参数就是普通的配置对象（HarnessProfileOptions），不需要 new
+registerHarnessProfile("deepseek:deepseek-flash", {
+  systemPromptSuffix: "Respond in under 100 words.", // 在 system prompt 末尾追加，限制回复长度
+  excludedTools: ["execute"],                        // 从工具集中移除 execute，防止该模型执行代码
+  excludedMiddleware: ["SummarizationMiddleware"],   // 按名称排除中间件，阻止自动摘要介入
+  generalPurposeSubagent: { enabled: false },        // 禁用通用子 Agent
+});</code></pre>
                 <div class="card-grid">
                     <div class="card">
                         <h4>HarnessProfile 能做什么</h4>
@@ -98,7 +93,7 @@ registerHarnessProfile(
                             <li>某模型回复过长 → 追加 <code>systemPromptSuffix</code></li>
                             <li>某模型不支持某工具 → 用 <code>excludedTools</code> 移除</li>
                             <li>某模型不需要摘要中间件 → 用 <code>excludedMiddleware</code></li>
-                            <li>不想用通用子 Agent → 设置 <code>generalPurposeSubagent.enabled = false</code></li>
+                            <li>不想用通用子 Agent → 设置 <code>generalPurposeSubagent: { enabled: false }</code></li>
                             <li>模型理解工具描述有偏差 → 覆盖描述</li>
                         </ul>
                     </div>
@@ -110,40 +105,24 @@ registerHarnessProfile(
         <section class="slide">
             <div class="slide-content">
                 <h2>中间件排除规则</h2>
-                <h4>excludedMiddleware 接受两种形式，但有些中间件不能动</h4>
-                <p>排除中间件时，你可以用<strong>中间件类</strong>精确匹配，也可以用<strong>字符串名称</strong>模糊匹配。</p>
-                <div class="card-grid cols-2">
-                    <div class="card">
-                        <h4>形式一：字符串名称</h4>
-                        <p>按 <code>AgentMiddleware.name</code> 匹配，适合内置和公共中间件。</p>
-                        <pre><code class="language-javascript">new HarnessProfile({
+                <h4>excludedMiddleware 只接受中间件名称，且有些中间件不能动</h4>
+                <p>排除中间件时，传入<strong>中间件名称字符串</strong>（即 <code>AgentMiddleware.name</code>）。TS SDK 不支持传类引用，按名称匹配已经足够覆盖内置中间件和大多数自定义中间件。</p>
+                <pre><code class="language-javascript">registerHarnessProfile("deepseek:deepseek-flash", {
   // 按中间件名称排除，适合内置和公共中间件
   excludedMiddleware: ["SummarizationMiddleware"],
 });</code></pre>
-                    </div>
-                    <div class="card">
-                        <h4>形式二：类引用</h4>
-                        <p>直接传入中间件类（构造器）进行精确匹配，适合运行时代码。</p>
-                        <pre><code class="language-javascript">import { TelemetryMiddleware } from "my-pkg/middleware.js";
-
-new HarnessProfile({
-  // 传入类本身（而非字符串），匹配精确类
-  excludedMiddleware: [TelemetryMiddleware],
-});</code></pre>
-                    </div>
-                </div>
                 <div class="warning">
                     <strong>重要限制：</strong>
                     <ul>
-                        <li>在 <code>excludedMiddleware</code> 中列出 <code>FilesystemMiddleware</code>、<code>SubAgentMiddleware</code> 或内部权限中间件会抛出 <code>Error</code>——它们是必需的基础设施</li>
+                        <li>在 <code>excludedMiddleware</code> 中列出 <code>FilesystemMiddleware</code> 或 <code>SubAgentMiddleware</code> 会在构造 Agent 时抛出 <code>Error</code>——它们是必需的基础设施</li>
                         <li>只想向模型隐藏工具而不移除中间件？用 <code>excludedTools</code> 代替</li>
-                        <li>类引用会在解析时真正 <code>import</code> 对应模块——仅在可信的本地代码或受信配置中使用</li>
-                        <li><code>SubAgentMiddleware</code>（以及 <code>task</code> 工具）仅在存在至少一个同步子 Agent 时才会被附加，因此此配置可以干净地将其排除</li>
+                        <li>要移除 <code>task</code> 工具，正确做法是把 <code>generalPurposeSubagent.enabled</code> 设为 <code>false</code>，并且不传任何同步子 Agent</li>
+                        <li>自定义中间件请给它一个稳定的 <code>name</code>，否则无法按名称排除</li>
                         <li>异步子 Agent 不受影响</li>
                     </ul>
                 </div>
                 <div class="key-point">
-                    <strong>选择原则：</strong>能用字符串就用字符串（简单安全，且可写进 JSON 配置文件），需要精确匹配自定义中间件时才用类引用。永远不要试图排除基础设施中间件。
+                    <strong>选择原则：</strong>只排除你确定不需要的中间件，基础设施中间件永远不要动。名称写错不会报错，只会静默不生效——写完最好验证一次工具/中间件是否真的消失。
                 </div>
             </div>
         </section>
@@ -156,34 +135,28 @@ new HarnessProfile({
                 <div class="card-grid">
                     <div class="card">
                         <h4>Provider 级别</h4>
-                        <p>裸 provider 名称如 <code>"openai"</code>，应用于该 provider 的所有模型。</p>
-                        <pre><code class="language-javascript">registerHarnessProfile(
-  "openai",
-  new HarnessProfile({
-    // 所有使用 OpenAI 模型的 Agent 都会追加这条指令
-    systemPromptSuffix: "Be concise.",
-  }),
-);</code></pre>
-                        <p>所有 OpenAI 模型（gpt-5.4、gpt-4o 等）都会追加 "Be concise."</p>
+                        <p>裸 provider 名称如 <code>"deepseek"</code>，应用于该 provider 的所有模型。</p>
+                        <pre><code class="language-javascript">registerHarnessProfile("deepseek", {
+  // 所有使用 DeepSeek 模型的 Agent 都会追加这条指令
+  systemPromptSuffix: "Be concise.",
+});</code></pre>
+                        <p>所有 DeepSeek 模型（deepseek-flash、deepseek-v4-pro 等）都会追加 "Be concise."</p>
                     </div>
                     <div class="card">
                         <h4>Model 级别</h4>
                         <p>完全限定的 <code>"provider:model"</code> 键，仅应用于特定模型。</p>
-                        <pre><code class="language-javascript">registerHarnessProfile(
-  "openai:gpt-5.4",
-  new HarnessProfile({
-    // 只有 gpt-5.4 会排除 execute 工具
-    excludedTools: ["execute"],
-  }),
-);</code></pre>
-                        <p>只有 openai:gpt-5.4 会排除 execute 工具。</p>
+                        <pre><code class="language-javascript">registerHarnessProfile("deepseek:deepseek-flash", {
+  // 只有 deepseek:deepseek-flash 会排除 execute 工具
+  excludedTools: ["execute"],
+});</code></pre>
+                        <p>只有 deepseek:deepseek-flash 会排除 execute 工具。</p>
                     </div>
                 </div>
                 <div class="key-point">
                     <strong>合并规则：</strong>provider 级别和 model 级别同时存在时会合并。未设置的 model 级别字段从 provider 级别继承；显式设置的 model 级别值会覆盖。在同一键下重新注册是合并而非替换。
                 </div>
                 <div class="warning">
-                    <strong>没有通配符键。</strong>想在所有 provider 上应用相同配置？需要在每个 provider 键下分别注册。Profile 专为模型相关调整设计，不依赖模型的全局调整应在 <code>create_deep_agent</code> 调用点进行。
+                    <strong>没有通配符键。</strong>想在所有 provider 上应用相同配置？需要在每个 provider 键下分别注册。Profile 专为模型相关调整设计，不依赖模型的全局调整应在 <code>createDeepAgent</code> 调用点进行。
                 </div>
             </div>
         </section>
@@ -262,40 +235,39 @@ new HarnessProfile({
         <section class="slide">
             <div class="slide-content">
                 <h2>Provider 配置档案</h2>
-                <h4>更窄的配套 API，只管模型构造参数，不影响 harness</h4>
-                <p><code>ProviderProfile</code> 和 <code>HarnessProfile</code> 是<strong>互补关系</strong>：前者管"怎么构造模型"，后者管"构造之后怎么调整 harness"。大多数场景你只需要 <code>HarnessProfile</code>。</p>
-                <pre><code class="language-javascript">import {
-  ProviderProfile,
-  registerProviderProfile,
-} from "deepagents";
-
-// 为 OpenAI 设置默认温度为 0
-registerProviderProfile(
-  "openai",
-  // initKwargs 会被转发给 initChatModel，这里设置默认温度
-  new ProviderProfile({ initKwargs: { temperature: 0 } }),
-);</code></pre>
+                <h4>控制模型构造参数——但 TS SDK 没有这个 API</h4>
+                <p>在 Python SDK 里，<code>ProviderProfile</code> 负责"怎么构造模型"（temperature、base_url、headers 等），与 <code>HarnessProfile</code> 互补。但在 <strong>TypeScript SDK 中，Provider Profile 尚未提供</strong>——官方文档明确说明它仅适用于 Python。TS 里请用下面两种方式设置模型参数。</p>
                 <div class="card-grid">
                     <div class="card">
-                        <h4>ProviderProfile 的三个字段</h4>
-                        <ul>
-                            <li><strong>initKwargs</strong>：静态初始化参数，转发给 <code>initChatModel</code></li>
-                            <li><strong>preInit</strong>：构造前运行的副作用（如凭据验证）</li>
-                            <li><strong>initKwargsFactory</strong>：运行时动态生成 kwargs（如从环境变量读 headers）</li>
-                        </ul>
+                        <h4>方式一：initChatModel</h4>
+                        <p>需要默认参数时，在构造模型时传入。</p>
+                        <pre><code class="language-javascript">import { initChatModel } from "langchain";
+import { createDeepAgent } from "deepagents";
+
+const model = await initChatModel("deepseek:deepseek-v4-pro", {
+  temperature: 0,
+});
+const agent = createDeepAgent({ model });</code></pre>
                     </div>
                     <div class="card">
-                        <h4>什么时候用 ProviderProfile</h4>
-                        <ul>
-                            <li>需要为 provider 设置默认 <code>temperature</code>、<code>max_tokens</code> 等参数</li>
-                            <li>需要在模型构造前验证 API Key</li>
-                            <li>需要从环境变量动态注入配置</li>
-                            <li>你在打包一个 provider 集成库</li>
-                        </ul>
+                        <h4>方式二：模型类实例</h4>
+                        <p>需要完全控制时，直接实例化 provider 包。</p>
+                        <pre><code class="language-javascript">import { ChatDeepSeek } from "@langchain/deepseek";
+import { createDeepAgent } from "deepagents";
+
+const agent = createDeepAgent({
+  model: new ChatDeepSeek({
+    model: "deepseek-flash",
+    temperature: 0,
+  }),
+});</code></pre>
                     </div>
                 </div>
                 <div class="warning">
-                    <strong>注意：</strong><code>ProviderProfile</code> 仅在你传递 <code>provider:model</code> 字符串时生效。如果你直接传预配置的聊天模型实例，ProviderProfile 不会被使用。
+                    <strong>常见误区：</strong><code>ProviderProfile</code> / <code>registerProviderProfile</code> 并不是 <code>deepagents</code> 包在 TS 下的导出，照着 Python 文档抄会直接 import 失败。想在 TS 里为所有模型统一参数，封装一个返回模型实例的工厂函数即可。
+                </div>
+                <div class="key-point">
+                    <strong>分工记法：</strong>"怎么造模型"用 <code>initChatModel</code> / 模型实例；"造完之后怎么调 harness"用 <code>HarnessProfile</code>。两者在 TS 里不重叠，也不会互相影响。
                 </div>
             </div>
         </section>
@@ -305,9 +277,9 @@ registerProviderProfile(
             <div class="slide-content">
                 <h2>从配置文件加载</h2>
                 <h4>用 JSON（或 YAML）管理 profile，团队协作更方便</h4>
-                <p>运行时 API（<code>HarnessProfile</code>）支持中间件实例、工厂等复杂对象，但<strong>配置文件只能存声明式数据</strong>。<code>HarnessProfileConfig</code> 就是为此而生的——它镜像了 <code>HarnessProfile</code> 的可序列化子集。</p>
+                <p>运行时 API 支持中间件实例等复杂对象，但<strong>配置文件只能存声明式数据</strong>。<code>parseHarnessProfileConfig</code> 就是为此而生的——它把一个普通的 camelCase 对象校验并转换成可注册的 profile。</p>
                 <div class="key-point" style="margin-bottom: 1rem;">
-                    <strong>便捷之处：</strong><code>registerHarnessProfile</code> 同时接受 <code>HarnessProfile</code> 和 <code>HarnessProfileConfig</code> 两种类型，因此配置文件支持的调用者不需要手动转换步骤——直接传入即可。
+                    <strong>便捷之处：</strong><code>registerHarnessProfile</code> 接受的就是普通配置对象，<code>parseHarnessProfileConfig</code> 只是额外做了校验和规范化，两者可以自然衔接。
                 </div>
                 <div class="columns">
                     <div class="column">
@@ -325,24 +297,20 @@ registerProviderProfile(
                         <h4>JS 加载代码</h4>
                         <pre><code class="language-javascript">import { readFileSync } from "node:fs";
 import {
-  HarnessProfileConfig,
+  parseHarnessProfileConfig,
   registerHarnessProfile,
 } from "deepagents";
 
-// 读取 JSON 配置并注册
+// 读取 JSON 配置，校验后注册
 const raw = readFileSync("openai.json", "utf8");
-registerHarnessProfile(
-  "openai",
-  // HarnessProfileConfig 直接接受普通对象（JSON.parse 的输出）
-  new HarnessProfileConfig(JSON.parse(raw)),
-);</code></pre>
+registerHarnessProfile("openai", parseHarnessProfileConfig(JSON.parse(raw)));</code></pre>
                     </div>
                 </div>
                 <div class="key-point">
-                    <strong>用 YAML 也行：</strong>JS 没有内置 YAML 解析器，但你可以 <code>npm install yaml</code>，把上面的 <code>JSON.parse(raw)</code> 换成 <code>parse(raw)</code>（来自 <code>yaml</code> 包）。配置文件里同样使用 camelCase 键名。
+                    <strong>用 YAML 也行：</strong>JS 没有内置 YAML 解析器，但你可以 <code>npm install yaml</code>，把 <code>JSON.parse(raw)</code> 换成 <code>YAML.parse(raw)</code>（来自 <code>yaml</code> 包）后再交给 <code>parseHarnessProfileConfig</code>。配置文件里同样使用 camelCase 键名。
                 </div>
                 <div class="key-point">
-                    <strong>双向转换：</strong><code>HarnessProfileConfig.fromHarnessProfile(...)</code> 可以把运行时 profile 导出回声明式形式。但注意：非空的 <code>extraMiddleware</code> 和匿名（未命名）的中间件类无法序列化，导出时会抛 <code>Error</code>。
+                    <strong>反向导出：</strong><code>serializeProfile(profile)</code> 可以把运行时 profile 导出成可写入 JSON/YAML 的普通对象。但注意：非空的 <code>extraMiddleware</code> 无法序列化，导出时会直接抛 <code>Error</code>。
                 </div>
             </div>
         </section>
@@ -354,28 +322,28 @@ registerHarnessProfile(
                 <h4>不是所有功能都能放进 JSON——搞清楚边界</h4>
                 <div class="comparison">
                     <div class="before">
-                        <h4>HarnessProfileConfig（可序列化）</h4>
+                        <h4>可序列化配置（JSON / YAML）</h4>
                         <ul>
                             <li>prompt 文本（<code>baseSystemPrompt</code>、<code>systemPromptSuffix</code>）</li>
                             <li>工具描述覆盖（<code>toolDescriptionOverrides</code>）</li>
                             <li>排除的工具和中间件（字符串形式）</li>
                             <li>通用子 Agent 配置（<code>enabled</code>、<code>name</code> 等）</li>
-                            <li>可以用 JSON / YAML 存储</li>
+                            <li>可以交给 <code>parseHarnessProfileConfig</code> 校验</li>
                         </ul>
                     </div>
                     <div class="after">
-                        <h4>HarnessProfile（仅运行时）</h4>
+                        <h4>仅运行时（代码注册）</h4>
                         <ul>
                             <li>中间件实例（<code>extraMiddleware</code>）</li>
-                            <li>工厂函数（<code>initKwargsFactory</code>）</li>
-                            <li>类形式的 <code>excludedMiddleware</code> 条目</li>
+                            <li>工厂函数形式的 <code>extraMiddleware</code></li>
                             <li>需要在 JS/TS 代码中注册</li>
                             <li>不能用纯 JSON 表示</li>
+                            <li>无法用 <code>serializeProfile</code> 导出</li>
                         </ul>
                     </div>
                 </div>
                 <div class="warning">
-                    <strong>常见踩坑：</strong>当你尝试导出包含 <code>extraMiddleware</code> 实例或未命名的中间件类的 profile 时，<code>fromHarnessProfile</code> 会抛出 <code>Error</code>。设计 profile 时就要考虑：哪些内容放配置文件，哪些只能在代码中注册。
+                    <strong>常见踩坑：</strong>当你尝试导出包含 <code>extraMiddleware</code> 实例的 profile 时，<code>serializeProfile</code> 会抛出 <code>Error</code>。设计 profile 时就要考虑：哪些内容放配置文件，哪些只能在代码中注册。
                 </div>
             </div>
         </section>
@@ -402,33 +370,24 @@ registerHarnessProfile(
                     </div>
                     <div class="column">
                         <h4>注册模块（src/register.js）</h4>
-                        <pre><code class="language-javascript">import {
-  HarnessProfile,
-  ProviderProfile,
-  registerHarnessProfile,
-  registerProviderProfile,
-} from "deepagents";
+                        <pre><code class="language-javascript">import { registerHarnessProfile } from "deepagents";
 
 // 用户 import 本模块时自动执行
-registerHarnessProfile(
-  "my_provider",
-  new HarnessProfile({
-    // 指示该 provider 的模型批量并发执行独立工具调用
-    systemPromptSuffix:
-      "Batch independent tool calls in parallel.",
-  }),
-);
+registerHarnessProfile("my_provider", {
+  // 指示该 provider 的模型批量并发执行独立工具调用
+  systemPromptSuffix: "Batch independent tool calls in parallel.",
+});
 
-registerProviderProfile(
-  "my_provider",
-  new ProviderProfile({
-    initKwargs: { temperature: 0 }, // 默认温度 0，输出更确定
-  }),
-);
+// 模型构造参数（如 temperature）在 TS 里不通过 profile 设置，
+// 而是包装一个返回模型实例的工厂：
+export async function createMyProviderModel(modelId: string) {
+  const { initChatModel } = await import("langchain");
+  return initChatModel(`my_provider:${modelId}`, { temperature: 0 });
+}
 
 // 也可以命名导出，让用户按需手动调用
 export function registerMyProvider() {
-  /* 上面两段注册逻辑 */
+  /* 上面的注册逻辑 */
 }</code></pre>
                     </div>
                 </div>
@@ -477,12 +436,12 @@ export function registerMyProvider() {
             <div class="slide-content">
                 <h2>动手练习</h2>
                 <h4>为你的项目设计一套 profile 配置方案</h4>
-                <p>假设你的团队同时使用 OpenAI 和 Anthropic 的模型，请根据以下需求设计 profile：</p>
+                <p>假设你的团队统一使用 DeepSeek 的两档模型，请根据以下需求设计 profile：</p>
                 <pre><code class="language-plaintext">需求：
-1. 所有 OpenAI 模型：回复简洁（不超过 200 字）
-2. openai:gpt-5.4 额外排除 execute 工具
-3. 所有 Anthropic 模型：排除 grep 工具，追加 systemPromptSuffix "Think step by step."
-4. anthropic:claude-sonnet-4-20250514 禁用通用子 Agent</code></pre>
+1. 所有 DeepSeek 模型：回复简洁（不超过 200 字）
+2. deepseek:deepseek-flash 额外排除 execute 工具
+3. deepseek:deepseek-v4-pro：排除 grep 工具，追加 systemPromptSuffix "Think step by step."
+4. deepseek:deepseek-v4-pro 禁用通用子 Agent</code></pre>
                 <div class="practice-container">
                     <div class="practice-step">
                         <h3>任务 1：设计注册键</h3>
@@ -512,45 +471,26 @@ export function registerMyProvider() {
             <div class="slide-content">
                 <h2>参考答案</h2>
                 <h4>一种可行的 profile 配置方案——合并语义决定了最终效果</h4>
-                <pre><code class="language-javascript">import {
-  HarnessProfile,
-  registerHarnessProfile,
-} from "deepagents";
+                <pre><code class="language-javascript">import { registerHarnessProfile } from "deepagents";
 
-// Provider 级别：所有 OpenAI 模型
-registerHarnessProfile(
-  "openai",
-  new HarnessProfile({
-    systemPromptSuffix: "Respond in under 200 words.", // 所有 OpenAI 模型追加此指令
-  }),
-);
+// Provider 级别：所有 DeepSeek 模型
+registerHarnessProfile("deepseek", {
+  systemPromptSuffix: "Respond in under 200 words.", // 所有 DeepSeek 模型追加此指令
+});
 
-// Model 级别：gpt-5.4 在 provider 基础上追加排除
-registerHarnessProfile(
-  "openai:gpt-5.4",
-  new HarnessProfile({
-    excludedTools: ["execute"], // 与 provider 级别的 excludedTools 取并集
-  }),
-);
+// Model 级别：flash 在 provider 基础上追加排除
+registerHarnessProfile("deepseek:deepseek-flash", {
+  excludedTools: ["execute"], // 与 provider 级别的 excludedTools 取并集
+});
 
-// Provider 级别：所有 Anthropic 模型
-registerHarnessProfile(
-  "anthropic",
-  new HarnessProfile({
-    excludedTools: ["grep"],                     // 排除 grep 工具
-    systemPromptSuffix: "Think step by step.",   // 引导模型逐步推理
-  }),
-);
-
-// Model 级别：claude-sonnet-4 禁用通用子 Agent
-registerHarnessProfile(
-  "anthropic:claude-sonnet-4-20250514",
-  new HarnessProfile({
-    generalPurposeSubagent: { enabled: false },
-  }),
-);</code></pre>
+// Model 级别：v4-pro 排除 grep、追加推理提示、禁用通用子 Agent
+registerHarnessProfile("deepseek:deepseek-v4-pro", {
+  excludedTools: ["grep"],
+  systemPromptSuffix: "Think step by step.",
+  generalPurposeSubagent: { enabled: false },
+});</code></pre>
                 <div class="key-point">
-                    <strong>验证合并结果：</strong>openai:gpt-5.4 最终会追加 "Respond in under 200 words."（继承 provider）+ 排除 execute（自身设置）。anthropic:claude-sonnet-4 最终会排除 grep（继承）+ 追加 suffix（继承）+ 禁用子 Agent（自身设置）。这正是两级继承的威力。
+                    <strong>验证合并结果：</strong><code>deepseek:deepseek-flash</code> 最终会追加 "Respond in under 200 words."（继承 provider）+ 排除 execute（自身设置）；<code>deepseek:deepseek-v4-pro</code> 会排除 grep + 追加推理后缀 + 禁用通用子 Agent。这正是两级继承的威力。
                 </div>
             </div>
         </section>
@@ -565,11 +505,11 @@ registerHarnessProfile(
                         <h4>你学到了什么</h4>
                         <ul>
                             <li><strong>HarnessProfile</strong>：在模型构造后调整 prompt、工具、中间件和子 Agent</li>
-                            <li><strong>ProviderProfile</strong>：控制模型构造参数（温度、凭据、动态 kwargs）</li>
+                            <li><strong>模型构造参数</strong>：用 <code>initChatModel</code> 或模型实例（TS 不提供 ProviderProfile）</li>
                             <li><strong>注册键</strong>：provider 级别（全模型）和 model 级别（单模型）两级继承</li>
                             <li><strong>合并语义</strong>：prompt 覆盖、集合并集、映射按键合并</li>
-                            <li><strong>配置文件</strong>：YAML/JSON 存可序列化部分，<code>HarnessProfileConfig</code> 负责转换</li>
-                            <li><strong>插件分发</strong>：通过入口点自动注册，分层叠加</li>
+                            <li><strong>配置文件</strong>：YAML/JSON 存可序列化部分，<code>parseHarnessProfileConfig</code> / <code>serializeProfile</code> 负责转换</li>
+                            <li><strong>插件分发</strong>：import 即注册，分层叠加</li>
                         </ul>
                     </div>
                     <div class="card">
@@ -605,7 +545,7 @@ registerHarnessProfile(
                     <div class="card">
                         <h4>相关主题</h4>
                         <ul>
-                            <li><a href="./03-customization.html">Customization</a> — 完整的 create_deep_agent 配置项</li>
+                            <li><a href="./03-customization.html">Customization</a> — 完整的 createDeepAgent 配置项</li>
                             <li><a href="./10-subagents.html">Subagents</a> — 通用子 Agent 的详细配置</li>
                             <li><a href="./01-overview.html">认识 Deep Agents</a> — 回到起点重温全局视角</li>
                         </ul>

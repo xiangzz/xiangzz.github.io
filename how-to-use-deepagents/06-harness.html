@@ -38,11 +38,11 @@
                     <div class="after">
                         <h4>Harness 的解法</h4>
                         <ul>
-                            <li><code>write_todos</code> 维护结构化任务列表，进度一目了然</li>
+                            <li><code>write_todos</code> 维护结构化任务列表（需启用 <code>todoListMiddleware</code>），进度一目了然</li>
                             <li>可插拔后端的虚拟文件系统，统一 <code>ls</code>/<code>read</code>/<code>write</code></li>
                             <li>声明式权限规则，首次匹配，按需放行或拒绝</li>
                             <li>子 Agent 隔离 + 自动压缩摘要，Token 在控制范围内</li>
-                            <li><code>interrupt_on</code> 在关键工具调用前暂停，等人确认</li>
+                            <li><code>interruptOn</code> 在关键工具调用前暂停，等人确认</li>
                         </ul>
                     </div>
                 </div>
@@ -59,12 +59,12 @@
                 <h4>Agent Harness 包含八大核心能力</h4>
                 <div class="card-grid">
                     <div class="card">
-                        <h4>规划能力</h4>
-                        <p><code>write_todos</code> 维护任务列表，跟踪 pending / in_progress / completed 状态。</p>
+                        <h4>规划能力（可选）</h4>
+                        <p>启用 <code>todoListMiddleware</code> 后获得 <code>write_todos</code>，跟踪 pending / in_progress / completed 状态。</p>
                     </div>
                     <div class="card">
                         <h4>虚拟文件系统</h4>
-                        <p>可插拔后端，支持 ls、read、write、edit、glob、grep 六大操作。</p>
+                        <p>可插拔后端，支持 ls、read_file、write_file、edit_file、delete、glob、grep，以及沙箱下的 execute。</p>
                     </div>
                     <div class="card">
                         <h4>文件系统权限</h4>
@@ -102,8 +102,15 @@
         <section class="slide">
             <div class="slide-content">
                 <h2>规划能力</h2>
-                <h4>用 write_todos 维护结构化的任务列表</h4>
-                <p>长时间运行的 Agent 需要跟踪自己"做到哪了"。Harness 提供 <code>write_todos</code> 工具，让 Agent 把复杂工作拆成可追踪的步骤。</p>
+                <h4>用 write_todos 维护结构化的任务列表（需显式启用）</h4>
+                <p>长时间运行的 Agent 需要跟踪自己"做到哪了"。任务规划默认<strong>不开启</strong>，需要把 <code>todoListMiddleware()</code> 传给 <code>middleware</code>，Agent 才会拿到 <code>write_todos</code> 工具。</p>
+                <pre><code class="language-javascript">import { createDeepAgent } from "deepagents";
+import { todoListMiddleware } from "langchain";
+
+const agent = createDeepAgent({
+  model: "deepseek:deepseek-v4-pro",
+  middleware: [todoListMiddleware()],  // 启用后才有 write_todos 和 todos 状态
+});</code></pre>
                 <div class="card-grid cols-2">
                     <div class="card">
                         <h4>功能特性</h4>
@@ -137,7 +144,7 @@
         <section class="slide">
             <div class="slide-content">
                 <h2>虚拟文件系统</h2>
-                <h4>可插拔后端提供六大文件系统操作</h4>
+                <h4>可插拔后端提供完整的文件系统操作</h4>
                 <p>白话：Agent 要读写文件，总得有个统一的办法。虚拟文件系统就是这套"统一办法"——不管文件存在内存里、磁盘上、还是云端，Agent 都用同一套命令操作。至于背后存在哪，由后端决定。</p>
                 <p>虚拟文件系统是 Harness 的基础设施，Skills、Memory、代码执行和上下文管理都依赖它。</p>
                 <table>
@@ -164,6 +171,11 @@
                             <td><code>edit_file</code></td>
                             <td>精确字符串替换（支持全局替换）</td>
                             <td>修改代码中的特定部分、批量重命名</td>
+                        </tr>
+                        <tr>
+                            <td><code>delete</code></td>
+                            <td>删除文件（v0.7 起加入默认工具集）</td>
+                            <td>清理临时文件、移除废弃文件</td>
                         </tr>
                         <tr>
                             <td><code>glob</code></td>
@@ -221,7 +233,7 @@
 # 注册配置档案：对指定模型隐藏所有文件系统工具
 # 隐藏工具接口（excluded_tools）而非移除中间件，其他依赖文件系统的功能不受影响
 register_harness_profile(
-    "anthropic:claude-sonnet-4-6",              # 目标模型：仅对该模型生效
+    "deepseek:deepseek-v4-pro",              # 目标模型：仅对该模型生效
     HarnessProfile(
         excluded_tools=frozenset(               # frozenset 确保配置不可变
             {"ls", "read_file", "write_file", "edit_file", "glob", "grep"}
@@ -420,22 +432,22 @@ register_harness_profile(
             <div class="slide-content">
                 <h2>人工介入</h2>
                 <h4>在指定工具调用处暂停执行，等待人工审批或修改</h4>
-                <p>Harness 可以在特定工具调用前暂停 Agent，让人工确认后才继续。这个功能通过 <code>interrupt_on</code> 参数启用。</p>
-                <pre><code class="language-python">from deepagents import create_deep_agent
+                <p>Harness 可以在特定工具调用前暂停 Agent，让人工确认后才继续。这个功能通过 <code>interruptOn</code> 参数启用。</p>
+                <pre><code class="language-javascript">import { createDeepAgent } from "deepagents";
 
-# 在指定工具调用前暂停 Agent，等待人工审批后继续
-agent = create_deep_agent(
-    model="anthropic:claude-sonnet-4-6",
-    interrupt_on={
-        "edit_file": True,   # 每次编辑文件前暂停（支持审批/拒绝/编辑参数）
-        "write_file": True,  # 每次写入文件前暂停
-    }
-)</code></pre>
+// 在指定工具调用前暂停 Agent，等待人工审批后继续
+const agent = createDeepAgent({
+  model: "deepseek:deepseek-v4-pro",
+  interruptOn: {
+    edit_file: true,   // 每次编辑文件前暂停（支持审批/拒绝/编辑参数）
+    write_file: true,  // 每次写入文件前暂停
+  },
+});</code></pre>
                 <div class="card-grid">
                     <div class="card">
                         <h4>配置方式</h4>
                         <ul>
-                            <li>将 <code>interrupt_on</code> 传给 <code>create_deep_agent</code></li>
+                            <li>将 <code>interruptOn</code> 传给 <code>createDeepAgent</code></li>
                             <li>参数是工具名称到中断配置的映射</li>
                             <li>暂停后可以提供审批消息或修改工具输入</li>
                         </ul>
@@ -509,7 +521,7 @@ agent = create_deep_agent(
                 <pre><code class="language-javascript">// Memory 使用 AGENTS.md 文件格式
 // 记忆文件在每次调用时都会加载（与 Skills 的按需加载不同）
 const agent = create_deep_agent({
-    model: "anthropic:claude-sonnet-4-6",
+    model: "deepseek:deepseek-v4-pro",
     memory: [
         "./AGENTS.md",             // 项目级偏好（编码风格、常用命令等）
         "./docs/conventions.md",   // 编码约定（命名规则、目录结构等）
@@ -560,7 +572,7 @@ register_harness_profile(
 
 # 模型级别配置——仅对特定模型生效，会与提供者级别配置合并
 register_harness_profile(
-    "openai:gpt-5.4",                           # 提供者:模型 格式，更精细的控制
+    "deepseek:deepseek-flash",                           # 提供者:模型 格式，更精细的控制
     HarnessProfile(
         system_prompt_adjustment="你是一个专业的代码审查助手。",  # 覆盖提供者级别的调整
     )
@@ -595,8 +607,8 @@ register_harness_profile(
                     <div class="card">
                         <h4>八大核心能力</h4>
                         <ul>
-                            <li><strong>规划</strong>：write_todos 追踪任务状态</li>
-                            <li><strong>文件系统</strong>：可插拔后端的六大操作</li>
+                            <li><strong>规划</strong>：启用 <code>todoListMiddleware</code> 后 write_todos 追踪任务状态</li>
+                            <li><strong>文件系统</strong>： 可插拔后端的完整文件操作</li>
                             <li><strong>权限</strong>：声明式规则，首次匹配</li>
                             <li><strong>子 Agent</strong>：上下文隔离、并行执行</li>
                             <li><strong>上下文管理</strong>：自动压缩、长期记忆</li>

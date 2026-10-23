@@ -38,7 +38,7 @@
                     <div class="after">
                         <h4>自定义后的能力</h4>
                         <ul>
-                            <li>灵活切换 OpenAI、Anthropic、Google 等多家模型</li>
+                            <li>模型可替换：本教程统一用 DeepSeek</li>
                             <li>添加网页搜索、天气查询等<strong>自定义工具</strong></li>
                             <li>用 <code>systemPrompt</code> 注入<strong>业务专有指令</strong></li>
                             <li>用中间件实现<strong>日志、重试、缓存</strong>等横切逻辑</li>
@@ -81,6 +81,9 @@
   name?: string,                          // 代理名称
   permissions?: FilesystemPermission[],   // 文件系统权限 —— 控制读写范围
   responseFormat?: TResponse,             // 结构化输出 schema —— 返回 JSON 而非自由文本
+  stateSchema?: InteropZodObject,         // 自定义图状态字段
+  contextSchema?: InteropZodObject,       // 运行时上下文（runtime.context）的 schema
+  streamTransformers?: (() =&gt; StreamTransformer)[],  // 自定义流变换器
 });</code></pre>
                 <div class="card-grid">
                     <div class="card">
@@ -130,20 +133,20 @@
                     </div>
                 </div>
                 <pre><code class="language-javascript">// 方式一：字符串（最简） —— SDK 自动初始化模型，适合快速验证
-const agent = createDeepAgent({ model: "openai:gpt-5.4" });
-const agent = createDeepAgent({ model: "anthropic:claude-sonnet-4-6" });
-const agent = createDeepAgent({ model: "google-genai:gemini-3.1-pro-preview" });
+const agent = createDeepAgent({ model: "deepseek:deepseek-flash" });
+const agent = createDeepAgent({ model: "deepseek:deepseek-v4-pro" });
+const agent = createDeepAgent({ model: "deepseek:deepseek-flash" });
 
 // 方式二：initChatModel（需要调参） —— 通过 provider 字段指定提供商
 import { initChatModel } from "langchain";
-const model = await initChatModel("openai:gpt-5.5", { temperature: 0 });
+const model = await initChatModel("deepseek:deepseek-v4-pro", { temperature: 0 });
 const agent = createDeepAgent({ model });
 
 // 方式三：模型类实例（完全控制） —— 可设置 apiKey、temperature 等所有参数
-import { ChatOpenAI } from "@langchain/openai";
+import { ChatDeepSeek } from "@langchain/deepseek";
 const agent = createDeepAgent({
-  model: new ChatOpenAI({
-    model: "gpt-5.4",
+  model: new ChatDeepSeek({
+    model: "deepseek-flash",
     apiKey: "your-api-key",     // 也可从环境变量自动读取
     temperature: 0,              // 0 = 确定性输出，1 = 更有创意
   }),
@@ -165,50 +168,23 @@ const agent = createDeepAgent({
                     </thead>
                     <tbody>
                         <tr>
-                            <td><strong>OpenAI</strong></td>
-                            <td><code>openai:</code></td>
-                            <td>gpt-5.4</td>
-                            <td><code>@langchain/openai</code></td>
+                            <td><strong>DeepSeek（推荐）</strong></td>
+                            <td><code>deepseek:</code></td>
+                            <td>deepseek-flash / deepseek-v4-pro</td>
+                            <td><code>@langchain/deepseek</code></td>
                         </tr>
                         <tr>
-                            <td><strong>Anthropic</strong></td>
-                            <td><code>anthropic:</code></td>
-                            <td>claude-sonnet-4-6</td>
-                            <td><code>@langchain/anthropic</code></td>
-                        </tr>
-                        <tr>
-                            <td><strong>Google Gemini</strong></td>
-                            <td><code>google-genai:</code></td>
-                            <td>gemini-3.1-pro-preview</td>
-                            <td><code>@langchain/google-genai</code></td>
-                        </tr>
-                        <tr>
-                            <td><strong>Azure OpenAI</strong></td>
-                            <td><code>azure_openai:</code></td>
-                            <td>gpt-5.4</td>
-                            <td><code>@langchain/azure-openai</code></td>
-                        </tr>
-                        <tr>
-                            <td><strong>AWS Bedrock</strong></td>
-                            <td><code>bedrock:</code></td>
-                            <td>anthropic.claude-sonnet-4-6</td>
-                            <td><code>@langchain/aws</code></td>
-                        </tr>
-                        <tr>
-                            <td><strong>Ollama（本地）</strong></td>
-                            <td><code>ollama:</code></td>
-                            <td>devstral-2</td>
-                            <td>无需额外包</td>
+                            <td><strong>其他提供商</strong></td>
+                            <td><code>openai:</code> / <code>anthropic:</code> / <code>google:</code> 等</td>
+                            <td>对应提供商的模型 ID</td>
+                            <td>各自的集成包</td>
                         </tr>
                     </tbody>
                 </table>
-                <pre><code class="language-bash"># 安装示例（以 OpenAI 为例）
-$ npm install @langchain/openai deepagents
-
-# Anthropic
-$ npm install @langchain/anthropic deepagents</code></pre>
+                <pre><code class="language-bash"># 本教程统一使用 DeepSeek
+$ npm install @langchain/deepseek deepagents</code></pre>
                 <div class="warning">
-                    <strong>环境变量别忘了：</strong>每种提供商需要设置对应的 API Key。例如 OpenAI 需要 <code>OPENAI_API_KEY</code>，Anthropic 需要 <code>ANTHROPIC_API_KEY</code>。Azure 还需要 <code>AZURE_OPENAI_ENDPOINT</code>。
+                    <strong>环境变量：</strong>DeepSeek 需要 <code>DEEPSEEK_API_KEY</code>。如果换其他提供商，再设置对应的 API Key（如 <code>OPENAI_API_KEY</code>）。
                 </div>
             </div>
         </section>
@@ -246,7 +222,7 @@ const internetSearch = tool(
 
 // 注册到代理 —— Agent 会根据任务需要自主决定是否调用搜索工具
 const agent = createDeepAgent({
-  model: "openai:gpt-5.4",
+  model: "deepseek:deepseek-flash",
   tools: [internetSearch],
 });</code></pre>
                 <div class="key-point">
@@ -269,7 +245,7 @@ const researchInstructions =
   "请始终引用来源，区分事实与观点。";
 
 const agent = createDeepAgent({
-  model: "anthropic:claude-sonnet-4-6",
+  model: "deepseek:deepseek-v4-pro",
   systemPrompt: researchInstructions,
 });</code></pre>
                 <div class="card-grid">
@@ -328,9 +304,9 @@ const agent = createDeepAgent({
                         </tr>
                     </tbody>
                 </table>
-                <pre><code class="language-javascript">// 典型场景：使用 Anthropic 模型 + 自定义提示
+                <pre><code class="language-javascript">// 典型场景：使用 DeepSeek 模型 + 自定义提示
 const agent = createDeepAgent({
-  model: "anthropic:claude-sonnet-4-6",
+  model: "deepseek:deepseek-v4-pro",
   systemPrompt: "你是 ACME Corp. 的客户支持代理。",
 });
 // 最终结果 = USER + BASE + SUFFIX
@@ -400,8 +376,8 @@ const agent = createDeepAgent({
                         </tr>
                         <tr>
                             <td><code>AnthropicPromptCachingMiddleware</code></td>
-                            <td>减少 Anthropic token 消耗</td>
-                            <td>使用 Anthropic 模型时</td>
+                            <td>Anthropic / Bedrock 的 prompt 缓存</td>
+                            <td>使用对应模型时；DeepSeek 由服务端自动缓存</td>
                         </tr>
                     </tbody>
                 </table>
@@ -467,7 +443,7 @@ const logToolCallsMiddleware = createMiddleware({
 
 // 中间件按数组顺序依次执行，可叠加多个
 const agent = createDeepAgent({
-  model: "openai:gpt-5.4",
+  model: "deepseek:deepseek-flash",
   tools: [getWeather],
   middleware: [logToolCallsMiddleware],
 });</code></pre>
@@ -511,7 +487,7 @@ import { createCodeInterpreterMiddleware } from "@langchain/quickjs";
 // 添加 eval 工具：Agent 可以在 QuickJS 沙箱中执行 JavaScript
 // 适用于批量处理数据、组合工具调用、复杂错误处理等场景
 const agent = createDeepAgent({
-  model: "anthropic:claude-sonnet-4-6",
+  model: "deepseek:deepseek-v4-pro",
   middleware: [createCodeInterpreterMiddleware()],  // 自动为 Agent 添加 eval 工具
 });</code></pre>
                 <div class="card-grid">
@@ -553,11 +529,11 @@ const researchSubagent: SubAgent = {
   description: "深入研究特定问题的子代理",                  // 帮助主代理判断何时委派
   systemPrompt: "你是一个优秀的研究员，请引用来源。",       // 子代理的专属提示词
   tools: [internetSearch],                               // 可选：子代理专用工具（不继承主代理工具）
-  model: "anthropic:claude-sonnet-4-6",                  // 可选：覆盖主代理的模型
+  model: "deepseek:deepseek-v4-pro",                  // 可选：覆盖主代理的模型
 };
 
 const agent = createDeepAgent({
-  model: "openai:gpt-5.4",
+  model: "deepseek:deepseek-flash",
   subagents: [researchSubagent],
 });</code></pre>
                 <div class="key-point">
@@ -638,7 +614,7 @@ const agent = createDeepAgent({
 import { LocalShellBackend } from "deepagents";
 const backend = new LocalShellBackend({ workingDirectory: "." });  // 工作目录设为当前目录
 const agent = createDeepAgent({
-  model: "google-genai:gemini-3.1-pro-preview",
+  model: "deepseek:deepseek-flash",
   backend,
 });</code></pre>
                 <img src="https://pic1.fukit.cn/autoupload/k8cnYUDWG-dBzNLixICGUdGNrBetXpGbNs1J43c0F6g/use-dp-images/03-customization-2.png" alt="图：六种后端的层级架构" class="ai-diagram-img">
@@ -681,7 +657,7 @@ const notifyEmail = tool(
 const checkpointer = new MemorySaver();  // 内存检查点存储器，生产环境用数据库
 
 const agent = createDeepAgent({
-  model: "openai:gpt-5.4",
+  model: "deepseek:deepseek-flash",
   tools: [removeFile, notifyEmail],
   interruptOn: {
     remove_file: true,  // true = 每次调用前暂停，支持审批/拒绝/编辑
@@ -714,7 +690,7 @@ const skillUrl = "https://raw.githubusercontent.com/langchain-ai/deepagentsjs/ma
 const skillContent = await (await fetch(skillUrl)).text();
 
 const agent = createDeepAgent({
-  model: "openai:gpt-5.4",
+  model: "deepseek:deepseek-flash",
   backend,
   checkpointer,
   skills: ["/skills/"],  // 技能源路径，Agent 会按需加载该目录下的 SKILL.md
@@ -747,7 +723,7 @@ const checkpointer = new MemorySaver();
 const agentsMd = await (await fetch("https://.../AGENTS.md")).text();
 
 const agent = createDeepAgent({
-  model: "openai:gpt-5.4",
+  model: "deepseek:deepseek-flash",
   memory: ["/AGENTS.md"],   // 记忆文件路径，每次调用都会加载（与技能的按需加载不同）
   checkpointer,
 });
@@ -828,7 +804,7 @@ console.log(result.structuredResponse);
                 <h4>在隔离环境中运行代理代码，不触碰本地文件系统</h4>
                 <p>沙箱是一种特殊的后端——代理在隔离环境中运行，拥有自己的文件系统和 shell。你希望代理能写文件、跑命令，但<strong>不想让它改你本地机器</strong>时，用沙箱。</p>
                 <pre><code class="language-javascript">import { createDeepAgent } from "deepagents";
-import { ChatAnthropic } from "@langchain/anthropic";
+import { ChatDeepSeek } from "@langchain/deepseek";
 import { DenoSandbox, createDenoSandboxFactoryFromSandbox } from "@langchain/deno";
 
 // 创建并初始化沙箱 —— 隔离环境，Agent 的代码执行不影响本地机器
@@ -839,7 +815,7 @@ const sandbox = await DenoSandbox.create({
 
 try {
   const agent = createDeepAgent({
-    model: new ChatAnthropic({ model: "claude-opus-4-6" }),
+    model: new ChatDeepSeek({ model: "deepseek-v4-pro" }),
     systemPrompt: "You are a JavaScript coding assistant.",
     backend: createDenoSandboxFactoryFromSandbox(sandbox),    // 用沙箱构造后端工厂，Agent 在其中执行代码
   });
@@ -866,7 +842,7 @@ try {
                 <h4>构建一个带搜索、审批和子代理的研究助手</h4>
                 <p>现在轮到你了。综合运用本章所学，构建一个研究助手：</p>
                 <pre><code class="language-javascript">需求：
-1. 使用 Anthropic 的 claude-sonnet-4-6 模型
+1. 使用 DeepSeek 的 deepseek-v4-pro 模型
 2. 拥有网络搜索能力（使用 TavilySearch）
 3. 系统提示：专注于技术研究，引用来源
 4. 拥有一个"写作子代理"，负责将研究结果整理成报告

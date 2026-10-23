@@ -54,8 +54,8 @@
         <section class="slide">
             <div class="slide-content">
                 <h2>工作原理</h2>
-                <h4>DeepAgents 内置的 todos 状态 + useStream hook 的实时同步</h4>
-                <p>在 LangGraph Agent 中，状态不仅限于消息。除了你可以自己定义的自定义状态键，DeepAgents 还内置了 <code>todos</code> 数组来保存 Agent 的任务计划——它由内置的 <code>todoListMiddleware</code> 自动注入，<strong>无需手动定义</strong>。当 Agent 执行计划时，它通过内置的 <code>write_todos</code> 工具把每个待办项的状态从 <code>"pending"</code> 更新为 <code>"in_progress"</code> 再到 <code>"completed"</code>。</p>
+                <h4>todos 状态来自 todoListMiddleware，需显式启用</h4>
+                <p>在 LangGraph Agent 中，状态不仅限于消息。启用 <code>todoListMiddleware</code> 后，Deep Agents 会多出一个 <code>todos</code> 状态键来保存任务计划——中间件负责注入，你不需要手动定义。Agent 通过 <code>write_todos</code> 工具把每个待办项的状态从 <code>"pending"</code> 更新为 <code>"in_progress"</code> 再到 <code>"completed"</code>。没有启用它，<code>stream.values.todos</code> 就是空的。</p>
                 <div class="flow-steps">
                     <div class="flow-step">
                         <h4>1. 用户提交</h4>
@@ -78,14 +78,13 @@
                         <p>组件响应式更新视图</p>
                     </div>
                 </div>
-                <pre><code class="language-javascript">// Agent 端：todos 是 DeepAgents 内置状态键，
-// 由 createAgent({ middleware: [todoListMiddleware()] }) 自动注入，
-// 开发者无需（也不应）在 Annotation 中手动定义它。
-// Agent 通过内置的 write_todos 工具更新 todo 列表（每次调用替换整个数组）。
-const AgentState = Annotation({
-  // messages 是 LangGraph 的标准状态键，使用内置的消息归并器
-  messages: Annotation({ reducer: messagesReducer }),
-  // 在这里你只需定义自己的自定义状态键；todos 会由中间件自动加入
+                <pre><code class="language-javascript">// 后端：必须在 middleware 中启用 todoListMiddleware，才有 todos 状态
+import { createDeepAgent } from "deepagents";
+import { todoListMiddleware } from "langchain";
+
+const agent = createDeepAgent({
+  model: "deepseek:deepseek-v4-pro",
+  middleware: [todoListMiddleware()],  // 关键：显式启用
 });
 
 // 前端：useStream hook 建立与 Agent 的流式连接
@@ -94,7 +93,7 @@ const stream = useStream({
   assistantId: "deep_agent_todo_list",   // 在 langgraph.json 中注册的图名称
 });
 
-// 从流式状态中读取 todos 数组，响应式更新
+// 后端启用后，todos 才会出现在流式状态里；不要手动定义这个状态键
 const todos = stream.values?.todos ?? [];</code></pre>
                 <img src="https://pic1.fukit.cn/autoupload/k8cnYUDWG-dBzNLixICGUdGNrBetXpGbNs1J43c0F6g/use-dp-images/23-frontend-todo-list-1.png" alt="图：Agent 状态通过 useStream 实时同步到前端" class="ai-diagram-img">
             </div>

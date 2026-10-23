@@ -129,6 +129,7 @@ const agent = createDeepAgent({
     {
       name: "researcher",       // 子 Agent 类型名称
       description: "Research assistant",  // 描述什么任务应该委派给它
+      systemPrompt: "You are a research assistant.",  // 隔离模式下必填
     },
   ],
 });</code></pre>
@@ -151,7 +152,7 @@ const agent = createDeepAgent({
                     </div>
                 </div>
                 <div class="warning">
-                    <strong>注意：</strong><code>subagents</code> 只声明子 Agent 的名称和描述，不需要传具体的实现。子 Agent 由运行时根据任务自动创建和管理。
+                    <strong>注意：</strong>声明式子 Agent 至少要提供 <code>name</code>、<code>description</code> 和 <code>systemPrompt</code>（默认 <code>mode: "isolated"</code>），也可以直接传一个已编译的图。子 Agent 的运行时实例由 <code>task</code> 工具在需要时创建。
                 </div>
             </div>
         </section>
@@ -171,8 +172,8 @@ function App() {
   });
 
   // Deep Agent 特有状态（普通 Agent 没有）
-  const todos = stream.values?.todos;       // 待办任务列表，由 write_todos 工具驱动
-  const subagents = stream.subagents;       // 所有子 Agent 的实时状态 Map
+  const todos = stream.values?.todos;       // 需启用 todoListMiddleware 才有
+  const subagents = [...stream.subagents.values()];  // Map → 数组
 
   return (
     &lt;div&gt;
@@ -180,7 +181,7 @@ function App() {
       {stream.messages.map(msg =&gt; &lt;Message key={msg.id} data={msg} /&gt;)}
 
       {/* 渲染子 Agent 卡片 */}
-      {subagents?.map(sub =&gt; &lt;SubagentCard key={sub.id} data={sub} /&gt;)}
+      {subagents.map(sub =&gt; &lt;SubagentCard key={sub.id} data={sub} /&gt;)}
 
       {/* 渲染待办列表 */}
       {todos &amp;&amp; &lt;TodoList items={todos} /&gt;}
@@ -222,9 +223,9 @@ const subagent = {
                         <p><span class="tag tag-info">状态驱动渲染</span></p>
                     </div>
                     <div class="card">
-                        <h4>内容过滤</h4>
-                        <p>在 <code>useStream</code> 中开启 <code>filterSubagentMessages</code> 选项，让 <code>stream.messages</code> 自动过滤出特定子 Agent 的消息，避免混入协调者消息。</p>
-                        <p><span class="tag tag-success">消息隔离</span></p>
+                        <h4>消息隔离</h4>
+                        <p>用 selector hook <code>useMessages(stream, subagent)</code> 只订阅某个子 Agent 的消息，协调者消息仍然留在 <code>stream.messages</code> 里。</p>
+                        <p><span class="tag tag-success">按需订阅</span></p>
                     </div>
                 </div>
             </div>
@@ -235,7 +236,7 @@ const subagent = {
             <div class="slide-content">
                 <h2>待办列表</h2>
                 <h4>通过与 Agent 状态同步的实时待办列表跟踪任务进度</h4>
-                <p>协调者使用内置的 <code>write_todos</code> 工具来规划任务。前端通过 <code>stream.values.todos</code> 获取这些待办事项并实时渲染。</p>
+                <p>协调者使用 <code>write_todos</code> 工具规划任务（需后端启用 <code>todoListMiddleware</code>）。前端通过 <code>stream.values.todos</code> 获取这些待办事项并实时渲染。</p>
                 <pre><code class="language-javascript">// 待办列表数据结构示例
 const todos = [
   { id: "todo_1", content: "搜索用户相关资料", status: "completed" },
@@ -308,37 +309,36 @@ const diff = {
             </div>
         </section>
 
-        <!-- ==================== Slide 10: filterSubagentMessages ==================== -->
+        <!-- ==================== Slide 10: Message isolation ==================== -->
         <section class="slide">
             <div class="slide-content">
-                <h2>消息过滤</h2>
-                <h4>使用 filterSubagentMessages 选项自动隔离各子 Agent 的消息</h4>
-                <p>在复杂场景中，协调者和多个子 Agent 的消息混合在一起。在 <code>useStream</code> 配置中开启 <code>filterSubagentMessages: true</code>，<code>stream.messages</code> 就会自动按子 Agent 过滤，实现消息隔离渲染。</p>
-                <pre><code class="language-javascript">import { useStream } from "@langchain/react";
+                <h2>消息隔离</h2>
+                <h4>用 selector hook 订阅单个子 Agent 的消息</h4>
+                <p>在复杂场景中，协调者和子 Agent 的消息本来就是分开的：<code>stream.messages</code> 只有协调者，子 Agent 的消息通过 <code>useMessages(stream, subagent)</code> 获取。把子 Agent 卡片做成独立组件，只在挂载时订阅即可。</p>
+                <pre><code class="language-javascript">import { useState } from "react";
+import { useStream, useMessages, useToolCalls } from "@langchain/react";
 
-function SubagentPanel({ subagentId }) {
-  const stream = useStream({
-    apiUrl: "http://localhost:2024",
-    assistantId: "agent",
-    filterSubagentMessages: true,  // 自动按子 Agent 隔离消息
-  });
+function SubagentPanel({ stream, subagent }) {
+  const [open, setOpen] = useState(true);
 
-  // stream.messages 已自动按当前子 Agent 过滤
-  const messages = stream.messages;
+  // 只订阅这个子 Agent 的消息和工具调用
+  const messages = useMessages(stream, subagent);
+  const toolCalls = useToolCalls(stream, subagent);
+
+  if (!open) return &lt;button onClick={() =&gt; setOpen(true)}&gt;展开 {subagent.name}&lt;/button&gt;;
 
   return (
     &lt;div className="subagent-panel"&gt;
+      &lt;header&gt;{subagent.name} · {toolCalls.length} 次工具调用&lt;/header&gt;
       {messages.map(msg =&gt; (
-        &lt;div key={msg.id} className="message"&gt;
-          {msg.content}
-        &lt;/div&gt;
+        &lt;div key={msg.id} className="message"&gt;{msg.text}&lt;/div&gt;
       ))}
     &lt;/div&gt;
   );
 }</code></pre>
                 <div class="card-grid">
                     <div class="card">
-                        <h4>为什么需要过滤</h4>
+                        <h4>为什么需要隔离</h4>
                         <ul>
                             <li>协调者的规划消息 vs 子 Agent 的执行消息，<strong>语义不同</strong></li>
                             <li>不同子 Agent 的消息需要<strong>分别渲染</strong>在各自的卡片中</li>
@@ -348,8 +348,8 @@ function SubagentPanel({ subagentId }) {
                     <div class="card">
                         <h4>典型渲染策略</h4>
                         <ul>
-                            <li>协调者消息 → 主聊天窗口</li>
-                            <li>子 Agent 消息 → 折叠卡片内流式展示</li>
+                            <li>协调者消息 → 主聊天窗口（<code>stream.messages</code>）</li>
+                            <li>子 Agent 消息 → 卡片内（<code>useMessages</code>）</li>
                             <li>待办列表 → 侧边栏或顶部固定区域</li>
                             <li>文件变更 → 底部 diff 面板</li>
                         </ul>
@@ -368,10 +368,12 @@ import { createDeepAgent } from "deepagents";
 
 // 1. 后端创建 Deep Agent
 const agent = createDeepAgent({
-  tools: [searchTool, codeTool],  // ä¸» Agent å¯ç¨çå·¥å·
+  tools: [searchTool, codeTool],  // 主 Agent 可用的工具
   subagents: [
-    { name: "researcher", description: "搜索和分析" },
-    { name: "coder", description: "编写和执行代码" },
+    { name: "researcher", description: "搜索和分析",
+      systemPrompt: "You research topics and report findings." },
+    { name: "coder", description: "编写和执行代码",
+      systemPrompt: "You write and run code." },
   ],
 });
 
@@ -380,22 +382,19 @@ function DeepAgentUI() {
   const stream = useStream({
     apiUrl: "http://localhost:2024",
     assistantId: "agent",
-    filterSubagentMessages: true,  // 自动按子 Agent 隔离消息
   });
 
   const todos = stream.values?.todos;
-  const subagents = stream.subagents ?? [];
+  const subagents = [...stream.subagents.values()];
 
   return (
     &lt;div className="deep-agent-ui"&gt;
       {/* 主消息区 */}
       &lt;ChatPanel messages={stream.messages} /&gt;
 
-      {/* 子 Agent 卡片区 */}
+      {/* 子 Agent 卡片区：卡片内部用 useMessages 订阅各自消息 */}
       {subagents.map(sub =&gt; (
-        &lt;SubagentCard key={sub.id} subagent={sub}
-          messages={stream.messages}
-        /&gt;
+        &lt;SubagentCard key={sub.id} stream={stream} subagent={sub} /&gt;
       ))}
 
       {/* 待办列表侧边栏 */}
@@ -479,9 +478,9 @@ function DeepAgentUI() {
                 </div>
                 <pre><code class="language-javascript">// useStream 的核心 API 对比
 // LangChain 模式                    // Deep Agent 扩展
-stream.messages                  → stream.subagents
-stream.values                    → stream.values.todos
-stream.submit(input)             → filterSubagentMessages: true（配置选项）</code></pre>
+stream.messages                  → stream.subagents（Map）
+stream.values                    → stream.values.todos（需启用 todoListMiddleware）
+stream.submit(input)             → useMessages / useToolCalls（子 Agent 选择器）</code></pre>
                 <div class="key-point">
                     <strong>零额外学习成本：</strong>因为 Deep Agent 构建在相同的 LangGraph 运行时之上，<code>useStream</code> 提供了相同的核心 API。你已经会用的 LangChain 前端知识，全部可以直接复用。
                 </div>
@@ -552,7 +551,7 @@ const agent = createDeepAgent({
                             <li>前端使用 <code>useStream</code> 统一管理流式连接</li>
                             <li>三个核心属性：<code>messages</code>、<code>subagents</code>、<code>todos</code></li>
                             <li>三大前端模式：子 Agent 流式、待办列表、沙箱</li>
-                            <li>在 <code>useStream</code> 中开启 <code>filterSubagentMessages</code> 实现消息隔离渲染</li>
+                            <li>用 <code>useMessages(stream, subagent)</code> 按需订阅子 Agent 消息，而不是堆在 <code>stream.messages</code> 里</li>
                             <li>与 LangChain 前端模式<strong>完全兼容</strong>，零额外学习成本</li>
                         </ul>
                     </div>

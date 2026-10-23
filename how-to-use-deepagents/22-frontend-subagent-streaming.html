@@ -36,17 +36,17 @@
                         </ul>
                     </div>
                     <div class="after">
-                        <h4>过滤后的清晰</h4>
+                        <h4>分离后的清晰</h4>
                         <ul>
                             <li><code>stream.messages</code> 只含协调器消息</li>
-                            <li>子 Agent 内容通过 <code>stream.subagents</code> 独立访问</li>
-                            <li>用 <code>getSubagentsByMessage</code> 精确关联</li>
+                            <li>子 Agent 通过 <code>stream.subagents</code> 单独发现</li>
+                            <li>用 task 调用 ID 精确关联到触发它的消息</li>
                             <li>每个子 Agent 渲染为<strong>可折叠进度卡片</strong></li>
                         </ul>
                     </div>
                 </div>
                 <div class="key-point">
-                    <strong>核心思路：</strong>设置 <code>filterSubagentMessages: true</code>，将子 Agent 的 token 从主消息流中剥离。协调器的推理与各专家的工作成果<strong>各归其位</strong>。
+                    <strong>核心思路：</strong>v1 前端 SDK 默认就把协调器消息和子 Agent 流分开——<code>stream.messages</code> 只含协调器，子 Agent 的 messages / toolCalls 用 selector hooks 按需订阅。不需要任何"过滤开关"。
                 </div>
             </div>
         </section>
@@ -61,13 +61,13 @@
                     <div class="card" style="border-top: 3px solid #7C3AED;">
                         <h4>后端 Agent</h4>
                         <p>协调器 + 子 Agent 在 LangGraph 中运行。</p>
-                        <p>通过 <code>streamSubgraphs: true</code> 启用子图流式传输。</p>
+                        <p>无需特殊流选项，<code>task</code> 派生的子 Agent 会自动进入 <code>stream.subagents</code>。</p>
                         <p><span class="tag tag-primary">LangGraph Server</span></p>
                     </div>
                     <div class="card" style="border-top: 3px solid #0284C7;">
                         <h4>useStream Hook</h4>
                         <p>前端通过 <code>useStream</code> 连接 Agent API。</p>
-                        <p>设置 <code>filterSubagentMessages: true</code> 分离消息。</p>
+                        <p>把 <code>stream.subagents</code>（Map）按 task 调用 ID 索引。</p>
                         <p><span class="tag tag-info">@langchain/react</span></p>
                     </div>
                     <div class="card" style="border-top: 3px solid #059669;">
@@ -79,11 +79,11 @@
                 </div>
                 <pre><code class="language-javascript">// 数据流：后端 → useStream → UI 组件
 LangGraph Server
-  ↓ streamSubgraphs: true
-useStream({ filterSubagentMessages: true })
+  ↓ task 工具派生子 Agent
+useStream()
   ↓ stream.messages → 协调器消息
-  ↓ stream.subagents → 子 Agent 数据
-  ↓ getSubagentsByMessage(msgId) → 按消息关联
+  ↓ stream.subagents → 子 Agent 快照 Map
+  ↓ useMessages / useToolCalls → 按需订阅每个子 Agent
 MessageWithSubagents → SubagentCard</code></pre>
                 <img src="https://pic1.fukit.cn/autoupload/k8cnYUDWG-dBzNLixICGUdGNrBetXpGbNs1J43c0F6g/use-dp-images/22-frontend-subagent-streaming-1.png" alt="图：后端 Agent 到前端 UI 数据流" class="ai-diagram-img">
             </div>
@@ -93,39 +93,54 @@ MessageWithSubagents → SubagentCard</code></pre>
         <section class="slide">
             <div class="slide-content">
                 <h2>配置 useStream</h2>
-                <h4>一行配置开启子 Agent 消息过滤</h4>
-                <p>使用 <code>useStream</code> 连接 LangGraph Agent API，传入 <code>typeof myAgent</code> 获得类型安全的状态访问。</p>
+                <h4>不需要额外流选项——Map + 调用 ID 索引即可</h4>
+                <p>v1 前端 SDK 默认就只把协调器消息放进 <code>stream.messages</code>，子 Agent 通过 <code>stream.subagents</code>（Map）发现。传入 <code>typeof myAgent</code> 获得类型安全的状态访问。</p>
                 <pre><code class="language-javascript">import { useStream } from "@langchain/react";
+import { AIMessage } from "langchain";
 import type { myAgent } from "./agent";
 
 const AGENT_URL = "http://localhost:2024";
 
 export function DeepAgentChat() {
   const stream = useStream&lt;typeof myAgent&gt;({
-    apiUrl: AGENT_URL,                              // LangGraph Server å°å
-    assistantId: "deep_agent_subagent_cards",       // Agent æ è¯
-    filterSubagentMessages: true,  // å³é®ï¼å¼å¯åå­ Agent token ä»ä¸»æ¶æ¯æµä¸­å¥ç¦»关键配置
+    apiUrl: AGENT_URL,                          // LangGraph Server 地址
+    assistantId: "deep_agent_subagent_cards",   // Agent 标识
   });
+
+  // stream.subagents 是 Map，先转数组并按 task 调用 ID 建索引
+  const subagents = [...stream.subagents.values()];
+  const byCallId = new Map(subagents.map((s) =&gt; [s.id, s]));
 
   return (
     &lt;div&gt;
-      {stream.messages.map((msg) =&gt; (
-        &lt;MessageWithSubagents
-          key={msg.id}
-          message={msg}
-          subagents={stream.getSubagentsByMessage(msg.id)}
-        /&gt;
-      ))}
+      {stream.messages.map((msg) =&gt; {
+        // 一条 AI 消息可能派生多个子 Agent，用 tool_calls 的 id 关联
+        const turnSubagents = AIMessage.isInstance(msg)
+          ? (msg.tool_calls ?? [])
+              .map((tc) =&gt; byCallId.get(tc.id ?? ""))
+              .filter((s) =&gt; s !== undefined)
+          : [];
+
+        return (
+          &lt;MessageWithSubagents
+            key={msg.id}
+            stream={stream}
+            message={msg}
+            subagents={turnSubagents}
+          /&gt;
+        );
+      })}
     &lt;/div&gt;
   );
 }</code></pre>
                 <div class="card-grid">
                     <div class="card">
-                        <h4>关键参数</h4>
+                        <h4>关键点</h4>
                         <ul>
                             <li><code>apiUrl</code>：LangGraph Server 地址</li>
                             <li><code>assistantId</code>：Agent 的唯一标识</li>
-                            <li><code>filterSubagentMessages</code>：开启子 Agent 过滤</li>
+                            <li><code>stream.subagents</code>：Map，需转数组</li>
+                            <li><code>subagent.id</code>：派生它的 task 调用 ID</li>
                         </ul>
                     </div>
                     <div class="card">
@@ -133,28 +148,30 @@ export function DeepAgentChat() {
                         <ul>
                             <li>传入 <code>typeof myAgent</code> 泛型参数</li>
                             <li><code>stream.messages</code> 自动获得正确的消息类型</li>
-                            <li>编译时捕获状态字段错误</li>
+                            <li>selector hooks 也能推导出子 Agent 的消息类型</li>
                         </ul>
                     </div>
+                </div>
+                <div class="warning">
+                    <strong>常见误区：</strong>不要再去找 <code>filterSubagentMessages</code> 或 <code>getSubagentsByMessage</code>——它们属于旧版前端 SDK，v1 已经移除。现在的做法就是上面的 Map + 调用 ID 索引。
                 </div>
             </div>
         </section>
 
-        <!-- ==================== Slide 5: Submit with streamSubgraphs ==================== -->
+        <!-- ==================== Slide 5: Streaming and recursion ==================== -->
         <section class="slide">
             <div class="slide-content">
                 <h2>提交与流式</h2>
-                <h4>启用子图流式传输并设置递归限制</h4>
-                <p>提交消息时需要启用 <code>streamSubgraphs</code>，否则前端收不到子 Agent 的中间输出。</p>
-                <pre><code class="language-javascript">// 提交用户消息，同时启用子图流式传输
-stream.submit(
-  { messages: [{ type: "human", content: text }] },  // 用户输入
-  { streamSubgraphs: true }  // 必须开启，否则前端收不到子 Agent 的中间输出
-);</code></pre>
+                <h4>无需额外流选项，只需注意递归限制</h4>
+                <p>v1 前端 SDK 会自动把子 Agent 投影到 <code>stream.subagents</code>，<code>submit</code> 时不需要任何特殊选项。</p>
+                <pre><code class="language-javascript">// 直接提交即可，子 Agent 流会自动出现在 stream.subagents
+stream.submit({
+  messages: [{ type: "human", content: text }],  // 用户输入
+});</code></pre>
                 <div class="card-grid">
                     <div class="card">
-                        <h4>streamSubgraphs</h4>
-                        <p>设为 <code>true</code> 后，LangGraph 会推送每个子图的实时输出。如果不开启，子 Agent 的中间 token 不会到达前端。</p>
+                        <h4>不再需要 streamSubgraphs</h4>
+                        <p>旧版需要 <code>streamSubgraphs: true</code> 才能收到子图输出；v1 已改用 <code>stream.subagents</code> 投影，无需手动开启。</p>
                     </div>
                     <div class="card">
                         <h4>递归限制</h4>
@@ -162,70 +179,71 @@ stream.submit(
                     </div>
                 </div>
                 <div class="warning">
-                    <strong>常见问题：</strong>如果前端收不到子 Agent 的流式数据，检查两件事：(1) <code>streamSubgraphs</code> 是否设为 <code>true</code>；(2) 后端 Agent 是否使用了子图结构（<code>task</code> 工具派生子 Agent）。
+                    <strong>常见问题：</strong>如果前端收不到子 Agent 数据，依次检查：(1) 子 Agent 是否真的通过 <code>task</code> 工具派生；(2) 是否把 <code>stream.subagents</code> 当数组直接用了（它是 Map）；(3) 卡片里是否调用了 selector hooks。
                 </div>
             </div>
         </section>
 
-        <!-- ==================== Slide 6: SubagentStreamInterface ==================== -->
+        <!-- ==================== Slide 6: SubagentDiscoverySnapshot ==================== -->
         <section class="slide">
             <div class="slide-content">
                 <h2>核心接口</h2>
-                <h4>SubagentStreamInterface——每个子 Agent 的元数据容器</h4>
-                <p>每个子 Agent 都暴露一个 <code>SubagentStreamInterface</code> 对象，包含任务描述、状态、消息流和时间信息。</p>
-                <pre><code class="language-javascript">interface SubagentStreamInterface {
-  id: string;                                        // 子 Agent 实例的唯一标识
-  status: "pending" | "running" | "complete" | "error";  // 生命周期状态
-  messages: BaseMessage[];                           // 子 Agent 的流式消息，实时更新
-  result: string | undefined;                        // 最终输出，仅 complete 时可用
-  toolCall: {                                        // 触发此子 Agent 的 task 工具调用
-    id: string;
-    name: string;
-    args: {
-      description: string;      // 任务描述
-      subagent_type: string;     // 专家类型名称
-      [key: string]: unknown;
-    };
-  };
-  startedAt: number | undefined;     // 启动时间戳
-  completedAt: number | undefined;   // 完成时间戳
-}</code></pre>
+                <h4>SubagentDiscoverySnapshot——子 Agent 的轻量发现快照</h4>
+                <p><code>stream.subagents</code> 里每个条目都是一个 <code>SubagentDiscoverySnapshot</code>。它只告诉你"有这么个子 Agent、叫什么、在哪、什么状态"，<strong>不包含</strong>消息和工具调用——那些要用 selector hooks 按需订阅。</p>
+                <pre><code class="language-javascript">interface SubagentDiscoverySnapshot {
+  id: string;              // 派生它的 task 工具调用 ID
+  name: string;            // 子 Agent 名称（即 subagent_type）
+  namespace: string[];     // 子 Agent 在流中的命名空间
+  status: "pending" | "running" | "complete" | "error";
+  output?: unknown;        // 完成后的最终输出
+}
+
+// 选定子 Agent 后，用 selector hooks 订阅它的流
+const messages = useMessages(stream, subagent);
+const toolCalls = useToolCalls(stream, subagent);</code></pre>
                 <table>
                     <thead>
                         <tr><th>属性</th><th>说明</th></tr>
                     </thead>
                     <tbody>
-                        <tr><td><code>id</code></td><td>子 Agent 实例的唯一标识</td></tr>
+                        <tr><td><code>id</code></td><td>派生它的 task 工具调用 ID，用于与协调器消息关联</td></tr>
+                        <tr><td><code>name</code></td><td>子 Agent 名称，来自 <code>task</code> 的 <code>subagent_type</code></td></tr>
+                        <tr><td><code>namespace</code></td><td>子 Agent 在流中的位置，selector hooks 靠它订阅</td></tr>
                         <tr><td><code>status</code></td><td>生命周期：<code>pending</code> → <code>running</code> → <code>complete</code> 或 <code>error</code></td></tr>
-                        <tr><td><code>messages</code></td><td>子 Agent 自身的消息流，实时更新</td></tr>
-                        <tr><td><code>result</code></td><td>最终输出，仅 <code>complete</code> 时可用</td></tr>
-                        <tr><td><code>toolCall.args</code></td><td>任务描述 + 专家类型名称</td></tr>
-                        <tr><td><code>startedAt / completedAt</code></td><td>执行时间戳，用于计算耗时</td></tr>
+                        <tr><td><code>output</code></td><td>完成后的最终输出（子代理状态的快照）</td></tr>
+                        <tr><td><code>messages / toolCalls</code></td><td>不在快照里，用 <code>useMessages</code> / <code>useToolCalls</code> 获取</td></tr>
                     </tbody>
                 </table>
             </div>
         </section>
 
-        <!-- ==================== Slide 7: getSubagentsByMessage ==================== -->
+        <!-- ==================== Slide 7: Associate by call ID ==================== -->
         <section class="slide">
             <div class="slide-content">
                 <h2>关联消息</h2>
-                <h4>getSubagentsByMessage——将子 Agent 精确挂到对应的协调器消息下方</h4>
-                <p>协调器的一条 AI 消息可能同时派生多个子 Agent。通过消息 ID 查询，可以将这些子 Agent 的卡片<strong>精确地</strong>渲染在触发它们的协调器消息之后。</p>
-                <pre><code class="language-javascript">// 获取某条消息派生的所有子 Agent
-const turnSubagents = stream.getSubagentsByMessage(msg.id);
-// 返回 SubagentStreamInterface[]
-// 如果该消息没有派生任何子 Agent，返回空数组</code></pre>
+                <h4>用 task 调用 ID 把子 Agent 挂到对应的协调器消息下方</h4>
+                <p>协调器的一条 AI 消息可能同时派生多个子 Agent。每个快照的 <code>id</code> 就是那条 <code>task</code> 工具调用的 ID，所以用一张 <code>Map</code> 就能精确对应。</p>
+                <pre><code class="language-javascript">// 1. 把子 Agent 按调用 ID 建索引
+const subagents = [...stream.subagents.values()];
+const subagentsByCallId = new Map(
+  subagents.map((s) =&gt; [s.id, s]),
+);
+
+// 2. 每条 AI 消息的 tool_calls 里找对应的子 Agent
+const turnSubagents = AIMessage.isInstance(msg)
+  ? (msg.tool_calls ?? [])
+      .map((tc) =&gt; subagentsByCallId.get(tc.id ?? ""))
+      .filter((s) =&gt; s !== undefined)
+  : [];</code></pre>
                 <div class="columns">
                     <div class="column">
                         <h4>渲染逻辑</h4>
                         <pre><code class="language-javascript">{stream.messages.map((msg) =&gt; (
   &lt;MessageWithSubagents
     key={msg.id}
+    stream={stream}
     message={msg}
-    subagents={
-      stream.getSubagentsByMessage(msg.id)
-    }
+    subagents={subagentsFor(msg)}
   /&gt;
 ))}</code></pre>
                     </div>
@@ -240,7 +258,7 @@ const turnSubagents = stream.getSubagentsByMessage(msg.id);
                     </div>
                 </div>
                 <div class="key-point">
-                    <strong>设计精妙之处：</strong>不是按"全局顺序"排列所有消息，而是按"谁派生了谁"来组织。这让 UI 与 Agent 的思维结构完全对齐。
+                    <strong>设计精妙之处：</strong>不是按"全局顺序"排列所有消息，而是按"谁派生了谁"来组织。调用 ID 天然把 UI 结构和 Agent 的委派结构对齐。
                 </div>
             </div>
         </section>
@@ -249,42 +267,59 @@ const turnSubagents = stream.getSubagentsByMessage(msg.id);
         <section class="slide">
             <div class="slide-content">
                 <h2>卡片组件</h2>
-                <h4>SubagentCard——展示专家名称、任务描述、流式内容和耗时</h4>
-                <p>每个子 Agent 用一张可折叠卡片呈现。卡片头部显示专家类型、任务描述和状态，展开后显示实时内容或最终结果。</p>
-                <pre><code class="language-javascript">import { AIMessage } from "@langchain/core/messages";
+                <h4>SubagentCard——展示专家名称、状态、流式内容和工具调用</h4>
+                <p>每个子 Agent 用一张可折叠卡片呈现。快照负责头部信息，消息和工具调用通过 selector hooks 订阅。</p>
+                <pre><code class="language-javascript">import { useState } from "react";
+import { AIMessage } from "langchain";
+import {
+  useMessages,
+  useToolCalls,
+  type AnyStream,
+  type SubagentDiscoverySnapshot,
+} from "@langchain/react";
 
-function SubagentCard({ subagent }: { subagent: SubagentStreamInterface }) {
+function SubagentCard({
+  stream,
+  subagent,
+}: {
+  stream: AnyStream;
+  subagent: SubagentDiscoverySnapshot;
+}) {
   const [expanded, setExpanded] = useState(true);
 
-  // ä» task å·¥å·è°ç¨åæ°ä¸­æåä¸å®¶ç±»ååä»»å¡æè¿°
-  const title = subagent.toolCall?.args?.subagent_type
-    ?? `Agent ${subagent.id}`;
-  const description = subagent.toolCall?.args?.description ?? "";
+  // 快照只有发现信息，消息和工具调用用 selector hooks 订阅
+  const messages = useMessages(stream, subagent);
+  const toolCalls = useToolCalls(stream, subagent);
 
-  // 取子 Agent 最后一条 AI 消息作为流式内容
-  const lastAIMessage = subagent.messages
+  const lastAIMessage = messages
     .filter(AIMessage.isInstance).at(-1);
 
+  // 完成后优先用快照的 output，否则用最后一条 AI 消息
   const displayContent =
-    subagent.status === "complete"
-      ? subagent.result
-      : typeof lastAIMessage?.content === "string"
-        ? lastAIMessage.content : "";
-
-  const elapsed = getElapsedTime(
-    subagent.startedAt, subagent.completedAt
-  );
+    lastAIMessage?.text ?? String(subagent.output ?? "");
 
   return (
     &lt;div className="rounded-lg border bg-white shadow-sm"&gt;
-      {/* 头部：专家名 + 描述 + 状态 + 耗时 */}
-      {/* 内容：流式文本或最终结果 */}
-      {/* 运行中时末尾显示闪烁光标 */}
+      &lt;button onClick={() =&gt; setExpanded(!expanded)}&gt;
+        &lt;StatusIcon status={subagent.status} /&gt;
+        &lt;span&gt;{subagent.name}&lt;/span&gt;            {/* 专家名称 */}
+        &lt;span&gt;{toolCalls.length} 次工具调用&lt;/span&gt;
+        &lt;StatusBadge status={subagent.status} /&gt;
+      &lt;/button&gt;
+
+      {expanded &amp;&amp; displayContent &amp;&amp; (
+        &lt;div className="prose prose-sm max-w-none"&gt;
+          {displayContent}
+          {subagent.status === "running" &amp;&amp; (
+            &lt;span className="animate-pulse"&gt;▌&lt;/span&gt;  {/* 闪烁光标 */}
+          )}
+        &lt;/div&gt;
+      )}
     &lt;/div&gt;
   );
 }</code></pre>
                 <div class="warning">
-                    <strong>注意内容来源：</strong><code>status === "complete"</code> 时用 <code>subagent.result</code>，否则用 <code>lastAIMessage.content</code>。不要始终用 <code>messages</code>，因为完成时消息可能不包含最终结果。
+                    <strong>关键变化：</strong>快照里没有 <code>messages</code> 和 <code>result</code>。消息要用 <code>useMessages(stream, subagent)</code> 订阅，最终结果用 <code>subagent.output</code>。selector hook 只在卡片挂载时才打开对应流，卸载即停止，不会浪费带宽。
                 </div>
             </div>
         </section>
@@ -295,7 +330,7 @@ function SubagentCard({ subagent }: { subagent: SubagentStreamInterface }) {
                 <h2>状态指示</h2>
                 <h4>StatusIcon + StatusBadge——一眼识别子 Agent 生命周期</h4>
                 <p>一致的视觉指示器帮助用户立即了解每个子 Agent 当前处于哪个阶段。</p>
-                <pre><code class="language-javascript">function StatusIcon({ status }: { status: SubagentStreamInterface["status"] }) {
+                <pre><code class="language-javascript">function StatusIcon({ status }: { status: SubagentDiscoverySnapshot["status"] }) {
   switch (status) {
     case "pending":  return &lt;span className="text-gray-400"&gt;○&lt;/span&gt;;
     case "running":  return &lt;span className="animate-spin text-blue-500"&gt;◉&lt;/span&gt;;
@@ -304,7 +339,7 @@ function SubagentCard({ subagent }: { subagent: SubagentStreamInterface }) {
   }
 }
 
-function StatusBadge({ status }: { status: SubagentStreamInterface["status"] }) {
+function StatusBadge({ status }: { status: SubagentDiscoverySnapshot["status"] }) {
   const styles = {
     pending:  "bg-gray-100 text-gray-600",
     running:  "bg-blue-100 text-blue-700",
@@ -338,7 +373,7 @@ function StatusBadge({ status }: { status: SubagentStreamInterface["status"] }) 
                 <h2>进度追踪</h2>
                 <h4>SubagentProgress——让用户知道"完成了几个"</h4>
                 <p>当有多个子 Agent 并行工作时，一个进度条 + 计数器能显著减少用户的焦虑感。</p>
-                <pre><code class="language-javascript">function SubagentProgress({ subagents }: { subagents: SubagentStreamInterface[] }) {
+                <pre><code class="language-javascript">function SubagentProgress({ subagents }: { subagents: SubagentDiscoverySnapshot[] }) {
   // 统计已完成的子 Agent 数量（error 不计入）
   const completed = subagents
     .filter((s) => s.status === "complete").length;
@@ -388,36 +423,41 @@ function StatusBadge({ status }: { status: SubagentStreamInterface["status"] }) 
         <section class="slide">
             <div class="slide-content">
                 <h2>耗时计算</h2>
-                <h4>getElapsedTime——展示每个子 Agent 的执行时间</h4>
-                <p>耗时数据帮助用户了解性能特征，也便于识别哪个子 Agent 是瓶颈。</p>
-                <pre><code class="language-javascript">function getElapsedTime(startedAt: number | undefined, completedAt: number | undefined) {
-  if (!startedAt) return null;  // 尚未启动，不显示耗时
-  // 运行中用 Date.now() 作为终点，每次重渲染自动更新
-  const end = completedAt ?? Date.now();
-  const seconds = Math.round((end - startedAt) / 1000);
+                <h4>快照不带时间戳——耗时需要前端自己记录</h4>
+                <p><code>SubagentDiscoverySnapshot</code> 只有状态，没有 <code>startedAt</code> / <code>completedAt</code>。要展示耗时，就在卡片组件里按状态切换自己记录起止时间。</p>
+                <pre><code class="language-javascript">const startedAt = useRef(Date.now());
+const [finishedAt, setFinishedAt] = useState&lt;number | null&gt;(null);
 
-  // 超过 60 秒切换为"分+秒"格式
-  if (seconds < 60) return `${seconds}s`;
+useEffect(() =&gt; {
+  if (
+    finishedAt === null &amp;&amp;
+    (subagent.status === "complete" || subagent.status === "error")
+  ) {
+    setFinishedAt(Date.now());   // 进入终态时写入结束时间
+  }
+}, [subagent.status, finishedAt]);
+
+const elapsed = formatDuration(
+  (finishedAt ?? Date.now()) - startedAt.current,
+);
+
+function formatDuration(ms: number) {
+  const seconds = Math.round(ms / 1000);
+  if (seconds &lt; 60) return `${seconds}s`;
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
-// 使用：
-const elapsed = getElapsedTime(
-  subagent.startedAt,
-  subagent.completedAt
-);</code></pre>
+}</code></pre>
                 <div class="columns">
                     <div class="column">
                         <h4>运行中</h4>
-                        <p><code>completedAt</code> 为 <code>undefined</code>，自动用 <code>Date.now()</code> 作为终点。每次组件重渲染，耗时都会更新——形成<strong>实时计时</strong>效果。</p>
+                        <p><code>finishedAt</code> 为 <code>null</code>，自动用 <code>Date.now()</code> 作为终点。每次重渲染都会刷新——形成<strong>实时计时</strong>效果。</p>
                     </div>
                     <div class="column">
                         <h4>已完成</h4>
-                        <p><code>completedAt</code> 有值，直接算出差值，显示固定耗时。超过 60 秒自动切换为"分 + 秒"格式。</p>
+                        <p>状态变为 <code>complete</code> / <code>error</code> 时写入一次 <code>finishedAt</code>，之后固定不再变化。</p>
                     </div>
                 </div>
                 <div class="key-point">
-                    <strong>小技巧：</strong>由于 <code>useStream</code> 持续推送更新，子 Agent 卡片会频繁重渲染。<code>Date.now()</code> 在每次渲染时取值，自然形成动态计时——无需额外 <code>setInterval</code>。
+                    <strong>小技巧：</strong>如果需要跨卡片汇总耗时，把起止时间提升到外层 Provider 按 <code>subagent.id</code> 存储——卡片因折叠而卸载时计时不会丢。
                 </div>
             </div>
         </section>
@@ -428,7 +468,11 @@ const elapsed = getElapsedTime(
                 <h2>组装消息</h2>
                 <h4>MessageWithSubagents——协调器消息 + 子 Agent 卡片的布局模式</h4>
                 <p>这是最关键的布局组件：渲染协调器消息，如果该消息派生了子 Agent，则在下方用蓝色竖线包裹卡片组。</p>
-                <pre><code class="language-javascript">function MessageWithSubagents({ message, subagents }: { message: BaseMessage; subagents: SubagentStreamInterface[] }) {
+                <pre><code class="language-javascript">function MessageWithSubagents({ stream, message, subagents }: {
+  stream: AnyStream;
+  message: BaseMessage;
+  subagents: SubagentDiscoverySnapshot[];
+}) {
   if (message.type === "human") {
     return &lt;HumanMessage content={message.content} /&gt;;
   }
@@ -450,6 +494,7 @@ const elapsed = getElapsedTime(
           {subagents.map((subagent) =&gt; (
             &lt;SubagentCard
               key={subagent.id}
+              stream={stream}
               subagent={subagent}
             /&gt;
           ))}
@@ -470,7 +515,7 @@ const elapsed = getElapsedTime(
                 <h2>综合指示</h2>
                 <h4>SynthesisIndicator——子 Agent 全部完成后，协调器正在综合结果</h4>
                 <p>所有子 Agent 完成后，协调器需要时间将它们的结果综合为最终响应。此时应显示清晰的指示器，避免用户误以为 Agent 已停滞。</p>
-                <pre><code class="language-javascript">function SynthesisIndicator({ subagents, isLoading }: { subagents: SubagentStreamInterface[]; isLoading: boolean }) {
+                <pre><code class="language-javascript">function SynthesisIndicator({ subagents, isLoading }: { subagents: SubagentDiscoverySnapshot[]; isLoading: boolean }) {
   // 判断所有子 Agent 是否都已结束（无论成功或失败）
   const allComplete =
     subagents.length > 0 &&
@@ -541,7 +586,7 @@ const summary = `
                 <div class="card-grid">
                     <div class="card">
                         <h4>按消息查找</h4>
-                        <p><code>getSubagentsByMessage(msgId)</code></p>
+                        <p><code>tool_calls.id → subagentsByCallId</code></p>
                         <p>适合：消息级渲染，子 Agent 卡片紧跟协调器消息。</p>
                     </div>
                     <div class="card">
@@ -560,31 +605,24 @@ const summary = `
         <section class="slide">
             <div class="slide-content">
                 <h2>调试技巧</h2>
-                <h4>开发阶段可临时关闭过滤，查看原始交错输出</h4>
-                <p>当你怀疑子 Agent 的 token 没有正确流转时，可以将 <code>filterSubagentMessages</code> 临时设为 <code>false</code>。</p>
-                <div class="comparison">
-                    <div class="before">
-                        <h4>过滤模式（生产用）</h4>
-                        <pre><code class="language-javascript">useStream({
-  filterSubagentMessages: true
-});
-// stream.messages → 只有协调器消息
-// 子 Agent 内容在 stream.subagents 中</code></pre>
+                <h4>数据没出来？按三层依次排查</h4>
+                <p>v1 SDK 没有"过滤开关"可关，排查思路是逐层确认数据是否存在。</p>
+                <div class="card-grid">
+                    <div class="card">
+                        <h4>1. 发现层</h4>
+                        <p><code>[...stream.subagents.values()]</code> 是否非空？为空说明子 Agent 根本没被派生，检查后端的 <code>task</code> 调用。</p>
                     </div>
-                    <div class="after">
-                        <h4>原始模式（调试用）</h4>
-                        <pre><code class="language-javascript">useStream({
-  filterSubagentMessages: false
-});
-// stream.messages → 所有消息交错
-// 可以看到子 Agent 的原始输出顺序</code></pre>
+                    <div class="card">
+                        <h4>2. 订阅层</h4>
+                        <p>卡片里是否调用了 <code>useMessages(stream, subagent)</code>？不订阅就不会有消息流。</p>
                     </div>
-                </div>
-                <div class="warning">
-                    <strong>仅在开发环境使用！</strong>原始模式会产生协调器和子 Agent token 交错混杂的不可读内容，不适合展示给最终用户。生产环境务必保持 <code>true</code>。
+                    <div class="card">
+                        <h4>3. 渲染层</h4>
+                        <p><code>messages</code> 用 <code>.at(-1)</code> 是否取到了？注意 <code>subagent.output</code> 只在完成后才有。</p>
+                    </div>
                 </div>
                 <div class="key-point">
-                    <strong>调试流程：</strong>先用原始模式确认数据流通 → 再切回过滤模式验证 UI 渲染。两步走，快速定位问题是在后端还是前端。
+                    <strong>调试流程：</strong>先确认 <code>stream.subagents</code> 有值 → 再确认 selector hook 拿到消息 → 最后检查 UI 条件渲染。三步定位问题在后端、订阅还是渲染。
                 </div>
             </div>
         </section>
@@ -630,13 +668,13 @@ const summary = `
                     <tbody>
                         <tr>
                             <td><strong>1</strong></td>
-                            <td>始终设置 <code>filterSubagentMessages: true</code></td>
-                            <td>未过滤的流会产生不可读的交错内容</td>
+                            <td>把 <code>stream.subagents</code> 当 Map 处理</td>
+                            <td>直接 <code>.map()</code> 会报错，需先 <code>[...values()]</code></td>
                         </tr>
                         <tr>
                             <td><strong>2</strong></td>
-                            <td>展示 <code>toolCall.args.description</code></td>
-                            <td>让用户知道每个子 Agent 被要求做什么</td>
+                            <td>展示 <code>subagent.name</code></td>
+                            <td><code>name</code> 就是 task 的 <code>subagent_type</code></td>
                         </tr>
                         <tr>
                             <td><strong>3</strong></td>
@@ -645,13 +683,13 @@ const summary = `
                         </tr>
                         <tr>
                             <td><strong>4</strong></td>
-                            <td>展示耗时数据</td>
-                            <td>帮助用户识别性能瓶颈</td>
+                            <td>耗时自己记录</td>
+                            <td>快照不带时间戳，需在 UI 层按状态切换记录</td>
                         </tr>
                         <tr>
                             <td><strong>5</strong></td>
-                            <td>设置适当的递归限制</td>
-                            <td>嵌套子图需要更高限制，建议从 100 开始</td>
+                            <td>递归限制默认 10,000</td>
+                            <td>多数场景无需调整，深层自定义工作流才需覆盖</td>
                         </tr>
                         <tr>
                             <td><strong>6</strong></td>
@@ -675,12 +713,16 @@ const summary = `
                 <div class="card-grid">
                     <div class="card">
                         <h4>Vue</h4>
-                        <pre><code class="language-javascript">import { useStream } from "@langchain/vue";
+                        <pre><code class="language-javascript">import { computed } from "vue";
+import { useStream } from "@langchain/vue";
 
 const stream = useStream&lt;typeof myAgent&gt;({
   apiUrl: AGENT_URL,
-  filterSubagentMessages: true,
 });
+
+const subagents = computed(
+  () =&gt; [...stream.subagents.value.values()],
+);
 // 模板中用 stream.messages.value</code></pre>
                     </div>
                     <div class="card">
@@ -688,12 +730,12 @@ const stream = useStream&lt;typeof myAgent&gt;({
                         <pre><code class="language-javascript">import { useStream }
   from "@langchain/svelte";
 
-const { messages,
-  getSubagentsByMessage } =
+const { messages, subagents } =
   useStream&lt;typeof myAgent&gt;({
-    filterSubagentMessages: true,
+    apiUrl: AGENT_URL,
   });
-// 用 $messages 响应式访问</code></pre>
+// 用 $messages 响应式访问
+// 子 Agent：[...subagents.values()]</code></pre>
                     </div>
                     <div class="card">
                         <h4>Angular</h4>
@@ -702,13 +744,14 @@ const { messages,
 
 // 在 Component 中
 stream = useStream&lt;typeof myAgent&gt;({
-  filterSubagentMessages: true,
+  apiUrl: AGENT_URL,
 });
-// 模板中用 stream.messages()</code></pre>
+// 模板中用 stream.messages()
+// 子 Agent：stream.subagents()</code></pre>
                     </div>
                 </div>
                 <div class="key-point">
-                    <strong>框架无关的思路：</strong><code>filterSubagentMessages</code> 和 <code>getSubagentsByMessage</code> 的概念在所有框架中完全相同。区别仅在于响应式语法——React 用 <code>.map</code>，Vue 用 <code>.value</code>，Svelte 用 <code>$</code>，Angular 用 Signal。
+                    <strong>框架无关的思路：</strong>所有框架都是 <code>stream.messages</code> + <code>stream.subagents</code>（Map）+ 调用 ID 索引。区别仅在于响应式语法——React 用 <code>.map</code>，Vue 用 <code>.value</code>，Svelte 用 <code>$</code>，Angular 用 Signal。
                 </div>
             </div>
         </section>
@@ -729,8 +772,13 @@ const AGENT_URL = "http://localhost:2024";
 const stream = useStream&lt;typeof myAgent&gt;({
   apiUrl: AGENT_URL,
   assistantId: "deep_agent_subagent_cards",
-  filterSubagentMessages: true,
 });
+
+const subagentsByCallId = computed(
+  () =&gt; new Map(
+    [...stream.subagents.value.values()].map((s) =&gt; [s.id, s]),
+  ),
+);
 &lt;/script&gt;
 
 &lt;template&gt;
@@ -739,7 +787,8 @@ const stream = useStream&lt;typeof myAgent&gt;({
       v-for="msg in stream.messages.value"
       :key="msg.id"
       :message="msg"
-      :subagents="stream.getSubagentsByMessage(msg.id)"
+      :stream="stream"
+      :subagents="subagentsFor(msg, subagentsByCallId)"
     /&gt;
   &lt;/div&gt;
 &lt;/template&gt;</code></pre>
@@ -752,13 +801,11 @@ const stream = useStream&lt;typeof myAgent&gt;({
 
   const AGENT_URL = "http://localhost:2024";
 
-  const { messages,
-    getSubagentsByMessage,
+  const { messages, subagents,
     submit } = useStream&lt;typeof myAgent&gt;({
     apiUrl: AGENT_URL,
     assistantId:
       "deep_agent_subagent_cards",
-    filterSubagentMessages: true,
   });
 &lt;/script&gt;
 
@@ -766,7 +813,7 @@ const stream = useStream&lt;typeof myAgent&gt;({
   {#each $messages as msg (msg.id)}
     &lt;MessageWithSubagents
       message={msg}
-      subagents={getSubagentsByMessage(msg.id)}
+      subagents={subagentsFor(msg, $subagents)}
     /&gt;
   {/each}
 &lt;/div&gt;</code></pre>
@@ -789,8 +836,8 @@ const AGENT_URL = "http://localhost:2024";
           track msg.id) {
       &lt;app-message-with-subagents
         [message]="msg"
-        [subagents]="stream
-          .getSubagentsByMessage(msg.id)"
+        [subagents]="subagentsFor(msg, 
+          stream.subagents())"
       /&gt;
     }
   `,
@@ -800,7 +847,6 @@ export class DeepAgentChatComponent {
     apiUrl: AGENT_URL,
     assistantId:
       "deep_agent_subagent_cards",
-    filterSubagentMessages: true,
   });
 }</code></pre>
                     </div>
@@ -818,7 +864,7 @@ export class DeepAgentChatComponent {
                             </tbody>
                         </table>
                         <div class="key-point" style="margin-top: 0.8rem;">
-                            <strong>核心配置不变：</strong>无论哪个框架，<code>apiUrl</code>、<code>assistantId</code>、<code>filterSubagentMessages</code> 三个参数完全一致，只是响应式绑定语法不同。
+                            <strong>核心配置不变：</strong>无论哪个框架，<code>apiUrl</code> 和 <code>assistantId</code> 两个参数完全一致，只是响应式绑定语法不同。
                         </div>
                     </div>
                 </div>
@@ -848,7 +894,7 @@ export class DeepAgentChatComponent {
                         <ul>
                             <li><code>stream.messages</code> → 协调器消息</li>
                             <li><code>stream.subagents</code> → 全局子 Agent Map</li>
-                            <li><code>getSubagentsByMessage()</code> → 按消息查找</li>
+                            <li><code>tool_calls.id</code> → 关联子 Agent</li>
                         </ul>
                     </div>
                     <div class="column">
@@ -874,9 +920,9 @@ export class DeepAgentChatComponent {
                     <div class="card">
                         <h4>你学到了什么</h4>
                         <ul>
-                            <li><code>filterSubagentMessages: true</code> 分离协调器与子 Agent 消息</li>
-                            <li><code>SubagentStreamInterface</code> 接口的完整结构</li>
-                            <li><code>getSubagentsByMessage</code> 精确关联消息与子 Agent</li>
+                            <li><code>stream.subagents</code> 是 Map，用调用 ID 关联协调器消息</li>
+                            <li><code>SubagentDiscoverySnapshot</code> 的字段结构</li>
+                            <li><code>useMessages</code> / <code>useToolCalls</code> 按需订阅子 Agent 流</li>
                             <li>可折叠卡片、状态图标、进度条、耗时计算</li>
                             <li>综合指示器防止用户误判"卡住"</li>
                             <li>六条最佳实践确保生产可用</li>
