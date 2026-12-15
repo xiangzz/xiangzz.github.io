@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>移动、步态与全身控制</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <!-- Slide 1: Title -->
+        <section class="slide title-slide active">
+            <h1>移动、步态与全身控制</h1>
+            <p>具身智能（Embodied AI）</p>
+            <strong>从 LIPM 的解析式到 1 kHz 力矩：模型、QP 与策略各自负责哪一段</strong>
+        </section>
+
+        <!-- Slide 2: 移动形态对比 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>移动形态对比：先选本体，再谈控制</h2>
+                <table>
+                    <thead>
+                        <tr><th>形态</th><th>能耗 CoT*</th><th>地形通过性</th><th>速度</th><th>成本</th><th>控制难度</th><th>典型场景</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>轮式</td><td>~0.02–0.05</td><td>差（台阶、碎石即失效）</td><td>1–2 m/s</td><td>低（万元级）</td><td>低</td><td>仓库、室内配送</td></tr>
+                        <tr><td>履带</td><td>~0.1–0.2</td><td>中（松软地面、小台阶）</td><td>0.5–1.5 m/s</td><td>中</td><td>低–中</td><td>野外巡检、排爆</td></tr>
+                        <tr><td>四足（Go2 / ANYmal / B2）</td><td>~0.3–0.5</td><td>好（楼梯、斜坡、碎石）</td><td>1.5–4 m/s（ANYmal 奔跑更高）</td><td>Go2 万元级；ANYmal/B2 十万元级+</td><td>高</td><td>巡检、科研、物流</td></tr>
+                        <tr><td>双足（Digit / 各人形）</td><td>~0.5–1.0+</td><td>好，且适配人类环境（楼梯、狭窄通道）</td><td>0.5–2 m/s</td><td>数十万元级</td><td>很高（高重心、欠驱动）</td><td>仓库搬运、服务演示</td></tr>
+                        <tr><td>轮式人形 / 轮足（Unitree B2-W、Ascento）</td><td>~0.1–0.3（平地轮行）</td><td>好（平地轮行 + 障碍抬腿）</td><td>轮行 &gt; 20 km/h（B2-W 宣称）</td><td>十万元级</td><td>高（模式切换）</td><td>园区物流、快速巡检</td></tr>
+                    </tbody>
+                </table>
+                <p style="font-size:0.85em">* CoT（cost of transport，运输代价）= 能耗 J / (自重 kg × 距离 m)，无量纲；人类步行约 0.2，轮式车辆可低至 0.01 量级。</p>
+                <p class="conclusion"><span class="highlight">选型第一问：地面结构化吗？</span>结构化地面（仓库、商场）选轮式，能耗低一个量级、可靠性高；只有楼梯、碎石、斜坡等非结构化地形才值得为腿式付出 CoT、成本与控制复杂度的溢价。一旦决定用腿，后面所有问题都围绕三个事实：<strong>质心动力学不稳定、接触是单侧的、关节是欠驱动的</strong>。</p>
+            </div>
+        </section>
+
+        <!-- Slide: 前置知识 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学这一章之前：你需要什么</h2>
+                <div class="intro-block">
+                    <p>本章依赖 5 项前置，全部在前面章节讲过。真正需要动手的只有两件：会解一阶微分方程（判断收敛/发散）和会把二次函数配方求极小。其余是名词复习；15 分钟够用。</p>
+                </div>
+                <table>
+                    <thead><tr><th>前置知识</th><th>具体到哪一步</th><th>在哪补</th><th>本章哪里会用到</th></tr></thead>
+                    <tbody>
+                        <tr><td>一阶线性微分方程</td><td>能看出 $\dot x=\omega x$ 的解是 $x_0e^{\omega t}$（$\omega\gt0$ 时发散），并会算 $\omega=\sqrt{g/z_c}$</td><td><a href="0-preliminary.html">0 · 预备知识</a>、<a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a></td><td>式 10-1、10-2 的 LIPM（线性倒立摆模型）与 DCM（发散运动分量）</td></tr>
+                        <tr><td>频率与周期的换算</td><td>$1\ \text{kHz}\leftrightarrow1\ \text{ms}$、$50\ \text{Hz}\leftrightarrow20\ \text{ms}$、$1.5\ \text{Hz}\leftrightarrow0.667\ \text{s}$</td><td><a href="2-embodiment-hardware.html">2 · 本体与硬件</a>、<a href="4-simulation-ros.html">4 · 仿真与 ROS 2</a></td><td>控制栈页、WBC（全身控制）的 1 kHz 论证</td></tr>
+                        <tr><td>雅可比与刚体动力学</td><td>知道 $M(q)\ddot q+h(q,\dot q)$ 两项分别是什么，能把 $J\ddot q$ 读成“任务空间加速度”</td><td><a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a></td><td>式 10-10 的浮基动力学、式 10-12 的零空间</td></tr>
+                        <tr><td>二次函数极值</td><td>会把 $\tfrac12hx^2+gx$ 求导得 $x=-g/h$，并说清 $h\gt0$ 为什么重要</td><td><a href="0-preliminary.html">0 · 预备知识</a></td><td>“读懂 WBC 的 QP（二次规划）”前置页</td></tr>
+                        <tr><td>RL 基本术语</td><td>知道策略 $\pi_\theta(a\mid o)$、奖励、域随机化、PPO 各指什么</td><td><a href="6-reinforcement-learning.html">6 · 强化学习与运动技能</a></td><td>RL locomotion 页、sim-to-real 页</td></tr>
+                    </tbody>
+                </table>
+                <h3>热身自测（3 题，5 分钟；答不出就看对应章节）</h3>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>热身 1：倒立摆的固有频率</h3>
+                        <p>质心高 $z_c=0.90\ \text{m}$、$g=9.81\ \text{m/s}^2$。求 $\omega=\sqrt{g/z_c}$ 与不稳定时间常数 $1/\omega$。</p>
+                        <div class="answer-section">
+                            <p>$\omega=\sqrt{9.81/0.90}=\sqrt{10.9}=3.30\ \text{rad/s}$；$1/\omega=1/3.30=0.303\ \text{s}$。含义：质心偏离支撑点 $x-p$（$p$ 为 ZMP，下一页定义）后，约 0.3 s 就放大 $e$ 倍，所以推扰后的反应窗口只有几百毫秒。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 2：一步放大多少倍</h3>
+                        <p>同上，步态周期 $T=0.667\ \text{s}$。算 $\omega T$ 与 $e^{\omega T}$（取 $e^{2}=7.39$、$e^{0.2}=1.22$）。</p>
+                        <div class="answer-section">
+                            <p>$\omega T=3.30\times0.667=2.20$；$e^{2.20}=e^{2}\times e^{0.2}\approx7.39\times1.22=9.02\approx9.03$。也就是说，若支撑点 ZMP（零矩点，下一页定义）一直不动，发散分量每个周期放大 9 倍——两步就是 81 倍，靠踝关节硬撑不可能稳住。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 3：带等式约束的极小</h3>
+                        <p>求 $\min\ \tfrac12(x_1^2+x_2^2)$，满足 $x_1+x_2=2$。写出最优解与目标值。</p>
+                        <div class="answer-section">
+                            <p>目标关于 $x_1,x_2$ 对称，等式要求二者之和为 2，所以 $x_1=x_2=1$；目标值 $\tfrac12(1+1)=1$。用拉格朗日乘子验证：$\partial L/\partial x_i=x_i+\nu=0$ 给出 $x_1=x_2=-\nu$，代回等式得 $\nu=-1$、$x=(1,1)$。这就是 QP 前置页里“等式约束”的最简例子。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning"><strong>如果热身 3 题错 2 题以上</strong>：先回 <a href="0-preliminary.html">0 · 预备知识</a> 补微分方程与二次函数，再回 <a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a> 补雅可比与动力学，否则后面 MPC（模型预测控制）/WBC 的公式只能背结论。</p>
+            </div>
+        </section>
+
+        <!-- Slide 3: LIPM 推导 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>LIPM：把全身压成一个倒立摆</h2>
+                <div class="intro-block">
+                    <p>所有步态控制的第一性模型都从同一个问题开始：<strong>质心为什么不会倒？</strong> LIPM（Linear Inverted Pendulum Model）把这个问题压缩到两个状态 $x,\dot{x}$，却保留了动态行走最关键的“倒立摆不稳定”结构。</p>
+                </div>
+                <p><strong>假设</strong>：质量 $m$ 全部集中在质心；质心高度 $z_c$ 恒定；腿无质量；地面平坦刚性；接触力的合力作用在 ZMP $p$（zero moment point，零矩点：地面反力的等效作用点）上，且绕水平轴的接触力矩为零（平脚、无吸附）。</p>
+                <p>对质心写牛顿-欧拉方程：竖直方向 $m\ddot{z}=f_z-mg=0$，所以 $f_z=mg$；水平方向 $m\ddot{x}=f_x$；对质心取 $y$ 轴力矩，$z_cf_x+(p-x)f_z=0$。消去 $f_x,f_z$ 得：</p>
+                <div class="eq-block"><span class="eq-label">式 10-1 · LIPM 的 ZMP 方程</span>
+                    $$ p=x-\frac{z_c}{g}\ddot{x},\qquad \ddot{x}=\omega^{2}(x-p),\qquad \omega=\sqrt{\frac{g}{z_c}} $$
+                </div>
+                <p>$\omega$ 是倒立摆的固有频率，$1/\omega$ 是不稳定时间常数。$z_c=0.90\ \text{m}$ 时 $\omega=3.30\ \text{rad/s}$，$1/\omega=0.30\ \text{s}$。$x-p$ 是“质心相对 ZMP 的倾角”：倾角为正，质心加速远离 ZMP——这正是倒立摆的不稳定本质；ZMP 不是质心投影，而是<strong>地面反力的等效作用点</strong>。</p>
+                <p>把二阶系统分解成一阶稳定/不稳定两半。定义<strong>发散运动分量</strong>（DCM，divergent component of motion），也称捕获点（capture point）：</p>
+                <div class="eq-block"><span class="eq-label">式 10-2 · 发散分量 DCM 与捕获点</span>
+                    $$ \xi=x+\frac{\dot{x}}{\omega},\qquad \dot{\xi}=\omega\left(\xi-p\right) $$
+                </div>
+                <p>代入 $x=\xi-\dot{x}/\omega$ 可验证：$\dot{\xi}=\dot{x}+\ddot{x}/\omega=\dot{x}+\omega(x-p)=\omega(\xi-p)$。若把下一步落脚点放在 $\xi$ 处并让 ZMP 留在那里，则 $\dot{\xi}=0$，质心按 $x(t)=p+(x_0-p)e^{-\omega t}$ 收敛到脚上；若 ZMP 留在后脚，$\xi$ 以 $e^{\omega t}$ 发散。<strong>控制落脚点，本质上是控制这个一阶发散模态</strong>；这也解释了为什么推扰恢复的第一反应是迈步，而不是踝关节硬撑。</p>
+                <p class="warning">LIPM 的四个假设在奔跑、跳跃、非平脚接触、手臂大幅摆动时全部破裂；它仍是步态规划、凸 MPC 与 RL 奖励设计的“参考系”，不是真机的完整模型。</p>
+            </div>
+        </section>
+
+        <!-- Slide 4: LIPM 数值算例 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>数值算例：0.3 m 步长、1.5 Hz 步频</h2>
+                <p>取人形/四足通用的量级：质心高 $z_c=0.90\ \text{m}$，$g=9.81\ \text{m/s}^{2}$，步长 $L=0.30\ \text{m}$，步频 $f=1.5\ \text{Hz}$。以支撑相中点为原点，质心在支撑脚正上方，一个周期后同侧脚的标称落点在 $+0.30\ \text{m}$。</p>
+                <table>
+                    <thead><tr><th>量</th><th>代入</th><th>结果</th></tr></thead>
+                    <tbody>
+                        <tr><td>步态周期 $T$</td><td>$1/f=1/1.5$</td><td>$0.667\ \text{s}$</td></tr>
+                        <tr><td>平均速度 $v$</td><td>$Lf=0.30\times1.5$</td><td>$0.45\ \text{m/s}$</td></tr>
+                        <tr><td>固有频率 $\omega$</td><td>$\sqrt{9.81/0.90}$</td><td>$3.30\ \text{rad/s}$</td></tr>
+                        <tr><td>时间常数 $1/\omega$</td><td>$1/3.30$</td><td>$0.303\ \text{s}$</td></tr>
+                        <tr><td>捕获点 $\xi$</td><td>$0+v/\omega$</td><td>$0.136\ \text{m}$</td></tr>
+                        <tr><td>减速度 $a$</td><td>$-v/T$</td><td>$-0.675\ \text{m/s}^{2}$</td></tr>
+                        <tr><td>ZMP 偏移 $\Delta p$</td><td>$-a/\omega^{2}$</td><td>$0.0619\ \text{m}$</td></tr>
+                        <tr><td>一步放大 $e^{\omega T}$</td><td>$e^{3.30\times0.667}$</td><td>$9.03$</td></tr>
+                        <tr><td>95% 收敛时间 $3/\omega$</td><td>$3/3.30$</td><td>$0.91\ \text{s}$</td></tr>
+                    </tbody>
+                </table>
+                <p>若要在<strong>一个步态周期内匀减速到零</strong>，ZMP 必须相对质心前移：</p>
+                <div class="eq-block"><span class="eq-label">式 10-3 · 一个周期内匀减速所需 ZMP 偏移</span>
+                    $$ \Delta p=p-x=-\frac{\ddot{x}}{\omega^{2}} $$
+                    $$ \ddot{x}=-\frac{v}{T}\ \Rightarrow\ \Delta p=\frac{v}{\omega^{2}T}=\frac{0.45}{10.9\times0.667}=0.0619\ \text{m} $$
+                </div>
+                <p><strong>合理性检查 1（几何）</strong>：脚长 0.24 m、踝在脚中心，ZMP 相对踝的可用范围约 $\pm0.12\ \text{m}$；6.2 cm 占一半，说明这个减速度在脚底范围内，但已靠近脚掌前部。<strong>检查 2（力矩）</strong>：50 kg 人形，水平地面力 $|m\ddot{x}|=33.8\ \text{N}$，踝关节需提供约 $mg\Delta p\approx50\times9.81\times0.0619=30\ \text{N·m}$（忽略踝高与水平力的二阶项），低于典型 ~100 N·m 额定；若 $\Delta p$ 增到 0.12 m，力矩约 59 N·m，仍可行但余量减半。</p>
+                <p><strong>合理性检查 3（捕获点）</strong>：$\xi=0.136\ \text{m}$，小于标称步长 0.30 m；若要停住，下一步落在 $\xi$ 处（约为标称步长的一半）即可，质心在 $3/\omega=0.91\ \text{s}$ 内完成 95% 收敛。若速度提高到 $1.0\ \text{m/s}$，$\xi=0.303\ \text{m}$，刚好超过 0.30 m 的标称步长——再快就必须加大步长或提高步频，否则捕获点超出可达范围。</p>
+                <p>反过来，若把 ZMP 钉在后脚、<strong>不迈步</strong>：$\xi$ 一个周期后变为 $0.136\times9.03=1.23\ \text{m}$，同一时刻质心速度约 $2.1\ \text{m/s}$——两步放大 81 倍。这是“静态稳定”直觉在动态行走中失效的最直接数字。<strong>$\Delta p$ 与 $\xi$ 是两个不同策略的量</strong>：前者是匀减速所需的压力中心偏移，后者是落脚点位置，不要混为一个数。</p>
+            </div>
+        </section>
+
+        <!-- Slide 5: ZMP/CoP 严格表述 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>ZMP/CoP：稳定性判据的严格表述</h2>
+                <p><strong>定义</strong>：ZMP 是地面上使接触力合力矩的水平分量为零的点；CoP（center of pressure）是接触压力分布的形心。平脚、无吸附、无法向力矩时两者重合；有接触力矩（例如脚底橡胶的扭转刚度）时，ZMP 与 CoP 不再相等，必须用完整力旋量公式。</p>
+                <p>设第 $i$ 个接触点在 $(x_i,y_i,0)$，法向力 $f_{z,i}$，切向力 $(f_{x,i},f_{y,i})$，接触力矩 $(\tau_{x,i},\tau_{y,i})$，则：</p>
+                <div class="eq-block"><span class="eq-label">式 10-4 · 多接触点的 ZMP/CoP</span>
+                    $$ p_x=\frac{\sum_i\left(x_i f_{z,i}-\tau_{y,i}\right)}{\sum_i f_{z,i}},\qquad p_y=\frac{\sum_i\left(y_i f_{z,i}+\tau_{x,i}\right)}{\sum_i f_{z,i}} $$
+                </div>
+                <p>分母是总法向力，必须为正；分子是各接触点法向力与接触力矩的加权和。若所有 $\tau=0$，ZMP 就是压力中心 $p=\sum_i r_i f_{z,i}/\sum_i f_{z,i}$。</p>
+                <p><strong>支撑多边形</strong>（support polygon）是所有接触点在地面上的凸包：</p>
+                <div class="eq-block"><span class="eq-label">式 10-5 · 支撑多边形与稳定裕度</span>
+                    $$ \mathcal{P}_{\text{sup}}=\operatorname{conv}\{r_i\},\qquad p\in\mathcal{P}_{\text{sup}},\qquad d\left(p,\partial\mathcal{P}_{\text{sup}}\right)\ge d_{\min} $$
+                </div>
+                <p>ZMP 在 $\mathcal{P}_{\text{sup}}$ 内，等价于存在一组非负法向力使合力矩平衡；ZMP 到边界的距离 $d$ 是<strong>稳定裕度</strong>，工程上取 $d_{\min}=2$–$5\ \text{cm}$。ZMP 到达边界时，压力中心到达脚缘，脚开始有绕该边旋转的趋势（撬边），接触由面接触退化为线接触，踝力矩饱和。在无吸附、无外力的单侧接触假设下，ZMP 在边界外则不存在可行解，机器人必然绕最近边翻倒。</p>
+                <p><strong>但 ZMP 在支撑多边形内不等于“不会滑”</strong>。切向力还必须满足库仑摩擦：</p>
+                <div class="eq-block"><span class="eq-label">式 10-6 · 接触点的摩擦可行性</span>
+                    $$ \sqrt{f_{x,i}^{2}+f_{y,i}^{2}}\le\mu_i f_{z,i},\qquad f_{z,i}\ge0 $$
+                </div>
+                <p>摩擦锥是二阶锥；QP（二次规划）里常用四棱锥/八棱锥线性化，取 $\mu_{\text{used}}=0.5$–$0.7$ 而真机 $\mu$ 可能 0.8–1.0，是保守侧的安全余量。ZMP 判据与摩擦判据是<strong>两个独立条件</strong>：前者管“不翻”，后者管“不滑”。</p>
+                <p class="warning"><strong>“质心投影必须在支撑多边形内”只对静态成立。</strong> 动态行走时质心投影可以完全在脚外（单支撑期），只要 ZMP 在脚底、且质心加速度由式 10-1 给出。把静态判据当动态判据，会让步态变得过度保守、步幅上不去。</p>
+            </div>
+        </section>
+
+        <!-- Slide 6: 四种控制范式 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>四种控制范式对比</h2>
+                <table>
+                    <thead>
+                        <tr><th>范式</th><th>模型</th><th>在线计算</th><th>能做什么</th><th>局限</th><th>代表</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>ZMP 判据 + 预规划步态</td><td>LIPM</td><td>极低（闭式/LQR）</td><td>平地准静态行走</td><td>质心高度恒定假设；对扰动只能靠预设落脚点规则</td><td>ASIMO、早期 HRP 系列</td></tr>
+                        <tr><td>LIP-MPC（凸 MPC，模型预测控制：每拍滚动求解未来 $N$ 步，只执行第一步）</td><td>单刚体 + 线性化接触力</td><td>QP（二次规划），1–5 ms，50–100 Hz</td><td>动态 trot/pace、落足点在线调整、抗推扰</td><td>忽略关节动力学与摆动腿，接触力分配靠启发式</td><td>MIT Cheetah 3、ANYmal 经典控制栈</td></tr>
+                        <tr><td>全动力学 MPC</td><td>完整刚体动力学 + 接触约束</td><td>非凸，10–100 ms（专用求解器）</td><td>跳跃、翻越、手臂-腿耦合</td><td>实时性紧张，工程门槛高</td><td>TOWR、OCS2、人形全身 MPC</td></tr>
+                        <tr><td>RL 端到端</td><td>无显式模型（隐式在策略里）</td><td>推理 &lt;1 ms（MLP），50 Hz–1 kHz</td><td>复杂地形、跌倒恢复、极限动作；训练一次可跨速度指令</td><td>sim-to-real 差距需要系统处理；行为难以形式化验证</td><td>legged_gym / Isaac Lab 路线，ANYmal 野外部署、Go2 商用步态</td></tr>
+                    </tbody>
+                </table>
+                <p>四条路线的分界不是“有没有模型”，而是<strong>模型被放在哪</strong>：ZMP/LIPM 把模型写成闭式约束；凸 MPC 把模型写成 QP；全动力学 MPC 把模型写成非线性规划；RL 把模型隐式写进策略与随机化分布。越往右，模型越弱、数据越多、可解释性越差。</p>
+                <p class="conclusion"><span class="highlight">2024–2026 的现状：四足/人形的量产行走几乎全是 RL 端到端</span>（教师-学生蒸馏后部署 MLP），MPC 路线退守高可解释性要求的场景（工业人形的操作耦合、安全认证）；学术前沿是“RL 出下层技能 + MPC/WBC（whole-body control，全身控制）做上层协调”的混合栈。</p>
+            </div>
+        </section>
+
+        <!-- Slide 7: 传统控制栈 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>传统控制栈：分层结构与运行频率</h2>
+                <figure class="concept-figure">
+                <img src="./images/10-control-stack.svg" alt="控制栈五层自下而上：关节伺服 1 到 20 千赫，输出力矩与电流并做过流限位；WBC 全身控制 QP 500 到 1000 赫兹，约束为动力学一致、摩擦锥与力矩关节限；质心 MPC 100 到 500 赫兹，预测时域 0.5 到 1 秒并处理接触时序；步态与落脚点规划 10 到 50 赫兹；导航与任务规划 0.1 到 1 赫兹。左侧纵向箭头标注频率升高、抽象降低；右侧并列 RL 端到端路线，单一 MLP 策略以 50 到 200 赫兹直接输出关节目标，省掉中间层但可解释性与安全性要靠训练保证。" loading="lazy">
+                <figcaption><span class="fig-tag">图 10-1</span>五层自下而上排列，右侧标签写的是每层真正负责的约束或输出：伺服管力矩与限位，WBC 管动力学一致性与摩擦锥，MPC 管预测时域与接触时序，上层只管“去哪”。左侧箭头提示同一条规律：越往下频率越高、抽象越低。右侧并行的 RL 路线用单一策略直接出关节目标，省掉了中间层，<strong>但可解释性与安全性必须由训练、随机化与独立安全层补上</strong>。图中 MPC 层标的是早期 100–500 Hz 实现；当前常用 50–100 Hz，把 10–20 倍的频差留给 WBC，预测时域仍取 0.3–0.5 s。</figcaption>
+                </figure>
+                <pre><code class="language-text">┌────────────────────────────────────────────────────────────┐
+│ 状态估计  IMU + 关节编码器 + 足端接触 → EKF/UKF   200–500 Hz │
+│           输出: base 位姿/速度、腿运动学里程、接触状态        │
+├────────────────────────────────────────────────────────────┤
+│ 步态/落脚点规划  步态时序(trot 对角相位)、落足点(DCM/启发式)  │
+│                                                 10–100 Hz  │
+├────────────────────────────────────────────────────────────┤
+│ 质心动力学 MPC（凸 MPC，单刚体模型）              50–100 Hz │
+│           输出: 各足期望接触力 F (3N 维，N=触地足数)          │
+├────────────────────────────────────────────────────────────┤
+│ 全身控制 WBC（QP：力分配 + 关节任务 + 约束）       500–1000 Hz│
+│           输出: 关节力矩 τ                                   │
+├────────────────────────────────────────────────────────────┤
+│ 关节伺服（电流环/力矩环）                          1 kHz+   │
+└────────────────────────────────────────────────────────────┘
+   上层给"要去哪"，下层保证"不摔倒"；每层频率 ≥ 上一层 2–10 倍，
+   跨层延迟（尤其状态估计滤波延迟）是整栈性能的隐形瓶颈。</code></pre>
+                <ul>
+                    <li><strong>状态估计</strong>：腿式机器人没有轮式里程计，base 速度靠“触地足零速约束 + IMU 积分”的 EKF 融合；估计漂移在打滑地面（冰、沙）急剧恶化，这是盲走策略也要吃“速度估计误差”随机化的原因。</li>
+                    <li><strong>MIT Cheetah 路线</strong>：凸 MPC 直接优化接触力序列，WBC 把力映射为力矩——这套栈让 trot 奔跑与抗推扰第一次变得可解释、可调参。</li>
+                    <li><strong>频率不是拍脑袋</strong>：MPC 50–100 Hz 的周期是 20–10 ms，WBC 500–1000 Hz 的周期是 2–1 ms（1 kHz 即 1 ms），关节电流环 10–20 kHz（周期 100–50 µs）。以 1 ms 时隙为例，编码器读取约 0.1 ms、WBC QP 0.3–1 ms、总线 0.5–1 ms，WBC 一旦超时就会错过下一个时隙——这是“MPC 算得再准也救不了 1 kHz 抖动”的原因。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 8: 凸 MPC -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>凸 MPC：单刚体模型、QP 与失效模式</h2>
+                <p><strong>模型</strong>：单刚体动力学（SRBD，single rigid-body dynamics）。状态 $x=[\Theta;\omega;r;v]\in\mathbb{R}^{12}$（姿态、角速度、质心位置、线速度），输入 $u=[f_1;\dots;f_n]\in\mathbb{R}^{3n}$（各足接触力）。在当前位置线性化，重力作为仿射项：</p>
+                <div class="eq-block"><span class="eq-label">式 10-7 · 单刚体动力学与离散化</span>
+                    $$ \dot{x}=A_cx+B_cu+c,\qquad x_{k+1}=Ax_k+Bu_k+c_d $$
+                </div>
+                <p>其中 $A=e^{A_c\Delta t}$，$B=\int_0^{\Delta t}e^{A_c\tau}B_c\,d\tau$，$c_d$ 是离散化的重力项。姿态用欧拉角在小角度下近似，每个控制周期在当前姿态重新线性化；偏航角进入状态，roll/pitch 的线性化误差由 WBC 的姿态任务兜底。</p>
+                <p><strong>代价</strong>：跟踪参考质心轨迹与姿态，惩罚接触力（$Q,R,P$ 为半正定权重矩阵，分别惩罚状态误差、控制量与终端状态）：</p>
+                <div class="eq-block"><span class="eq-label">式 10-8 · MPC 的二次代价</span>
+                    $$ J=\sum_{k=0}^{N-1}\left(\|x_k-x_k^{\text{ref}}\|_Q^2+\|u_k\|_R^2\right)+\|x_N-x_N^{\text{ref}}\|_P^2 $$
+                </div>
+                <p><strong>约束</strong>：线性化摩擦锥、单侧接触、力上限。把所有等式与不等式堆起来，就是标准 QP：</p>
+                <div class="eq-block"><span class="eq-label">式 10-9 · 标准二次规划形式</span>
+                    $$ \min_z\ \tfrac12 z^{\mathsf T}Hz+c^{\mathsf T}z\quad\text{s.t.}\ Az=d,\quad Gz\le e $$
+                </div>
+                <p>其中 $z$ 为决策变量，$H$ 对称半正定、$c$ 为线性项系数（不是接触力；本页接触力记 $u$）；$A,d$ 是等式约束的系数矩阵与右端，$G,e$ 是不等式约束的系数矩阵与上界。$z$ 可以取所有状态与输入（稀疏 QP，约 300–500 变量），也可以消去状态只留输入（condensed QP，$N=16$、4 足时 192 个力变量）。<strong>为什么一定是 QP</strong>：接触时序固定后，动力学是线性等式；摩擦锥线性化后是不等式；代价是二次型——三者都是凸的。接触时序（哪只脚何时触地）是离散变量，一旦让它自由，问题就变成 MILP/MIQP（混合整数线性/二次规划），实时性崩溃；工程上由上层步态规划固定时序，MPC 只解连续部分。</p>
+                <p><strong>时域与步长</strong>：$\Delta t=10$–$20\ \text{ms}$，$N=15$–$25$，乘积时域 $0.15$–$0.5\ \text{s}$；工程上取 $\ge0.35\ \text{s}$，以覆盖“下一个落脚点生效”的时间（1.5 Hz 步态的半周期约 0.33 s），上限受线性化误差与 QP 规模约束。MPC 频率 50–100 Hz，求解 1–5 ms，留出 50% 以上余量给状态估计与通信。</p>
+                <p><strong>失效模式</strong>：</p>
+                <ul>
+                    <li><strong>模型失配</strong>：质量/惯量误差 10–20%、接触时序早/晚 10–20 ms，表现为接触力振荡、足底打滑。检测：比较预测 GRF（地面反力）与实测足端力；兜底：增大 $R$、缩短时域、在线辨识质量。</li>
+                    <li><strong>延迟</strong>：状态估计 5–20 ms、执行器 2–10 ms，闭环相位滞后会在 3–5 Hz 附近产生极限环。检测：阶跃指令下的相位差；兜底：状态外推、降低带宽、训练时随机化延迟。</li>
+                    <li><strong>摩擦锥外</strong>：$\mu$ 估高或地面有沙/水，QP 认为可行但真机滑。检测：支撑足运动学速度 &gt;0.2 m/s；兜底：$\mu_{\text{used}}$ 取实测的 60–70%、缩小步长。</li>
+                    <li><strong>QP 不可行</strong>：接触时序与力上限冲突（例如三足支撑却要求过大侧向力）。检测：solver status；兜底：加 slack（松弛）变量、放宽 $f_{\min}$、切换到安全站立。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide: QP 前置 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="WBC 的最小 QP">读懂 WBC 的 QP 需要的最小知识</h2>
+                <div class="intro-block">
+                    <p>下一页的 WBC 是一个每秒解 1000 次的二次规划（QP）。这里只补四件事：<strong>标准形长什么样、两类约束各是什么、KKT 乘子怎么读、为什么 1 kHz 只能用 QP 而不能用非线性优化</strong>。不需要会证明，只要能对着式子指出每一块对应机器人的什么。</p>
+                </div>
+                <p><strong>1. 标准形</strong>。决策变量是一个向量 $x$，目标为二次函数，约束为线性：</p>
+                <div class="eq-block"><span class="eq-label">前置 · QP 标准形</span>
+                    $$ \min_x\ \tfrac12x^{\mathsf T}Hx+c^{\mathsf T}x\quad\text{s.t.}\ Ax=d,\ \ Gx\le e $$
+                </div>
+                <p>其中 $x$ 为决策变量；$c$ 是线性项系数；$A,d$ 是等式约束的系数矩阵与右端，$G,e$ 是不等式约束的系数矩阵与上界（$G$ 每行一个约束）。$H$ 对称半正定，所以问题是凸的；$H$ 正定时解唯一。这就是式 10-9 的同一结构：那里的线性项 $f$ 在这里记作 $g$，不等式矩阵 $A$ 记作 $G$，等式矩阵 $A_{\text{eq}}$ 记作 $A$。WBC 里 $x$ 就是广义加速度 $\ddot q$、关节力矩 $\tau$ 与接触力 $f$ 拼起来的向量（见式 10-11）。</p>
+                <table>
+                    <thead><tr><th>约束类型</th><th>在 WBC 里对应什么</th><th>具体写法</th><th>能否违反</th></tr></thead>
+                    <tbody>
+                        <tr><td>等式 $Ax=d$</td><td>浮基动力学一致性（式 10-10）：每个广义坐标上的力必须平衡</td><td>$M\ddot q+h=S^{\mathsf T}\tau+\sum_iJ_i^{\mathsf T}f_i$ 移项</td><td>不能，必须严格满足</td></tr>
+                        <tr><td>不等式 $Gx\le e$</td><td>摩擦锥 $\|f_{t,i}\|\le\mu_if_{z,i}$、单侧接触 $f_{z,i}\ge0$、力矩上限 $\tau_{\min}\le\tau\le\tau_{\max}$</td><td>摩擦锥线性化后每行一个约束</td><td>可以有余量，顶到边界才“起作用”</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>2. KKT（Karush–Kuhn–Tucker 最优性条件）的直觉</strong>：把约束想成可以出力的接触。对标准形写拉格朗日函数 $L=\tfrac12x^{\mathsf T}Hx+c^{\mathsf T}x+\nu^{\mathsf T}(Ax-d)+\lambda^{\mathsf T}(Gx-e)$，最优解满足</p>
+                <div class="eq-block"><span class="eq-label">前置 · KKT 条件</span>
+                    $$ \begin{aligned} &Hx+c+A^{\mathsf T}\nu+G^{\mathsf T}\lambda=0\\ &\lambda\ge0,\qquad \lambda_i\left(Gx-e\right)_i=0 \end{aligned} $$
+                </div>
+                <p>$\nu$ 是等式约束必须提供的“力”，$\lambda_i$ 是不等式约束顶住边界的“力”。最后一条叫互补松弛：第 $i$ 个不等式还有余量（$Gx\lt e$）时 $\lambda_i=0$；顶到边界（$Gx=e$）时 $\lambda_i\ge0$ 才出力。<strong>这正是接触力</strong>：脚没触地，法向力为 0；触地后才有 $f_z\gt0$。</p>
+                <p><strong>3. 两变量、两约束的玩具例子</strong>：取 $H=I$、$c=0$，一个等式加一个不等式：</p>
+                <div class="eq-block"><span class="eq-label">前置 · 玩具 QP</span>
+                    $$ \begin{aligned} \min_{x_1,x_2}\ &\tfrac12\left(x_1^2+x_2^2\right)\\ \text{s.t.}\ &x_1+x_2=3,\qquad x_1\le1 \end{aligned} $$
+                </div>
+                <ul>
+                    <li><strong>先不管不等式</strong>：目标对称，等式给出 $x_1=x_2=1.5$，但 $x_1=1.5\gt1$，越界。</li>
+                    <li><strong>假设上界起作用</strong>：取 $x_1=1$，等式给出 $x_2=2$；目标值 $\tfrac12(1+4)=2.5$。</li>
+                    <li><strong>验证乘子</strong>：$\nabla f=(x_1,x_2)=(1,2)$。代入 $Hx+A^{\mathsf T}\nu+G^{\mathsf T}\lambda=0$：$1+\nu+\lambda=0$、$2+\nu=0$，得 $\nu=-2$、$\lambda=1\ge0$，合法，所以这就是最优解。</li>
+                </ul>
+                <p>读法：$\lambda=1$ 就是上界把 $x_1$ 从 1.5 压到 1 所施加的“力”；若算出的 $\lambda\lt0$，说明该约束其实没顶住，应去掉它重解。WBC 里的摩擦锥、力矩上限是同一套读法。</p>
+                <p><strong>4. 为什么 1 kHz 用 QP，而不是非线性优化</strong>：</p>
+                <table>
+                    <thead><tr><th>性质</th><th>QP</th><th>非线性优化（全动力学 MPC）</th></tr></thead>
+                    <tbody>
+                        <tr><td>凸性</td><td>凸，全局最优</td><td>非凸，可能停在局部解</td></tr>
+                        <tr><td>迭代次数</td><td>固定稀疏结构，可预测（约 2–10 次）</td><td>随状态跳变，可能几十次</td></tr>
+                        <tr><td>热启动</td><td>上一拍解就在附近，可直接复用（warm start）</td><td>初值好坏决定成败</td></tr>
+                        <tr><td>求解时间</td><td>OSQP / ProxSuite 0.3–1 ms（OSQP/ProxQP 公开基准量级，随变量数/硬件/热启动变化）</td><td>10–100 ms，且抖动大</td></tr>
+                    </tbody>
+                </table>
+                <p>1 ms 的周期里，求解器晚一拍就是力矩不平滑、约束漂移（见 WBC 页的超时后果表）。所以工程上把非凸部分放到 50–100 Hz 的 MPC 层（式 10-7–10-9），1 kHz 这一层只解固定的凸 QP——这是“模型越准越好”在实时系统里必须让位于“每拍都能按时解完”的原因。</p>
+            </div>
+        </section>
+
+        <!-- Slide 9: WBC -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>WBC：分层任务 QP 与 1 kHz 频率分层</h2>
+                <p>WBC（whole-body control）解决的是“上层给任务、下层保证物理可行”的映射问题。决策变量是广义加速度 $\ddot{q}$、关节力矩 $\tau$ 与接触力 $f_i$；约束是浮基动力学、摩擦锥与力矩限幅。关节位置限位不在加速度级 QP 里硬约束，而是通过上层参考、速度/加速度边界与零空间正则处理。</p>
+                <div class="eq-block"><span class="eq-label">式 10-10 · 浮基动力学一致性</span>
+                    $$ M(q)\ddot{q}+h(q,\dot{q})=S^{\mathsf T}\tau+\sum_{i=1}^{n_c}J_i^{\mathsf T}(q)f_i $$
+                </div>
+                <p>每个任务写成“期望加速度”——例如质心跟踪 MPC 给出的 $\ddot{p}^{\text{ref}}$、摆动脚跟踪轨迹、躯干保持水平。任务加速度与误差为 $\ddot{x}_i=J_i\ddot{q}+\dot{J}_i\dot{q}$，$e_i=\ddot{x}_i^{\text{des}}-\ddot{x}_i$。把所有任务与约束放进一个 QP：</p>
+                <div class="eq-block"><span class="eq-label">式 10-11 · WBC 的加权任务 QP</span>
+                    $$ \begin{aligned}
+                    \min_{\ddot{q},\tau,f}\ &\sum_i w_i\left\|J_i\ddot{q}+\dot{J}_i\dot{q}-a_i^{\text{des}}\right\|^2+\epsilon\|f\|^2\\
+                    \text{s.t.}\ &M\ddot{q}+h=S^{\mathsf T}\tau+\sum_i J_i^{\mathsf T}f_i\\
+                    &\|f_{t,i}\|\le\mu_i f_{z,i},\quad f_{z,i}\ge0,\quad \tau_{\min}\le\tau\le\tau_{\max}
+                    \end{aligned} $$
+                </div>
+                <p>式中 $a_i^{\text{des}}$ 即上面的 $\ddot x_i^{\text{des}}$，$w_i$ 为任务权重，$\epsilon$ 为接触力正则系数。<strong>严格优先级</strong>：任务 1 先解，任务 2 只在任务 1 的零空间里解。零空间投影有两种：运动学 $N=I-J^{+}J$（只保证末端速度不受影响），动力学一致 $N_d$（同时保证接触力/动力学一致）：</p>
+                <div class="eq-block"><span class="eq-label">式 10-12 · 零空间投影</span>
+                    $$ N=I-J^{+}J,\qquad N_d=I-M^{-1}J^{\mathsf T}\left(JM^{-1}J^{\mathsf T}\right)^{-1}J $$
+                </div>
+                <p>典型排序：接触约束（硬）&gt; 质心/ZMP &gt; 摆动腿 &gt; 躯干姿态 &gt; 关节正则。接触约束不能软，否则脚会穿地/滑；质心任务权重比摆动腿高 10–100 倍。严格层级可用级联 QP，也可用权重差 10⁴ 的单 QP 近似——后者更快，但高优先级任务在极端情况下仍可能被“买通”。</p>
+                <p><strong>频率分层</strong>：MPC 50–100 Hz（10–20 ms）给出质心/接触力参考；WBC 500–1000 Hz（1–2 ms）把它映射为关节力矩并满足全部约束；关节伺服 1 kHz+（电流环 10–20 kHz）执行。比例 5–10×：每层只补偿上一层的带宽不足。</p>
+                <table>
+                    <thead><tr><th>层</th><th>频率</th><th>周期</th><th>典型求解</th><th>超时后果</th></tr></thead>
+                    <tbody>
+                        <tr><td>质心 MPC</td><td>50–100 Hz</td><td>10–20 ms</td><td>QP 1–5 ms</td><td>力分配滞后、抗扰变差</td></tr>
+                        <tr><td>WBC</td><td>500–1000 Hz</td><td>1–2 ms</td><td>QP 0.3–1 ms</td><td>力矩不平滑、约束漂移</td></tr>
+                        <tr><td>关节伺服</td><td>1–20 kHz</td><td>50–1000 µs</td><td>PID / FOC</td><td>电流环失稳、过流</td></tr>
+                    </tbody>
+                </table>
+                <p>为什么 WBC 要 1 kHz：1 ms 的力矩更新对应 1 kHz 的阻抗带宽；在 0.45 m/s 下，1 ms 只走 0.45 mm，而 20 ms 走 9 mm。WBC 的 QP 规模：四足 18 维广义速度 + 12 关节力矩 + 12 接触力 ≈ 42 变量；人形 36 + 30 + 12 ≈ 78 变量，加 slack 后 100–200。OSQP/proxsuite 在 0.3–1 ms 内可解（同 QP 前置页的 OSQP/ProxQP 基准量级），但前提是 warm-start 与固定稀疏结构。</p>
+            </div>
+        </section>
+
+        <!-- Slide 10: Raibert 落脚点 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>落脚点与摆腿轨迹：Raibert 启发式</h2>
+                <p>LIPM 给出的捕获点 $\xi$ 是“原理上该踩哪”；工程上更常用一个线性启发式——Raibert 落脚点规则（Raibert 在单腿跳跃机器人上总结的经典规则）。它把落脚点写成“中性点 + 速度误差修正”：</p>
+                <div class="eq-block"><span class="eq-label">式 10-13 · Raibert 落脚点规则</span>
+                    $$ x_{\text{foot}}^{\text{des}}=x_{\text{hip}}+\frac{\dot{x}T_{\text{st}}}{2}+k\left(\dot{x}-\dot{x}_{\text{des}}\right) $$
+                </div>
+                <p>第一项 $x_{\text{hip}}$ 是髋部当前位置，$T_{\text{st}}$ 是支撑相时长；第二项是<strong>中性点</strong>——支撑相内髋部以 $\dot{x}$ 匀速前进，脚相对髋部从 $+\dot{x}T_{\text{st}}/2$ 扫到 $-\dot{x}T_{\text{st}}/2$，落地时放在前半程中点；第三项是速度误差修正，$k$ 的量纲是秒，典型 $0.03$–$0.10\ \text{s}$。速度偏大时脚落得更远（刹车），速度偏小时脚落得更近（加速）。</p>
+                <p>取 $T_{\text{st}}=0.333\ \text{s}$（trot 50% 占空比）、$k=0.05\ \text{s}$、$\dot{x}_{\text{des}}=0.45\ \text{m/s}$：</p>
+                <table>
+                    <thead><tr><th>当前速度 $\dot{x}$ (m/s)</th><th>中性点 $\dot{x}T_{\text{st}}/2$ (m)</th><th>修正 $k(\dot{x}-\dot{x}_{\text{des}})$ (m)</th><th>落脚点相对髋 (m)</th></tr></thead>
+                    <tbody>
+                        <tr><td>0.45（匀速）</td><td>0.075</td><td>0</td><td>0.075</td></tr>
+                        <tr><td>0.45（目标 0.60）</td><td>0.075</td><td>-0.0075</td><td>0.067</td></tr>
+                        <tr><td>0.75（目标 0.45，刹车）</td><td>0.125</td><td>+0.015</td><td>0.140</td></tr>
+                        <tr><td>0.15（目标 0.45，加速）</td><td>0.025</td><td>-0.015</td><td>0.010</td></tr>
+                    </tbody>
+                </table>
+                <p>注意 $k$ 与 LIPM 的 $1/\omega$ 不是同一个量：$1/\omega=0.30\ \text{s}$ 是模型给出的“捕获点增益”，而 $k=0.05\ \text{s}$ 是调出来的稳定化增益；Raibert 规则是工程启发式，与捕获点同构但增益不同，真正严谨的落脚点应直接取 $\xi$（或用 DCM 的闭式解）。$k$ 太大 → 落脚点对速度误差过敏、左右摇摆；太小 → 速度恢复慢。稳定范围可用 LIPM 离散映射分析，经验值 0.03–0.10 s。</p>
+                <p><strong>摆腿轨迹</strong>：给定起点 $x_0$、落点 $x_f$、抬脚高度 $h$，用三次多项式 + 正弦平方高度：</p>
+                <div class="eq-block"><span class="eq-label">式 10-14 · 摆动腿轨迹</span>
+                    $$ x_{\text{sw}}(s)=x_0+\left(x_f-x_0\right)\left(3s^{2}-2s^{3}\right),\qquad z_{\text{sw}}(s)=h\sin^{2}\left(\pi s\right) $$
+                </div>
+                <p>$s=t/T_{\text{sw}}\in[0,1]$。高度曲线在两端速度为 0，峰值 $h$ 在 $s=0.5$，峰值垂直速度 $\pi h/T_{\text{sw}}$、峰值垂直加速度 $2\pi^{2}h/T_{\text{sw}}^{2}$。取 $h=0.10\ \text{m}$、$T_{\text{sw}}=0.333\ \text{s}$：峰值速度 $0.94\ \text{m/s}$、峰值加速度 $17.8\ \text{m/s}^{2}\approx1.8g$；若腿重较大，这个加速度会吃掉关节力矩余量，应把 $h$ 降到 0.05–0.08 m 或延长摆动时间。</p>
+                <p class="warning">三次轨迹的水平速度在两端为 0（相对机身）。机身以 $0.45\ \text{m/s}$ 前进时，触地瞬间脚相对地面仍有 $0.45\ \text{m/s}$ 的前向速度，会打滑/冲击；严谨做法是用五次多项式令起止相对速度等于 $-\dot{x}$（与地面共速），或在触地前加一段“向后拉”的 retraction。四足 RL 策略常自发学出这个 retraction。</p>
+            </div>
+        </section>
+
+        <!-- Slide 11: RL locomotion -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>RL locomotion：观测、动作与训练目标</h2>
+                <p>RL 把 locomotion 写成 POMDP（部分可观测马尔可夫决策过程）：策略 $\pi_\theta(a_t\mid o_t)$ 以 50 Hz 输出动作，底层 PD 以 1 kHz 跟踪。这里 $o_t$ 是观测（策略每拍拿到的传感器读数），$a_t$ 是动作（输出的关节目标），$r_t$ 是奖励（训练用的标量反馈）。它不显式解 LIPM/MPC，但把同样的物理约束通过奖励、终止与域随机化“压”进策略。</p>
+                <table>
+                    <thead>
+                        <tr><th>观测组</th><th>内容与维度（四足 12 关节）</th><th>为什么</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>本体感知</td><td>关节位置 12、关节速度 12、IMU 角速度 3、重力投影 3</td><td>真机免费可得，无需外部定位</td></tr>
+                        <tr><td>指令</td><td>期望线速度 $(v_x,v_y)$、角速度 $\omega_z$，共 3 维</td><td>一个策略覆盖全速度范围</td></tr>
+                        <tr><td>上一帧动作</td><td>$a_{t-1}$，12 维（常再加 $a_{t-2}$）</td><td>给策略提供动作变化率信息，天然平滑</td></tr>
+                        <tr><td>历史 / 隐状态</td><td>堆叠最近 3–5 帧，45 维/帧 → 135–225 维</td><td>从时序里隐式估计速度、足端接触、地面刚度——替代不可测的状态</td></tr>
+                        <tr><td>高程图（可选）</td><td>$17\times11=187$ 格，约 1.7 m × 1.1 m（0.1 m 分辨率）</td><td>提前 0.5–1 s 看到台阶/间隙，主动调落足点</td></tr>
+                        <tr><td>特权信息（仅训练）</td><td>真实 base 速度、足端接触力、地面摩擦、外力扰动、地形参数</td><td>教师策略学得快而好；部署前蒸馏掉</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>动作空间</strong>：最常见的是 12 个关节的位置偏移，经缩放后叠加到默认站姿，再由 PD 环变成力矩：</p>
+                <div class="eq-block"><span class="eq-label">式 10-15 · 关节位置动作与 PD 跟踪</span>
+                    $$ \tau=K_p\left(q^{\text{des}}-q\right)-K_d\dot{q},\qquad q^{\text{des}}=q_0+\alpha a_t $$
+                </div>
+                <p>四足典型 $K_p=20$–$40\ \text{N·m/rad}$、$K_d=0.5$–$1.0\ \text{N·m·s/rad}$、$\alpha=0.25\ \text{rad}$；人形 $K_p=100$–$200$。位置目标 + 高增益 PD 比直接输出力矩更容易训、更抗延迟，代价是接触刚度不可控、落地冲击大。</p>
+                <p><strong>奖励</strong>：所有项加权求和，速度跟踪用指数核，把“误差多大”压到 $[0,1]$：</p>
+                <div class="eq-block"><span class="eq-label">式 10-16 · 奖励合成与速度跟踪核</span>
+                    $$ r_t=\sum_i w_i r_{i,t},\qquad r_{\text{vel}}=\exp\left(-\frac{\left\|v_{xy}-v_{xy}^{\text{cmd}}\right\|^{2}}{\sigma_v}\right) $$
+                </div>
+                <p>$\sigma_v=0.25\ (\text{m/s})^{2}$ 时，误差 0.1 m/s 得 0.96，0.5 m/s 得 0.37，1.0 m/s 只剩 0.02——指数核把“差不多”与“差很多”拉开，但也让梯度在误差大时消失；课程化指令范围（先 0–0.5 m/s，再扩到 1.5 m/s）就是为避免早期奖励全为 0。</p>
+                <p><strong>训练规模</strong>：Isaac Lab/legged_gym 典型 4096 个并行环境，PPO，RTX 4090 上 1–2 小时出可走的策略；教师策略吃特权信息（真实速度、接触力、摩擦、地形），再蒸馏成只吃本体感知的学生 MLP。策略 50 Hz 与 MPC 的 50–100 Hz 同量级——真正的高频在 PD/电流环，不在策略。</p>
+                <p><strong>地形课程（curriculum）</strong>：训练场地按“平地 → 斜坡 → 楼梯 → 碎石/离散障碍 → 间隙”分列，机器人走得远就升到更难的一列，频繁跌倒就降回简单列；没有课程时，难地形上的正样本太少，PPO 会直接学成“站着不动”。课程信号常用行进距离或地形级成功率，而不是固定训练步数——固定步数会在策略已经卡住时继续加难度，训练曲线看起来还在跑，实际没有进步。</p>
+                <p class="warning">观测<strong>顺序与归一化统计量必须和训练时逐位一致</strong>——真机部署最常见的翻车原因不是策略不行，而是观测拼接顺序错了、或忘了减去默认关节角、或归一化用了另一份 mean/std。RL 训练细节见 <a href="6-reinforcement-learning.html">6 · 强化学习</a>。</p>
+            </div>
+        </section>
+
+        <!-- Slide 12: 奖励设计定量对比 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>奖励设计：权重、量纲与失效的定量对照</h2>
+                <p>奖励是<strong>不同量纲的项直接相加</strong>：速度项经 exp 后无量纲，姿态项是 rad²，力矩项是 (N·m)²，动作率项是 rad²。权重只有乘上“典型值的平方”才能比较贡献；下表给出一组四足 12 关节、站立力矩 15 N·m 量级的可复现设置，不是万能值。</p>
+                <table>
+                    <thead>
+                        <tr><th>奖励项</th><th>形式</th><th>权重</th><th>量纲 / 典型尺度</th><th>权重过大的失效</th><th>替代 / 对策</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>线速度跟踪</td><td>$w_v\exp(-\|v-v_c\|^2/\sigma_v)$</td><td>+1.0</td><td>无量纲；$\sigma_v=0.25\ (\text{m/s})^2$</td><td>为追速度牺牲姿态，出现高频抖腿/前倾</td><td>L1 跟踪、按速度分段调 $\sigma_v$、加姿态硬约束</td></tr>
+                        <tr><td>角速度跟踪</td><td>$w_\omega\exp(-(\omega_z-\omega_z^c)^2/\sigma_\omega)$</td><td>+0.5</td><td>无量纲；$\sigma_\omega=0.25\ (\text{rad/s})^2$</td><td>转向振荡、偏航超调</td><td>加航向角奖励、限制 $\omega_z^c$ 变化率</td></tr>
+                        <tr><td>姿态惩罚</td><td>$-w_\phi(\phi^2+\theta^2)$</td><td>-1.0</td><td>$\text{rad}^2$；±10° 约 0.06</td><td>蹲低、步态僵硬、越障时不敢抬身</td><td>只惩罚 roll、用重力投影误差、按地形松弛</td></tr>
+                        <tr><td>足端滑动</td><td>$-w_s\sum_i\|v_{f,i}\|^2\mathbf{1}_{\text{contact}}$</td><td>-0.5</td><td>$(\text{m/s})^2$；0.2 m/s 约 0.04/足</td><td>抬脚过高、步长缩短、速度上不去</td><td>与摩擦随机化配合、改成接触力/冲量惩罚</td></tr>
+                        <tr><td>力矩 / 能耗</td><td>$-w_\tau\sum_j\tau_j^2$</td><td>$-2\times10^{-4}$</td><td>$(\text{N·m})^2$；$12\times15^2\approx2700$</td><td>每步 -0.54，和跟踪项同量级；过大会“省力不走”</td><td>改用 $|\tau\dot{q}|$、按额定力矩归一化</td></tr>
+                        <tr><td>动作变化率</td><td>$-w_a\|a_t-a_{t-1}\|^2$</td><td>-0.01</td><td>$\text{rad}^2$；12 关节、0.1 rad 变化约 0.0012</td><td>动作滞后、跟踪变差</td><td>低通滤波、动作率限制、观测里加上一帧动作</td></tr>
+                        <tr><td>腾空 / 步频</td><td>$w_f\mathbf{1}[t_{\text{air}}\in[t_{\min},t_{\max}]]$</td><td>+0.1</td><td>无量纲（时间窗 s）</td><td>强制固定步频，速度范围变窄</td><td>相位 / gait clock 奖励，按速度调目标步频</td></tr>
+                        <tr><td>跌倒终止</td><td>终止 + 惩罚</td><td>-200 或终止</td><td>无量纲</td><td>策略“站着不动”局部最优</td><td>课程从易到难、终止为主、加前进奖励</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>量纲核算示例</strong>：四足 12 关节、站立力矩 15 N·m，$\sum\tau_j^2=12\times225=2700$，$w_\tau=2\times10^{-4}$ 给出每步 -0.54；速度跟踪最好时 +1.0，坏时 0.02。两项已经同量级——所以“权重 0.0002 很小”是错觉，必须按 $\tau$ 的实际量级算。若力矩峰值 40 N·m，$\sum\tau^2=19200$，惩罚项变成 -3.84，会直接压过跟踪项，策略学会“少动”。</p>
+                <p><strong>调参顺序</strong>：先只开速度/角速度跟踪（+1.0/+0.5）与跌倒终止，确认能走；再加姿态与动作率（-0.01–-1.0 量级），压住抖动；最后加力矩/滑动（$10^{-4}$–$10^{-1}$ 量级），优化能耗与硬件寿命。一次只改一项，看 10 s 视频 + 跟踪 RMSE + 力矩 RMS，三项一起看。</p>
+                <p class="warning">奖励项之间会“互相抵消”：姿态惩罚太强会把速度跟踪的梯度压掉，滑动惩罚太强会让策略选择“抬脚不走”。看到步态变怪，先打印每一项的<strong>每步平均值</strong>，确认哪一项在主导，再调权重——不要凭权重数值大小猜。</p>
+            </div>
+        </section>
+
+        <!-- Slide 13: 感知行走与执行器建模 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>感知型行走与执行器建模</h2>
+                <h3>盲走 vs 视觉引导（exteroception）</h3>
+                <ul>
+                    <li><strong>盲走（proprioception only）</strong>：只靠本体感知 + 历史堆叠，靠“踩到才知道”的反射式适应。平地、缓坡、软地面够用；但高台阶、间隙、稀疏落脚点（stepping stones）会踩空。</li>
+                    <li><strong>视觉引导</strong>：深度/激光 → <strong>高程图（elevation map）</strong>或端到端进策略。4 m × 4 m、5 cm 分辨率的高程图是 $80\times80=6400$ 格；10–30 Hz 更新，感知延迟 50–100 ms，在 1.5 m/s 下盲区 $d=v\Delta t_{\text{perc}}=1.5\times0.1=0.15\ \text{m}$（按 100 ms 上限）。所以视觉策略仍要保留本体反射层，不能把平衡完全交给 10 Hz 的图。</li>
+                    <li><strong>ETH ANYmal 的野外部署</strong>（森林徒步、楼梯、夜间作业）证明“视觉 + RL”显著降低跌倒率；2024–2025 的主流做法是把高程图或深度编码作为额外观测通道蒸馏进部署策略。</li>
+                </ul>
+                <h3>执行器建模：actuator net</h3>
+                <ul>
+                    <li><strong>问题</strong>：仿真里的电机是理想力矩源，真机是“电机 + 减速器 + 腱/连杆 + 电流环”的非线性系统——有 5–20 ms 延迟、扭矩随速度衰减、减速器背隙与弹性。用理想模型训出的策略在真机上力矩输出系统性偏差，步态直接变形。</li>
+                    <li><strong>actuator net</strong>：在真机上采集（近几帧位置/速度指令 → 实测扭矩）数据，训练一个小 MLP（2×32，输入 3 帧命令 + $q,\dot{q}$，输出 $\tau$），<strong>嵌入仿真替代理想电机模型</strong>。ETH 在 ANYmal 上证明加入 actuator net 后，高动态步态（跳跃、奔跑）sim-to-real 首次直接迁移成功。</li>
+                    <li><strong>域随机化范围</strong>（量级）：质量 ±10–20%、质心 ±2–5 cm、摩擦 0.2–1.25、电机强度 80–120%、延迟 0–20 ms、PD 增益 ±20%、地形高度噪声 ±2 cm、外力推扰 0–100 N/0.1 s。范围应覆盖真机 2σ，而不是越大越好；过大让策略过度保守。</li>
+                </ul>
+                <p class="warning">actuator net 的输入必须是<strong>命令序列</strong>，不是当前命令：减速器的背隙/弹性有记忆，只看当前命令学不到滞后。另一个常见错误是把 actuator net 训练在位置控制数据上，却部署在力矩控制模式——输入分布完全不同。</p>
+            </div>
+        </section>
+
+        <!-- Slide 14: 人形全身控制 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>人形全身控制：上下肢协同</h2>
+                <table>
+                    <thead>
+                        <tr><th>工作</th><th>做法</th><th>关键点</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>HumanPlus（2024）</td><td>穿戴动捕人体全身数据 → 重定向到 Unitree H1 → 模仿学习</td><td>“人体数据即训练数据”路线的代表，含手部与全身协同</td></tr>
+                        <tr><td>H2O / OmniH2O</td><td>全身遥操作：人 + VR/动捕实时映射到人形，采集数据训 whole-body 策略</td><td>OmniH2O 加入手腕/指尖细节与稀疏关键点观测，提高遥操稳定</td></tr>
+                        <tr><td>ExBody / ExBody2</td><td>上身跟踪人体动作 + 下身速度指令行走，统一 RL 框架</td><td>解耦“上肢表达”与“下肢移动”，大规模动捕数据驱动</td></tr>
+                        <tr><td>ASAP（2025）</td><td>先对齐仿真/真机差距（残差动力学 + actuator 建模）再训高动态全身技能</td><td>拳击、翻滚等高动量技能，强调 sim-to-real 对齐优先</td></tr>
+                    </tbody>
+                </table>
+                <ul>
+                    <li><strong>动作重定向（retargeting）</strong>：人体骨骼与机器人关节结构不同（肩 3-DoF vs 人肩 7-DoF、无锁骨），标准做法是<strong>关键点 IK</strong>——优化机器人关节角使末端/关键点位置逼近人体对应点，加关节限位与自碰撞约束；再叠加比例缩放与平滑滤波。重定向误差会直接变成模仿学习的标签噪声。</li>
+                    <li><strong>双臂操作与行走耦合</strong>：手臂挥动产生的反作用动量足以扰动平衡（人形上身占质量 40–60%），必须 whole-body 控制——上身任务与下身平衡在同一个策略/QP 里权衡，见本章「WBC：分层任务 QP」页（式 10-11）。</li>
+                    <li><strong>人形特有难点</strong>：高重心（倒立摆时间常数短，摔倒窗口 ~0.3 s）、欠驱动接触（脚底 6 维力但只有 6 个踝/膝/髋关节间接控制）、手臂动量耦合。按 LIPM 估算：$z_c\approx0.9$–$1.0\ \text{m}$，$\omega\approx3.1$–$3.3\ \text{rad/s}$，单脚支撑多边形只有约 $0.24\times0.10\ \text{m}$，ZMP 余量远小于四足——所以人形必须靠迈步恢复，不能靠宽支撑面硬撑。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 15: 导航 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>导航：全局规划、局部避障与学习式导航</h2>
+                <table>
+                    <thead>
+                        <tr><th>层次</th><th>方法</th><th>特点</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>全局规划</td><td>A* / Dijkstra</td><td>栅格/图搜索最优路径，不考虑运动学</td></tr>
+                        <tr><td>全局规划</td><td>Hybrid A*</td><td>扩展节点含朝向与最小转弯半径约束，输出可行驶路径（自主泊车标准）</td></tr>
+                        <tr><td>全局规划</td><td>State Lattice</td><td>在预生成的运动学可行轨迹族里搜索，平滑性好</td></tr>
+                        <tr><td>局部避障</td><td>DWA / TEB</td><td>速度采样打分 / 轨迹带约束优化，处理动态障碍的近程反应</td></tr>
+                        <tr><td>局部避障</td><td>VO / RVO / ORCA</td><td>多智能体速度障碍法，ORCA 给出碰撞避免的线性约束（人群/多机场景）</td></tr>
+                        <tr><td>学习式</td><td>PointNav / ObjectNav / VLN</td><td>端到端“坐标/物体/语言指令 → 动作”；VLN 与 VLM 结合是 2024–2026 热点（见 <a href="8-vla-models.html">8 · VLA</a>）</td></tr>
+                    </tbody>
+                </table>
+                <h3>ROS 2 Nav2 生态与成本地图</h3>
+                <ul>
+                    <li><strong>Nav2 组成</strong>：BT 导航器（行为树调度）+ planner_server（全局，NavFn/Smac Hybrid-A*）+ controller_server（局部，DWB/MPPI/Regulated Pure Pursuit）+ behavior_server（spin/backup 等恢复行为）+ costmap_2d + smoother_server；全部以 ROS 2 生命周期节点组织（见 <a href="4-simulation-ros.html">4 · 仿真与 ROS 2</a>）。</li>
+                    <li><strong>成本地图（costmap）</strong>：多层叠加——静态层（先验地图）、障碍层（实时传感器标记/清除）、<strong>膨胀层（inflation layer）</strong>：以指数衰减把障碍向外膨胀 cost_scaling_factor，机器人半径内的代价设为致命。膨胀半径 = 机器人半径 + 安全余量（典型 0.3–0.6 m）；调小它路径贴墙、调大它窄门过不去——这是现场调参最高频的一项。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 16: 移动操作与评测 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>移动操作（mobile manipulation）与评测指标</h2>
+                <ul>
+                    <li><strong>底盘与手臂协调</strong>：底座自由度进入操作雅可比（浮动基座动力学），whole-body MPC/WBC 统一分配“手臂够不着 → 底盘补位”。三种工程策略：<strong>抓取时底盘锁定</strong>（刹车 + 手臂补偿，简单可靠，商用主流）、<strong>主动补偿</strong>（底盘实时抵消手臂反作用，如人形端托盘行走）、<strong>同步协调</strong>（边走边操作，长臂覆盖，研究前沿）。</li>
+                    <li><strong>典型任务</strong>：开门（铰接约束 + 底盘后退协调）、货架取物（对位精度 ±1–2 cm）、家庭服务（非结构化 + 长程，见 <a href="9-manipulation.html">9 · 操作</a> 的 TAMP）。</li>
+                </ul>
+                <table>
+                    <thead>
+                        <tr><th>指标</th><th>定义 / 测法</th><th>参考水平</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>速度跟踪误差</td><td>‖v_实际 − v_指令‖ 的 RMSE，分直线/转向/变指令段报告</td><td>好策略直线 RMSE &lt; 0.1 m/s</td></tr>
+                        <tr><td>跌倒率</td><td>跌倒次数 / 总试验或总时长（base 姿态超限或躯干触地判定）</td><td>平地 &lt;1%/小时；崎岖地形是主要区分项</td></tr>
+                        <tr><td>CoT</td><td>J/(kg·m)，电量计实测</td><td>四足 ~0.3–0.5；人形 &gt;1 常见</td></tr>
+                        <tr><td>地形通过率</td><td>固定地形套件（楼梯/斜坡/碎石/间隙）各跑 n ≥ 20 次的成功率</td><td>课程化 RL 策略在训练分布内 &gt;90%</td></tr>
+                        <tr><td>扰动鲁棒性</td><td>侧向/前向推力测试：能恢复的最大冲量（N·s）或力（N）</td><td>四足可抗 100+ N·s 级冲量；报告必须含施力方式</td></tr>
+                        <tr><td>续航</td><td>典型负载下的实测行走时间</td><td>Go2 约 1–2 h；ANYmal 约 2 h；人形普遍 &lt;2 h</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Slide 17: 部署陷阱 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>部署陷阱：延迟、打滑、漂移与饱和</h2>
+                <p>仿真 99% 成功、真机 60% 失败，通常不是网络容量不够，而是四个物理量没有建进仿真，也没有在部署时被监测。</p>
+                <table>
+                    <thead>
+                        <tr><th>故障</th><th>典型征兆</th><th>检测量 / 阈值</th><th>兜底动作</th><th>训练侧对策</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>控制延迟</td><td>高频振荡、落脚点超前、越走越快</td><td>端到端时间戳延迟 &gt;20 ms；阶跃响应相位滞后 &gt;30°</td><td>降速 30%、状态外推、增大阻尼</td><td>延迟随机化 0–20 ms、动作低通</td></tr>
+                        <tr><td>足底打滑</td><td>里程计漂移、步态越走越偏、足端“擦地”</td><td>支撑足运动学速度 &gt;0.2 m/s；足端法向力骤降</td><td>缩短步长、降低质心、增加支撑足力、切换爬行</td><td>摩擦 0.2–1.25、滑动惩罚、地形随机</td></tr>
+                        <tr><td>IMU 漂移</td><td>直线走成弧、yaw 缓慢偏转</td><td>陀螺零偏 0.01–0.1 °/s（0.6–6 °/min）；ZUPT 残差</td><td>腿式里程计、LiDAR/视觉重定位、静止时零偏校准</td><td>陀螺噪声/零偏随机化、历史观测</td></tr>
+                        <tr><td>执行器饱和</td><td>力矩跟踪误差大、关节发热、步态塌陷</td><td>$|\tau_{\text{cmd}}-\tau_{\text{meas}}|/\tau_{\max}&gt;20\%$；电流/温度超限</td><td>降 $K_p$、抗积分饱和、降速、热保护</td><td>电机强度 80–120%、力矩限幅、温度惩罚</td></tr>
+                        <tr><td>通信丢包</td><td>单腿抽动、周期性能量尖峰</td><td>1 kHz 总线丢包率 &gt;0.1%；时间戳不连续</td><td>看门狗 → 阻尼模式/急停</td><td>观测丢帧、动作保持</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>延迟预算</strong>：传感器 1 ms + 状态估计 3 ms + 策略 20 ms（50 Hz）+ WBC 1 ms + 总线 1 ms + 执行器 2 ms ≈ 28 ms。0.45 m/s 时是 1.3 cm，1.5 m/s 时是 4.2 cm——后者约脚长的 18%，靠“调 PID”补不回来。降低延迟的最有效手段是提高策略频率或做状态预测，而不是把 WBC 从 1 kHz 提到 2 kHz。</p>
+                <p><strong>安全层必须独立于策略</strong>：看门狗（心跳 &gt;10 ms 未更新 → 阻尼）、倾角阈值（roll/pitch &gt;30° → 阻尼/坐下）、足端接触与电流/温度监测、硬件急停回路。不要用策略的输出做安全判断——策略失效时它也会“自信地”输出。</p>
+            </div>
+        </section>
+
+        <!-- Slide: 自检清单 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。带“算”的条目请在纸上写出数字。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>写出 LIPM 的 ZMP 方程，并解释 $\omega=\sqrt{g/z_c}$ 与 $1/\omega$ 的物理含义</td><td>式 10-1</td><td>回 LIPM 页，从牛顿-欧拉三步重推一遍</td></tr>
+                        <tr><td>☐</td><td>算：由 $x,\dot x$ 求 DCM $\xi$，并判断一步能否停住</td><td>式 10-2、数值算例页</td><td>代入 $\xi=x+\dot x/\omega$，再与步长比大小</td></tr>
+                        <tr><td>☐</td><td>区分 ZMP 与 CoP，说明有接触力矩时为什么不再相等</td><td>式 10-4</td><td>重读“ZMP/CoP 严格表述”页定义段</td></tr>
+                        <tr><td>☐</td><td>写出支撑多边形与稳定裕度判据，并解释 ZMP 在内部仍可能打滑的原因</td><td>式 10-5、10-6</td><td>把“不翻”和“不滑”两个条件分开重讲</td></tr>
+                        <tr><td>☐</td><td>说出凸 MPC 的三个凸性来源（线性动力学、线性化摩擦锥、二次代价），以及接触时序为什么必须由上层固定</td><td>式 10-7–10-9</td><td>重读“为什么一定是 QP”那段</td></tr>
+                        <tr><td>☐</td><td>写出 QP 标准形，并指出 WBC 里哪些约束是等式、哪些是不等式</td><td>QP 前置页、式 10-11</td><td>回“读懂 WBC 的 QP”页的约束表</td></tr>
+                        <tr><td>☐</td><td>用 KKT 互补松弛解释“脚没触地时法向力为 0”</td><td>QP 前置页 KKT 条件</td><td>把 $\lambda_i(Gx-e)_i=0$ 逐项读一遍</td></tr>
+                        <tr><td>☐</td><td>说出 QP 能在 1 kHz 运行的四个原因（凸、稀疏固定、warm start、0.3–1 ms）</td><td>QP 前置页第 4 节</td><td>对照 QP 与 NLP 的四行对比表</td></tr>
+                        <tr><td>☐</td><td>写出浮基动力学一致性方程，并说明 $S^{\mathsf T}\tau$ 与 $J_i^{\mathsf T}f_i$ 各是什么</td><td>式 10-10</td><td>重读 WBC 页第一段与式 10-10</td></tr>
+                        <tr><td>☐</td><td>算：用 Raibert 规则由当前速度、目标速度求落脚点（含中性点与修正项）</td><td>式 10-13</td><td>重算 $0.75\ \text{m/s}$ 那一行</td></tr>
+                        <tr><td>☐</td><td>解释 actuator net 解决什么，以及为什么输入必须是命令序列而非当前命令</td><td>感知型行走与执行器建模页</td><td>重读“减速器有记忆”那段</td></tr>
+                        <tr><td>☐</td><td>列出延迟、打滑、IMU 漂移、执行器饱和四类故障的检测量与兜底动作</td><td>部署陷阱页</td><td>遮住表格，自己先说一遍再看</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 4 道题；做错 2 道以上，回到清单中对应的那条重读。</p>
+            </div>
+        </section>
+
+        <!-- Slide 18: Sim-to-real 案例与自测 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="Sim-to-real 部署">Sim-to-real 案例、部署清单与自测</h2>
+                <table>
+                    <thead>
+                        <tr><th>案例</th><th>要点</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>ETH ANYmal</td><td>盲走（actuator net + 域随机化）与视觉引导行走（高程图/端到端）均实现野外长距离部署：森林徒步、楼梯、夜间作业</td></tr>
+                        <tr><td>Unitree Go2 / B2</td><td>商用四足：RL 步态量产（消费级价格），B2 面向工业巡检负载</td></tr>
+                        <tr><td>Agility Digit</td><td>双足进仓库物流（搬周转箱），RL + MPC 混合，强调跌倒恢复与人群共存</td></tr>
+                        <tr><td>Cassie</td><td>双足先行者：弹簧耦合腿 + RL 行走/奔跑，验证了双足 sim-to-real 可行</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>真机部署清单</strong>：吊装/安全绳首次测试 → 观测归一化统计量与训练一致（逐位核对）→ 动作限幅（关节增量 clip）→ 独立急停回路。以及：<strong>仿真里翻跟头不代表真机能走路</strong>——看任何步态视频，先问是否遥操作/动捕回放、试验次数多少、失败片段在哪。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：ZMP 判据的局限是什么？</h3>
+                        <p>它保证什么、不保证什么？在哪些动作下会失效？</p>
+                        <div class="answer-section">
+                            <p>ZMP 只保证脚不翻转（接触力矩水平分量为零），不保证不滑动、不保证整个身体不失稳；它依赖 LIPM 假设（恒定质心高度、点质量、零角动量），高动态动作（跑、跳）与非平脚接触下失效；ZMP 在支撑多边形内只是“存在可行法向力”的必要条件，还要同时满足摩擦锥（式 10-6）。预规划 ZMP 轨迹对扰动也缺乏在线反应。</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 2：RL 策略为什么要堆叠历史观测？</h3>
+                        <p>用“哪些量部署时测不到”来回答。</p>
+                        <div class="answer-section">
+                            <p>部署时可测的只有本体感知，base 线速度、足端接触力、地面摩擦/刚度都不可直接观测；历史观测让策略从时序相关性中<strong>隐式推断</strong>这些量（等价于学出一个滤波器），并覆盖动作延迟造成的当前帧信息缺失。堆叠 3–5 帧后输入从 45 维涨到 135–225 维，代价是训练与推理都变慢。</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 3：actuator net 解决什么问题？</h3>
+                        <p>它替换仿真里的什么？输入为什么不能只用当前命令？</p>
+                        <div class="answer-section">
+                            <p>弥合“理想力矩源 vs 真机电机+减速器”的差距：真机扭矩有延迟、随速度衰减、有背隙弹性。actuator net 用真机数据学出该映射并嵌入仿真，使训练时策略面对的就是真实执行器动力学，是高动态步态 sim-to-real 直接迁移的关键。输入必须取命令序列（如 3 帧）而不是当前命令，因为背隙与弹性有记忆，只看当前帧学不到滞后。</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 4：手算一个带不等式的 QP，并读出乘子</h3>
+                        <p>求 $\min\ \tfrac12(x_1^2+x_2^2)$，满足 $x_1+x_2=4$、$x_1\le1$。写出最优解、目标值与两个乘子；若不等式乘子算出来是负的，说明什么？</p>
+                        <div class="answer-section">
+                            <p>① 先忽略 $x_1\le1$：对称与等式给出 $x_1=x_2=2$，但 $x_1=2\gt1$，越界。<br>
+                            ② 令上界起作用：$x_1=1$，等式给出 $x_2=3$，目标值 $\tfrac12(1+9)=5$。<br>
+                            ③ 验证 KKT：$\nabla f=(1,3)$，代入 $x+A^{\mathsf T}\nu+G^{\mathsf T}\lambda=0$ 得 $1+\nu+\lambda=0$、$3+\nu=0$，所以 $\nu=-3$、$\lambda=2\ge0$，合法，最优解 $(1,3)$、目标值 5。<br>
+                            ④ 若 $\lambda\lt0$，说明上界其实没有顶住（去掉它解会更优），应当去掉该约束重解。WBC 中摩擦锥约束的乘子对应“维持这条约束所需的接触力”，同样必须非负；为负就说明该方向其实不需要这么多摩擦。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="conclusion"><span class="highlight">本章的公式链条</span>：LIPM 式 10-1/10-2 给出步态的基本约束；ZMP 式 10-4–10-6 给出可行性；MPC 式 10-7–10-9 把约束变成 QP；WBC 式 10-10–10-12 把任务变成力矩；Raibert 式 10-13/10-14 管落脚与摆腿；RL 式 10-15/10-16 把这一切压进策略。腿式移动是具身智能里 sim-to-real 最成功的领域，但成功的前提是把执行器、延迟、传感噪声这些“无聊的工程细节”建进仿真——下一章 <a href="11-data-teleoperation.html">11 · 数据与遥操作</a> 讨论操作侧如何获得同类质量的数据。</p>
+            </div>
+        </section>
+
+        <!-- UI Elements -->
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

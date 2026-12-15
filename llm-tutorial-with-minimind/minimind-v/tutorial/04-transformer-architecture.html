@@ -7,6 +7,7 @@
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📖</text></svg>">
     <link rel="stylesheet" href="../../minimind/tutorial/references/style.css">
     <link rel="stylesheet" href="../../../prism/prism.css">
+    <link rel="stylesheet" href="../../minimind/tutorial/vendor/katex/katex.min.css">
 </head>
 <body>
     <main id="presentation">
@@ -287,6 +288,46 @@ Step 4: 缩放     output = [0.365, 0.730, 1.095, 1.460]</code></pre>
             </div>
         </section>
 
+
+
+
+        <!-- ======== notes-part: part_norm 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>归一化公式：LayerNorm 与 RMSNorm</h3>
+                <h4>LayerNorm vs RMSNorm（对 $\mathbf{x}\in\mathbb{R}^d$，MiniMind 取 $d=768$）</h4>
+                <p>$$\mu=\frac{1}{d}\sum_{i=1}^d x_i,\quad \sigma^2=\frac{1}{d}\sum_{i=1}^d (x_i-\mu)^2,\quad \operatorname{LN}(\mathbf{x})=\frac{\mathbf{x}-\mu}{\sqrt{\sigma^2+\epsilon}}\odot\boldsymbol{\gamma}+\boldsymbol{\beta}$$</p>
+                <p>$$\operatorname{RMS}(\mathbf{x})=\sqrt{\frac{1}{d}\sum_{i=1}^d x_i^2+\epsilon},\qquad \operatorname{RMSNorm}(\mathbf{x})=\frac{\mathbf{x}}{\operatorname{RMS}(\mathbf{x})}\odot\mathbf{g}$$</p>
+                <table>
+                    <thead><tr><th>对比项</th><th>LayerNorm</th><th>RMSNorm（MiniMind）</th></tr></thead>
+                    <tbody>
+                        <tr><td>归约次数</td><td>两次（求均值 $\mu$ + 求方差 $\sigma^2$）</td><td>一次（只求均方根）</td></tr>
+                        <tr><td>可学习参数</td><td>缩放 $\boldsymbol{\gamma}$ + 偏置 $\boldsymbol{\beta}$（$2d$ 个）</td><td>只有缩放 $\mathbf{g}$（<code>self.weight</code>，$d$ 个）</td></tr>
+                        <tr><td>对应代码</td><td><code>(x - mean) / std * gamma + beta</code></td><td><code>self.weight * (x * torch.rsqrt(x.pow(2).mean(-1) + eps))</code></td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>归一化放在哪：Post-Norm、Pre-Norm 与 DeepNorm</h3>
+                <h4>三种残差连接公式</h4>
+                <p>$$\begin{aligned}
+                    \text{Post-Norm:}&\quad \mathbf{x}_{l+1}=\operatorname{Norm}\!\big(\mathbf{x}_l+F_l(\mathbf{x}_l)\big)\\
+                    \text{Pre-Norm:}&\quad \mathbf{x}_{l+1}=\mathbf{x}_l+F_l\!\big(\operatorname{Norm}(\mathbf{x}_l)\big)\qquad\text{（MiniMind 采用）}\\
+                    \text{DeepNorm:}&\quad \mathbf{x}_{l+1}=\operatorname{LN}\!\big(\alpha\,\mathbf{x}_l+F_l(\mathbf{x}_l)\big)
+                    \end{aligned}$$</p>
+                    <h4>为什么深层大模型选 Pre-Norm</h4>
+                    <ul>
+                        <li><strong>Post-Norm</strong>：主干经过每层 $\operatorname{Norm}$ 都会被重新缩放，深层梯度容易在反向传播时消失或爆炸，通常需要很长 warmup。</li>
+                        <li><strong>Pre-Norm</strong>：从 $\mathbf{x}_l$ 到 $\mathbf{x}_L$ 存在一条不被 $\operatorname{Norm}$ 阻断的恒等分支（$\mathbf{x}_L=\mathbf{x}_l+\sum_{k=l}^{L-1}F_k(\operatorname{Norm}(\mathbf{x}_k))$），梯度可以无衰减直达浅层。</li>
+                        <li><strong>DeepNorm</strong>：在 Post-Norm 残差分支上乘缩放因子 $\alpha$ 并配合参数初始化缩放 $\beta$，兼顾 Post-Norm 表达力与上千层稳定性。</li>
+                    </ul>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_norm 结束 ======== -->
+
         <section class="slide">
             <div class="slide-content">
                 <h3>词序问题</h3>
@@ -343,6 +384,97 @@ def precompute_freqs_cis(dim, end=32768, rope_base=1e6):
             </div>
         </section>
 
+
+
+
+        <!-- ======== notes-part: part_rope 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>RoPE 公式：从二维旋转开始</h3>
+                <h4>目标</h4>
+                <p>位置信息要编码进 Q 和 K 的点积里。我们希望找到一个变换，它作用在位置 $m$ 的查询 $\mathbf{q}_m$ 和位置 $n$ 的键 $\mathbf{k}_n$ 上，使得点积只依赖于相对位置 $m-n$。</p>
+                <h4>先看两维</h4>
+                <p>二维情况下，这个变换就是把向量旋转 $m\theta$ 角度：</p>
+                <p>$$\begin{pmatrix}q_0\\q_1\end{pmatrix}\rightarrow\begin{pmatrix}\cos m\theta & -\sin m\theta\\ \sin m\theta & \cos m\theta\end{pmatrix}\begin{pmatrix}q_0\\q_1\end{pmatrix}=\begin{pmatrix}q_0\cos m\theta-q_1\sin m\theta\\ q_0\sin m\theta+q_1\cos m\theta\end{pmatrix}$$</p>
+                <p>把旋转后的 $\mathbf{q}_m$ 和 $\mathbf{k}_n$ 做点积，利用积化和差公式展开：</p>
+                <p>$$\mathbf{q}_m^{\top}\mathbf{k}_n=(q_0k_0+q_1k_1)\cos\big((m-n)\theta\big)+(q_0k_1-q_1k_0)\sin\big((m-n)\theta\big)$$</p>
+                <div class="intro-block">
+                    <p>右边只有两个括号：$\mathbf{q}$ 和 $\mathbf{k}$ 本身的内积与叉积，以及角度 $(m-n)\theta$。<strong>绝对位置 $m$ 和 $n$ 单独消失了，只剩下差值 $m-n$。</strong>这就是「RoPE 编码的是相对位置」这句话的数学含义。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>RoPE 公式：推广到 head_dim 维</h3>
+                <h4>做法</h4>
+                <p>Q 和 K 是 $d$ 维的，没法直接做二维旋转。于是把 $d$ 维拆成 $d/2$ 个二维的小对，每一对用自己的角度旋转：</p>
+                <p>$$\theta_i=\text{base}^{-2i/d},\qquad i=0,1,\dots,\tfrac{d}{2}-1$$</p>
+                <p>$d$ 是 head_dim，MiniMind 取 96，所以有 48 个不同的角度。第 $i$ 对旋转 $m\theta_i$。</p>
+                <h4>为什么每一对的角度要不一样</h4>
+                <p>如果所有维度对都用同一个 $\theta$，那它们完全等价，等于把同一份位置信息复制了 $d/2$ 遍。让角度从 $1$（$i=0$）指数衰减到接近 $0$（$i$ 大），不同的维度对就在不同的“分辨率”上编码位置：</p>
+                <table>
+                    <thead><tr><th>维度对</th><th>$\theta_i$（base = $10^6$，$d=96$）</th><th>特点</th></tr></thead>
+                    <tbody>
+                        <tr><td>$i=0$</td><td>$1$</td><td>转得最快，负责区分相邻的 token</td></tr>
+                        <tr><td>$i=10$</td><td>$\approx 0.056$</td><td>中间</td></tr>
+                        <tr><td>$i=47$</td><td>$\approx 1.3\times10^{-6}$</td><td>转得极慢，负责区分很远的位置</td></tr>
+                    </tbody>
+                </table>
+                <p>对应教程代码里的第一步：<code>freqs = 1.0 / (rope_base ** (torch.arange(0, dim, 2).float() / dim))</code></p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>RoPE 公式：写成逐元素乘加</h3>
+                <p>把 $d/2$ 个二维旋转合在一起，可以写成一个 $d\times d$ 的分块对角矩阵。但直接乘矩阵很慢，实际实现把它拆成“逐元素乘、再相加”：</p>
+                <p>$$\operatorname{RoPE}(\mathbf{x})_m=\mathbf{x}\odot\cos(m\boldsymbol{\theta})+\operatorname{rotate\_half}(\mathbf{x})\odot\sin(m\boldsymbol{\theta})$$</p>
+                <p>这里 $\odot$ 是逐元素相乘，$m\boldsymbol{\theta}=(m\theta_0,m\theta_1,\dots,m\theta_{d/2-1})$ 是每个维度对在位置 $m$ 处的旋转角。</p>
+                <h4>对上教程的代码</h4>
+                <pre><code class="language-python"># model_minimind.py 第 80-84 行（apply_rotary_pos_emb）
+q_embed = (q * cos.unsqueeze(unsqueeze_dim)
++ rotate_half(q) * sin.unsqueeze(unsqueeze_dim))</code></pre>
+                <div class="intro-block">
+                    <p><strong>公式和代码是同一行。</strong><code>q * cos</code> 就是第一项，<code>rotate_half(q) * sin</code> 就是第二项。而 <code>cos</code> 和 <code>sin</code> 是在 <code>precompute_freqs_cis</code> 里提前算好的 $m\boldsymbol{\theta}$。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>公式和代码为什么不一致</h3>
+                <h4>推导里的配对方式</h4>
+                <p>按前面的推导，应该是<strong>相邻两维</strong>配成一对：$(x_0,x_1)$ 用 $\theta_0$，$(x_2,x_3)$ 用 $\theta_1$。这时 rotate 的作用是：</p>
+                <p>$$(x_0,x_1,x_2,x_3,\dots)\ \longrightarrow\ (-x_1,\ x_0,\ -x_3,\ x_2,\dots)$$</p>
+                <h4>代码里的配对方式</h4>
+                <p>但几乎所有实现（HuggingFace、FlashAttention、MiniMind）都是<strong>前后两半</strong>配对：$(x_0,x_{d/2})$ 用 $\theta_0$，$(x_1,x_{d/2+1})$ 用 $\theta_1$。这时：</p>
+                <p>$$(x_0,\dots,x_{\tfrac{d}{2}-1},\ x_{\tfrac{d}{2}},\dots,x_{d-1})\ \longrightarrow\ (-x_{\tfrac{d}{2}},\dots,-x_{d-1},\ x_0,\dots,x_{\tfrac{d}{2}-1})$$</p>
+                <pre><code class="language-python"># model_minimind.py（rotate_half）
+def rotate_half(x):
+# 把向量切成两半，交叉互换：[a,b] → [-b,a]
+return torch.cat((-x[..., x.shape[-1]//2:],
+x[..., :x.shape[-1]//2]), dim=-1)</code></pre>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>两种配对方式为什么等价</h3>
+                <p>看起来差别很大，其实是同一件事。<strong>哪两维配成一对，本质上只是维度的排列顺序</strong>。</p>
+                <h4>把维度重新排一下</h4>
+                <p>取 $d=4$、$h=d/2=2$。前后半配对时，两对是 $(x_0,x_2)$ 和 $(x_1,x_3)$。只要按下标 $(0,2,1,3)$ 把向量重排成 $(x_0,x_2,x_1,x_3)$，这两对就变成了相邻的 $(x_0',x_1')$ 和 $(x_2',x_3')$。在重排后的向量上做相邻配对旋转，再按相反顺序排回去，得到的就是前后半配对的结果。</p>
+                <h4>为什么可以随便排</h4>
+                <p>Q 和 K 的每一维都来自同一个线性投影，各维之间没有先后之分。把投影矩阵的两列对调，模型学到的参数也跟着对调，表达能力完全不变。所以两种写法训练出的模型是等价的，只是<strong>权重存放的顺序不同</strong>。</p>
+                <div class="intro-block">
+                    <p><strong>这带来一个实际后果：</strong>一份用“前后半配对”训练的权重，不能直接拿到“相邻配对”的代码里用，必须先把 Q、K 投影矩阵的列重新排列。加载不同框架的权重时要留意这一点。</p>
+                </div>
+                <h4>为什么工程上选前后半</h4>
+                <p>笔记里给出的理由是「考虑工程高效」。一个常见的解释是：前后半配对只需要「切开、取负、拼接」三步，每一步都是连续内存上的操作；相邻配对要按下标奇偶交错读写，实现更繁琐。</p>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_rope 结束 ======== -->
+
         <section class="slide">
             <div class="slide-content">
                 <h3>RoPE 应用旋转位置编码</h3>
@@ -393,6 +525,101 @@ def apply_rotary_pos_emb(q, k, cos, sin):
             </div>
         </section>
 
+
+
+
+        <!-- ======== notes-part: part_yarn 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>长度外推：训练时没见过的位置</h3>
+                <h4>问题</h4>
+                <p>MiniMind 训练时序列长度在 2048 以内，所以模型只见过位置 $0\le m&lt;L$（$L=2048$）。推理时如果序列超过了 $L$，位置索引 $m$ 就进入了模型从未训练过的范围，生成质量会明显下降。</p>
+                <p>回顾上一节的频率表：$\theta_0=1$ 的那一对维度，每转一圈只需要约 $2\pi\approx 6$ 个 token；而 $\theta_{47}\approx 10^{-6}$ 的那一对，要转几百万个 token 才转一圈。$L=2048$ 对前者已经转了几百圈，对后者连一圈的零头都不到。</p>
+                <h4>思路</h4>
+                <p>RoPE 里位置是这样进入计算的：位置索引 $m$ 和旋转角 $\theta_d$ 相乘，得到 $m\theta_d$。想让更长的序列也能用，只能动这两样东西之一。把位置编码写成一个二元函数：</p>
+                <p>$$f\big(\mathbf{x},\ g(m),\ h(\theta_d)\big)$$</p>
+                <p>$g(m)$ 负责改位置，$h(\theta_d)$ 负责改角度。原始 RoPE 相当于 $g(m)=m$、$h(\theta_d)=\theta_d$，什么都不改。<strong>下面几种外推方法，区别只是改哪一个、怎么改。</strong></p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>两种直接的改法</h3>
+                <p>记扩展比为 $s=\dfrac{L'}{L}$，其中 $L'$ 是想要支持的上下文长度，$L$ 是训练时的长度。</p>
+                <h4>PI（Position Interpolation）：改位置，把 $m$ 压缩</h4>
+                <p>$$g(m)=\frac{m}{s},\qquad h(\theta_d)=\theta_d$$</p>
+                <p>把所有位置等比例缩小，让 $m$ 永远落在训练见过的 $[0,L]$ 范围里。代价是相邻 token 的角度差也缩小到了 $1/s$，模型分不清“挨着的两个 token”和“隔一个的两个 token”，需要微调才能恢复。</p>
+                <h4>NTK-aware：改底数，对所有维度一视同仁</h4>
+                <p>$$g(m)=m,\qquad h(\theta_i)=\big(b\cdot s^{\frac{d}{d-2}}\big)^{-\frac{2i}{d}},\qquad i=0,1,\dots,\tfrac{d}{2}-1$$</p>
+                <p>它不改位置，而是把 RoPE 的底数 $b$ 乘上一个和 $s$ 有关的因子（指数 $\frac{d}{d-2}$ 使最低频 $i=\frac{d}{2}-1$ 恰好缩小为 $1/s$）。因为 $\theta_i=b^{-2i/d}$，每个维度的角度都会<strong>非均匀</strong>变化：高频维度几乎不受影响，低频维度被明显压缩。</p>
+                <div class="intro-block">
+                    <p><strong>两者的差别一句话概括：</strong>PI 把所有维度按同一个比例压缩；NTK-aware 让不同频率的维度按不同比例压缩，比 PI 更接近“直接外推”的效果。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>NTK-by-parts：按波长分段处理</h3>
+                <h4>先定义波长</h4>
+                <p>第 $d$ 个维度的波长，是它转完一整圈（$2\pi$）需要的 token 数：</p>
+                <p>$$\lambda_d=\frac{2\pi}{\theta_d}$$</p>
+                <p>用波长和训练长度 $L$ 的比值来判断一个维度“转得够不够多”：</p>
+                <p>$$r(d)=\frac{L}{\lambda_d}$$</p>
+                <h4>再分三种情况</h4>
+                <p>$$h(\theta_d)=\big(1-\gamma(r)\big)\frac{\theta_d}{s}+\gamma(r)\,\theta_d,\qquad\gamma(r)=\begin{cases}0 & r\le\alpha\\ \dfrac{r-\alpha}{\beta-\alpha} & \alpha&lt;r&lt;\beta\\ 1 & r\ge\beta\end{cases}$$</p>
+                <table>
+                    <thead><tr><th>情况</th><th>$\gamma$</th><th>$h(\theta_d)$</th><th>含义</th></tr></thead>
+                    <tbody>
+                        <tr><td>$r(d)\le\alpha$，低频</td><td>0</td><td>$\theta_d/s$</td><td>训练时连一圈都没转完，没学到东西，直接压缩</td></tr>
+                        <tr><td>$\alpha&lt;r(d)&lt;\beta$，中频</td><td>线性过渡</td><td>两者的加权平均</td><td>转了几圈到几十圈，平滑处理</td></tr>
+                        <tr><td>$r(d)\ge\beta$，高频</td><td>1</td><td>$\theta_d$</td><td>训练时已经转了很多圈，外推也认得，保持不变</td></tr>
+                    </tbody>
+                </table>
+                <p>$\alpha$ 和 $\beta$ 是两个边界参数，Qwen3 和 DeepSeek-V3 都取 $\alpha=1$、$\beta=32$。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>NTK-by-parts：对应到 MiniMind 代码</h3>
+                <pre><code class="language-python"># model_minimind.py（precompute_freqs_cis 中的 YaRN 分支）
+if rope_scaling is not None:
+# 低频维度缩放 1/factor，高频保持不变，中间线性过渡
+ramp = torch.clamp(...)
+freqs = freqs * (1 - ramp + ramp / factor)</code></pre>
+                <h4>这行代码就是上一页的公式</h4>
+                <p>把 <code>freqs * (1 - ramp + ramp / factor)</code> 展开：<code>freqs</code> 乘上 $(1-\text{ramp})+\text{ramp}\times\frac{1}{s}$。对比公式的 $h(\theta_d)=(1-\gamma)\frac{\theta_d}{s}+\gamma\theta_d$，可以看出这里的 <code>ramp</code> 对应 $1-\gamma$：两者只是把 0 和 1 的方向反过来写，是同一个函数。</p>
+                <h4>用实际数值看一遍</h4>
+                <p>取 MiniMind 的配置（$d=96$、base $=10^6$、$L=2048$、$L'=32768$，即 $s=16$），按上一页的 $\gamma(r)$ 公式，每个维度被缩放成原来的多少：</p>
+                <table>
+                    <thead><tr><th>维度对 $i$</th><th>波长 $\lambda$（token）</th><th>$r(d)=L/\lambda$</th><th>缩放为原来的</th></tr></thead>
+                    <tbody>
+                        <tr><td>0（高频）</td><td>6.3</td><td>326</td><td>1.000（不变）</td></tr>
+                        <tr><td>10</td><td>112</td><td>18.3</td><td>0.587</td></tr>
+                        <tr><td>12</td><td>199</td><td>10.3</td><td>0.344</td></tr>
+                        <tr><td>21 及以后（低频）</td><td>2650 以上</td><td>0.77 以下</td><td>0.0625（即 $1/s$）</td></tr>
+                    </tbody>
+                </table>
+                <p>高频那一头完全不动，低频那一头正好缩到 $1/16$，中间平滑过渡。这就是注释里那句话「低频维度缩放 1/factor，高频保持不变，中间线性过渡」的意思。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>YaRN：再给注意力加一个温度</h3>
+                <h4>问题与做法</h4>
+                <p>用频率插值后，Q 与 K 点积会系统性变大，使 softmax 变尖、注意力变差。YaRN 引入注意力温度 $t$ 把分布拉平：</p>
+                <p>$$\operatorname{softmax}\!\left(\frac{\mathbf{q}_m^{\top}\mathbf{k}_n}{t\,\sqrt{|D|}}\right),\qquad \sqrt{\frac{1}{t}}=0.1\ln(s)+1$$</p>
+                <h4>实现技巧：把 $\sqrt{1/t}$ 乘进 cos / sin</h4>
+                <p>$$\operatorname{RoPE}_t(\mathbf{x})=\sqrt{1/t}\,\operatorname{RoPE}(\mathbf{x})$$</p>
+                <p>由于 Q 与 K 同时乘上 $\sqrt{1/t}$，点积自然产生 $\frac{1}{t}$ 系数：</p>
+                <p>$$\frac{\operatorname{RoPE}_t(\mathbf{q}_m)^{\top}\operatorname{RoPE}_t(\mathbf{k}_n)}{\sqrt{|D|}}=\frac{\operatorname{RoPE}(\mathbf{q}_m)^{\top}\operatorname{RoPE}(\mathbf{k}_n)}{t\,\sqrt{|D|}}$$</p>
+                <p>完全不必修改注意力算子（Qwen3 写法：<code>cos = emb.cos() * self.attention_scaling</code>）。</p>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_yarn 结束 ======== -->
+
         <section class="slide">
             <div class="slide-content">
                 <h3>注意力整体流程</h3>
@@ -409,6 +636,66 @@ def apply_rotary_pos_emb(q, k, cos, sin):
                 </div>
             </div>
         </section>
+
+
+
+
+        <!-- ======== notes-part: part_attn 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>缩放点积注意力：为什么除以 √d_k</h3>
+                <h4>完整矩阵公式</h4>
+                <p>$$\operatorname{Attention}(Q,K,V)=\operatorname{softmax}\!\left(\frac{QK^{\top}+M}{\sqrt{d_k}}\right)V$$</p>
+                <p>其中 $M$ 为因果掩码（上三角为 $-\infty$、其余为 $0$），$d_k$ 是单头维度（MiniMind 中 $d_k=96$）。</p>
+                <h4>为什么一定要除以 $\sqrt{d_k}$</h4>
+                <p>假设 $\mathbf{q},\mathbf{k}\in\mathbb{R}^{d_k}$ 的各分量独立同分布，均值为 $0$、方差为 $1$，则点积的均值与方差为：</p>
+                <p>$$\mathbb{E}[\mathbf{q}\cdot\mathbf{k}]=0,\qquad \operatorname{Var}(\mathbf{q}\cdot\mathbf{k})=\sum_{i=1}^{d_k}\operatorname{Var}(q_i k_i)=d_k$$</p>
+                <p>不缩放时，点积标准差随 $\sqrt{d_k}$ 增长（$d_k=96$ 时约 $9.8$ 倍），容易把 $\operatorname{softmax}$ 推入绝对值极大的饱和区，使梯度趋近于 $0$；除以 $\sqrt{d_k}$ 后方差重新回到 $1$。</p>
+                <div class="intro-block">
+                    <p><strong>对应代码</strong>：<code>scores = (xq @ xk.transpose(-2, -1)) / math.sqrt(96)</code>。如果不除，序列和维度越大，注意力分布越容易坍缩成 one-hot。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>MHA、GQA 与 MQA 的统一公式</h3>
+                <h4>用分组索引统一三种多头注意力</h4>
+                <p>设共有 $H_Q$ 个 Query 头、$H_{KV}$ 组 Key/Value 头，每组共享倍数 $n_{\text{rep}}=H_Q/H_{KV}$。第 $i$ 个头的输出为：</p>
+                <p>$$\operatorname{head}_i=\operatorname{Attention}\!\big(QW_i^Q,\ K W_{g(i)}^K,\ V W_{g(i)}^V\big),\qquad g(i)=\left\lfloor\frac{i}{n_{\text{rep}}}\right\rfloor$$</p>
+                <p>$$\operatorname{MultiHead}(Q,K,V)=\operatorname{Concat}(\operatorname{head}_0,\dots,\operatorname{head}_{H_Q-1})\,W^O$$</p>
+                <table>
+                    <thead><tr><th>类型</th><th>$H_{KV}$ 取值</th><th>$n_{\text{rep}}$</th><th>K/V 投影参数量</th><th>特点</th></tr></thead>
+                    <tbody>
+                        <tr><td>MHA</td><td>$H_{KV}=H_Q$（8）</td><td>1</td><td>$2\,d\cdot (H_Q d_k)=2d^2$</td><td>每个 Q 头独享 KV，表达力强但缓存大</td></tr>
+                        <tr><td>GQA（MiniMind）</td><td>$1&lt;H_{KV}&lt;H_Q$（4）</td><td>2</td><td>$2\,d\cdot (H_{KV} d_k)=d^2$</td><td>每 $n_{\text{rep}}$ 个 Q 头共享 1 组 KV，兼顾质量与显存</td></tr>
+                        <tr><td>MQA</td><td>$H_{KV}=1$</td><td>$H_Q$</td><td>$2\,d\cdot d_k$</td><td>所有 Q 头共享 1 组 KV，省显存但精度略降</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>GQA 的收益：KV-Cache 显存计算公式</h3>
+                <h4>单样本每生成 1 个 token 需要缓存的字节数</h4>
+                <p>$$\text{KV-Cache}_{\text{per-token}}=2\times L\times H_{KV}\times d_k\times b_{\text{dtype}}$$</p>
+                <p>其中 $2$ 代表 Key 和 Value 两份张量，$L$ 是层数，$b_{\text{dtype}}$ 是精度字节数（BF16/FP16 取 $2\text{ B}$）。</p>
+                <h4>代入 MiniMind 默认配置计算（$L=8, d_k=96$）</h4>
+                <table>
+                    <thead><tr><th>注意力方案</th><th>$H_{KV}$</th><th>单 token KV 显存</th><th>长序列 $S=4096, B=16$</th></tr></thead>
+                    <tbody>
+                        <tr><td>MHA（未分组）</td><td>8</td><td>$2\times 8\times 8\times 96\times 2 = 24{,}576\text{ B}$</td><td>$1.50\text{ GiB}$</td></tr>
+                        <tr><td>GQA（MiniMind）</td><td>4</td><td>$2\times 8\times 4\times 96\times 2 = 12{,}288\text{ B}$</td><td>$0.75\text{ GiB}$（减半）</td></tr>
+                        <tr><td>MQA（单组）</td><td>1</td><td>$2\times 8\times 1\times 96\times 2 = 3{,}072\text{ B}$</td><td>$0.19\text{ GiB}$</td></tr>
+                    </tbody>
+                </table>
+                <div class="intro-block">
+                    <p>自回归解码是<strong>访存受限（Memory-bound）</strong>过程：每生成一个新 token 都要把历史 KV 从显存读入芯片一次，KV-Cache 减半几乎直接带来生成带宽压力减半。</p>
+                </div>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_attn 结束 ======== -->
 
         <section class="slide">
             <div class="slide-content">
@@ -592,6 +879,26 @@ class FeedForward(nn.Module):
                 </div>
             </div>
         </section>
+
+
+
+
+        <!-- ======== notes-part: part_v_swiglu 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>前馈网络公式：SiLU 与 SwiGLU 门控机制</h3>
+                <h4>1. SiLU（$\beta=1$ 的 Swish 激活函数）</h4>
+                <p>相比 ReLU 在 $x=0$ 处不可导且负半轴直接归零，SiLU 平滑可微且允许少量负值通过：</p>
+                <p>$$\operatorname{SiLU}(z)=z\cdot\sigma(z)=\frac{z}{1+e^{-z}}$$</p>
+                <h4>2. SwiGLU：双分支门控线性单元</h4>
+                <p>传统 FFN 只有两层线性映射 $W_2\operatorname{GELU}(W_1\mathbf{x})$；SwiGLU 把升维分成<strong>门控支路</strong>与<strong>内容支路</strong>逐元素相乘后再降维：</p>
+                <p>$$\operatorname{SwiGLU}(\mathbf{x})=\big(\operatorname{SiLU}(\mathbf{x}W_{\text{gate}})\odot(\mathbf{x}W_{\text{up}})\big)W_{\text{down}}$$</p>
+                <div class="intro-block">
+                    <p><strong>为什么参数量要对齐到 $2/3$ 倍（或 MiniMind 的 $\pi$ 缩放）</strong>：标准 FFN 有 $2$ 个 $d\times d_{\text{ff}}$ 矩阵，SwiGLU 有 $3$ 个（<code>gate_proj</code>、<code>up_proj</code>、<code>down_proj</code>）。保持总参数量近似不变，传统 $4d$ 升维需缩成 $\frac{2}{3}\cdot 4d=\frac{8}{3}d$（MiniMind 取 $768\to 2432$）。</p>
+                </div>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_v_swiglu 结束 ======== -->
 
         <section class="slide">
             <div class="slide-content">
@@ -866,6 +1173,26 @@ aux_loss = (load * scores.mean(0)).sum() * num_experts * coef
 
     <script src="../../../prism/prism.js"></script>
     <script src="../../../prism/prism-autoloader.min.js"></script>
+    <script src="../../minimind/tutorial/vendor/katex/katex.min.js"></script>
+    <script src="../../minimind/tutorial/vendor/katex/auto-render.min.js"></script>
+    <script>
+        // 公式渲染：$$…$$ 块级，$…$ 与 \(…\) 行内；跳过代码块
+        document.addEventListener('DOMContentLoaded', function () {
+            if (typeof renderMathInElement !== 'function') return;
+            renderMathInElement(document.body, {
+                delimiters: [
+                    { left: '$$', right: '$$', display: true },
+                    { left: '\\[', right: '\\]', display: true },
+                    { left: '$', right: '$', display: false },
+                    { left: '\\(', right: '\\)', display: false }
+                ],
+                throwOnError: false,
+                errorColor: '#C2410C',
+                strict: false,
+                ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option']
+            });
+        });
+    </script>
     <script src="../../minimind/tutorial/references/slide-nav.js"></script>
     <script src="../../minimind/tutorial/references/slide-toc.js"></script>
     <script src="../../../shared/ai-chat/js/chat-with-ai.js" data-subject="MiniMind-V 视觉语言大模型教程"></script>

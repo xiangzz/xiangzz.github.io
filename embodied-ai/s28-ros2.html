@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S28 · ROS 2 + Gazebo + MoveIt</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>S28 · ROS 2 + Gazebo + MoveIt</h1>
+            <p>具身智能（Embodied AI）· 32 讲</p>
+            <strong>把算法接成一条能跑的系统</strong>
+            <p class="annotation" style="margin-top:18px;font-size:.92em;"><a href="./sessions.html">← 32 讲目录</a>　·　<a href="./s27-data.html">← S27</a>　·　<a href="./s29-world-models.html">S29 →</a></p>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲目标与路线</h2>
+                <div style="display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:1 1 380px;">
+                        <p style="margin:0 0 14px 0;color:#4B5563;"><strong>为什么现在学：</strong>把算法接成一条能跑的系统</p>
+                        <h3>学完你能</h3>
+                        <ul>
+                        <li>写出 URDF 与 MJCF 的对应关系</li>
+                        <li>说清 ros2_control 的三层结构</li>
+                        <li>用 MoveIt 规划并执行一条轨迹</li>
+                        </ul>
+                        <p class="annotation">前置：第 5 讲；建议有 Ubuntu/WSL2　·　配套：A6 命令</p>
+                    </div>
+                    <div style="flex:1 1 300px;">
+                        <h3>本讲路线</h3>
+                        <ol style="margin:0;padding-left:1.2em;line-height:1.95;color:#4B5563;">
+                            <li>URDF 与 MJCF：同一台臂的两种描述</li>
+                            <li>从 arm6.xml 生成 URDF：6 个…</li>
+                            <li>一个 link/joint 的 URDF 片…</li>
+                            <li>ros2_control 架构：contro…</li>
+                            <li>Gazebo 加载 URDF：package…</li>
+                            <li>MoveIt 2 规划管线：场景、OMPL、…</li>
+                            <li>最小命令序列：launch、list_con…</li>
+                            <li>发送关节轨迹：完整 YAML goal</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>URDF 与 MJCF：同一台臂的两种描述</h2>
+                <p>URDF（Unified Robot Description Format）是 ROS 生态的“机器人结构合同”：一棵 link 树，关节连接父子 link；MJCF 是 MuJoCo 的原生格式，body 嵌套、geom 与 actuator 都在同一个 XML 里。两者能描述同一台臂，但<strong>关注点不同</strong>。</p>
+                <table>
+                    <thead><tr><th>概念</th><th>URDF</th><th>MJCF</th></tr></thead>
+                    <tbody>
+                        <tr><td>层级</td><td>link 树，单根；joint 连接 parent/child</td><td>body 嵌套；worldbody 为根，可挂多个 body</td></tr>
+                        <tr><td>关节</td><td>joint type（revolute = 转动、prismatic = 移动、fixed = 固定）、origin、axis</td><td>joint type（hinge/slide/free）、axis、range，写在 body 内</td></tr>
+                        <tr><td>限位</td><td>limit：lower、upper、effort、velocity</td><td>range；执行器另有 ctrlrange；通常没有速度上限</td></tr>
+                        <tr><td>惯性</td><td>inertial：mass + $3\times3$ 惯性张量 + origin</td><td>body/geom 的 mass；惯性可由 geom 自动计算</td></tr>
+                        <tr><td>外观/碰撞</td><td>visual 与 collision 分开，可各用不同几何</td><td>geom 同时承担外观与碰撞，用 contype/conaffinity（按类别号决定哪些 geom 之间发生碰撞）过滤</td></tr>
+                        <tr><td>传动</td><td>transmission（旧，传动配置）或 ros2_control 标签</td><td>actuator：motor/position/velocity，含 ctrlrange、gear</td></tr>
+                    </tbody>
+                </table>
+                <p>URDF <strong>没有</strong>下面这些 MJCF 信息，必须由 Gazebo 插件、SDF（Gazebo 的场景描述格式）或 ros2_control 配置补上：</p>
+                <table>
+                    <thead><tr><th>MJCF 信息</th><th>典型字段</th><th>URDF 怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>接触参数</td><td>friction、solref、solimp、condim、priority</td><td>URDF 无；写到 Gazebo 的 <code>gazebo</code> 标签或 SDF，或由物理引擎默认值决定。<br>（solref/solimp 是接触刚度与约束参数，condim 是接触维度）</td></tr>
+                        <tr><td>执行器增益</td><td>kp、kv、ctrlrange、gear</td><td>URDF 无；写到 ros2_control YAML、Gazebo 插件或驱动器的 PID 配置</td></tr>
+                        <tr><td>传感器</td><td>framepos、framequat、jointpos、touch</td><td>URDF 无；用 Gazebo 传感器插件或 ros2_control 的 state interface（读硬件状态的接口，第 7 页）</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>不要指望“URDF 转过去”就得到同样的接触行为</strong>：MJCF 的摩擦、solref、solimp 与执行器增益没有一一对应的 URDF 字段。仿真结果对不上，先查这些“URDF 没有的信息”，而不是先怀疑控制器。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="生成 URDF">从 arm6.xml 生成 URDF：6 个 link、6 个 revolute joint</h2>
+                <p>arm6.xml 的运动链是：底座 $z=0.75$ m → link1（$+0.10$ z）→ link2（$+0.10$ z，肩部到 $0.95$ m）→ link3（$+0.30$ z，肘部）→ link4（$+0.25$ x）→ link5（$+0.08$ x）→ link6（$+0.06$ x）→ 末端 site <code>ee</code>（$+0.10$ x）。URDF 里把底座写成固定的 <code>base_link</code>，再依次接 6 个 revolute joint；轴与范围一一对应：</p>
+                <table>
+                    <thead><tr><th>关节</th><th>轴</th><th>范围 / rad</th><th>力矩上限 / N·m</th></tr></thead>
+                    <tbody>
+                        <tr><td>j1</td><td>z</td><td>$[-2.97,\ 2.97]$</td><td>80</td></tr>
+                        <tr><td>j2</td><td>y</td><td>$[-1.75,\ 1.75]$</td><td>80</td></tr>
+                        <tr><td>j3</td><td>y</td><td>$[-2.60,\ 2.60]$</td><td>80</td></tr>
+                        <tr><td>j4</td><td>x</td><td>$[-3.14,\ 3.14]$</td><td>20</td></tr>
+                        <tr><td>j5</td><td>y</td><td>$[-2.09,\ 2.09]$</td><td>20</td></tr>
+                        <tr><td>j6</td><td>x</td><td>$[-3.14,\ 3.14]$</td><td>20</td></tr>
+                    </tbody>
+                </table>
+                <p>换算成角度约为 $\pm170.2^\circ,\ \pm100.3^\circ,\ \pm149.0^\circ,\ \pm179.9^\circ,\ \pm119.7^\circ,\ \pm179.9^\circ$，与 MJCF 的 <code>range</code> 一致。注意三点：① URDF 的 joint 名建议直接用 <code>j1…j6</code>，与 JTC 的 <code>joint_names</code> 对齐；② URDF 的 limit 必须给 <code>effort</code>（力矩上限）与 <code>velocity</code>（速度上限），而 arm6.xml 只给了 <code>ctrlrange</code>（执行器的力矩范围），速度上限要按真实硬件补；③ 底座是 fixed joint，不参与运动，但必须存在于 TF 树里。</p>
+                <p><strong>为什么 link 是 6 个而不是 7 个？</strong>arm6.xml 的 <code>base</code> 是一个无关节的 body，URDF 把它拆成 <code>world</code> → <code>base_link</code> 的 fixed 连接；<code>link1…link6</code> 六个运动 link 对应 6 个 revolute joint。末端 <code>ee</code> 是 site，不是刚体；URDF 里用 <code>link6</code> 上的固定 <code>tool0</code>/<code>ee_link</code> 表示，位姿偏移 $0.10$ m。</p>
+                <p class="warning"><strong>生成方式</strong>：不要手抄 6 遍。写一个转换脚本读 MJCF 的 body/joint 树，输出 URDF；或者用 <code>mujoco</code> 编译后的模型导出几何/惯性，再在 URDF 里补 <code>ros2_control</code> 标签。手抄最容易错的是 <code>origin</code> 的符号与关节轴方向。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="URDF 片段">一个 link/joint 的 URDF 片段：link2 与 j2</h2>
+                <p>下面只展示 <code>link2</code> 与 <code>j2</code> 的结构；其余 5 组同构。MJCF 里 <code>link2</code> 是半径 $0.03$ m、从 $0$ 到 $0.30$ m 的胶囊，URDF 没有 capsule 原语，先用圆柱或 STL 网格（三角面片文件）代替；惯性张量从 MJCF 编译结果导出，不要手填。</p>
+                <pre><code class="language-xml">&lt;link name="link2"&gt;
+  &lt;inertial&gt;
+    &lt;origin xyz="0 0 0.15" rpy="0 0 0"/&gt;
+    &lt;mass value="1.2"/&gt;
+    &lt;inertia ixx="IXX" ixy="0" ixz="0" iyy="IYY" iyz="0" izz="IZZ"/&gt;
+  &lt;/inertial&gt;
+  &lt;visual&gt;
+    &lt;origin xyz="0 0 0.15" rpy="0 0 0"/&gt;
+    &lt;geometry&gt;&lt;cylinder radius="0.03" length="0.30"/&gt;&lt;/geometry&gt;
+  &lt;/visual&gt;
+  &lt;collision&gt;
+    &lt;origin xyz="0 0 0.15" rpy="0 0 0"/&gt;
+    &lt;geometry&gt;&lt;cylinder radius="0.03" length="0.30"/&gt;&lt;/geometry&gt;
+  &lt;/collision&gt;
+&lt;/link&gt;
+
+&lt;joint name="j2" type="revolute"&gt;
+  &lt;parent link="link1"/&gt;
+  &lt;child link="link2"/&gt;
+  &lt;origin xyz="0 0 0.10" rpy="0 0 0"/&gt;
+  &lt;axis xyz="0 1 0"/&gt;
+  &lt;limit lower="-1.75" upper="1.75" effort="80" velocity="VMAX"/&gt;
+&lt;/joint&gt;</code></pre>
+                <p class="warning"><strong>片段里的 <code>IXX/IYY/IZZ/VMAX</code> 是占位符，不能直接运行</strong>：惯性张量必须由 MJCF 的 <code>body</code>/<code>geom</code> 编译结果或 CAD 导出；速度上限 <code>VMAX</code> 在 arm6.xml 里没有，按真实关节规格填。把占位符原样喂给 URDF 解析器，轻则惯性为零、仿真发散，重则直接报错。</p>
+                <table>
+                    <thead><tr><th>MJCF</th><th>URDF</th><th>注意</th></tr></thead>
+                    <tbody>
+                        <tr><td><code>hinge</code> joint</td><td><code>revolute</code> joint</td><td>连续旋转才用 <code>continuous</code>；本臂有限位，用 revolute</td></tr>
+                        <tr><td><code>pos="0 0 0.10"</code></td><td><code>origin xyz="0 0 0.10"</code></td><td>MJCF 的 pos 是相对父 body；URDF 的 origin 是 joint 在父 link 中的位姿（xyz 平移 + rpy 姿态角）</td></tr>
+                        <tr><td><code>range="-1.75 1.75"</code></td><td><code>limit lower/upper</code></td><td>弧度；不要写角度</td></tr>
+                        <tr><td><code>motor ctrlrange</code></td><td><code>limit effort</code> + ros2_control</td><td>URDF 只描述力矩上限；控制接口在 ros2_control YAML</td></tr>
+                    </tbody>
+                </table>
+                <p>为什么 <code>visual</code> 与 <code>collision</code> 要分开？视觉可以用高精度网格，碰撞用简化圆柱/凸包，既好看又快；MJCF 的 <code>geom</code> 同时承担两者，靠 <code>contype/conaffinity</code> 过滤。URDF 把选择权交给你，代价是你要自己保证两者的几何一致。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="ros2_control 架构">ros2_control 架构：controller_manager 到 hardware_interface</h2>
+                <p><code>ros2_control</code> 把“控制算法”和“硬件”拆开：控制器只面对抽象的 command/state interface（command interface = 控制器写下去的指令，如位置/速度/力矩；state interface = 从硬件读上来的关节状态），硬件插件负责把读写落到 Gazebo 或真实驱动器。最小链路如下：</p>
+                <pre><code class="language-text">/controller_manager  （update_rate: 500 Hz）
+   ├─ joint_state_broadcaster ──────────────▶ /joint_states
+   └─ joint_trajectory_controller ◀────────── FollowJointTrajectory action
+            │  command interfaces: position / velocity / effort
+            ▼
+   hardware_interface（SystemInterface，硬件插件的基类）
+            │  read()  /  write()
+            ▼
+   Gazebo（gz_ros2_control 插件）  或  真机驱动（EtherCAT / CAN，工业现场总线）</code></pre>
+                <table>
+                    <thead><tr><th>组件</th><th>职责</th><th>常见失败症状</th></tr></thead>
+                    <tbody>
+                        <tr><td><code>controller_manager</code></td><td>加载/启动/切换控制器，按 <code>update_rate</code> 跑更新循环，分配资源</td><td>controller 列表为空；切换时报资源冲突</td></tr>
+                        <tr><td><code>joint_state_broadcaster</code></td><td>把硬件 state interface 读成 <code>/joint_states</code></td><td>RViz 机器人不动；TF 有但关节角不更新</td></tr>
+                        <tr><td><code>joint_trajectory_controller</code></td><td>接收轨迹 action，插值并写 command interface</td><td>action 不存在；goal 被拒绝；轨迹不执行</td></tr>
+                        <tr><td><code>hardware_interface</code></td><td>实现 <code>read()/write()</code>，对接 Gazebo 插件或真实驱动</td><td>关节不响应；状态全是 0；硬件报错</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>controller 不是普通节点</strong>：它由 <code>controller_manager</code> 加载到同一进程里，通过 <code>spawner</code>（向 controller_manager 请求加载并激活某个 controller 的命令行小工具）启动。所以 <code>ros2 node list</code> 里不一定看到名为 <code>joint_trajectory_controller</code> 的节点，但 <code>ros2 control list_controllers</code> 能看到它。<code>update_rate=500</code> Hz 对应 MuJoCo 的 <code>timestep=0.002</code> s；这不是巧合，而是“控制周期与仿真步长对齐”的工程习惯。</p>
+                <p class="warning"><strong>不要跳过 spawner</strong>：Gazebo 加载了机器人，不等于 controller 已经加载。少了 <code>joint_state_broadcaster</code>，就没有 <code>/joint_states</code>；少了 JTC，就没有 <code>follow_joint_trajectory</code> action。先 <code>list_controllers</code>，再发 goal。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="Gazebo 加载">Gazebo 加载 URDF：package、launch、spawn 与 clock</h2>
+                <p>一个能跑的最小工作空间通常分两个包：<strong>description</strong> 放 URDF/网格/ros2_control 配置，<strong>bringup</strong> 放 launch。launch 做四件事：启动 Gazebo、发布 <code>robot_description</code>（描述机器人的 XML 字符串参数）与 TF、spawn 机器人（在仿真里生成机器人实体）、把 <code>/clock</code>（仿真时间话题）接进来并让所有节点使用仿真时间。</p>
+                <pre><code class="language-text">src/my_arm_description/
+  urdf/arm6.urdf.xacro
+  meshes/
+  config/ros2_control.yaml
+src/my_arm_bringup/
+  launch/sim.launch.py
+  launch/sim_moveit.launch.py</code></pre>
+                <pre><code class="language-bash"># 未在本机验证：包名/参数以你的发行版官方文档为准
+# 把“Gazebo + robot_state_publisher + spawn + clock”包进一个 launch
+# use_sim_time:=true 让节点用 /clock 的仿真时间，而不是系统时钟
+ros2 launch my_arm_bringup sim.launch.py use_sim_time:=true</code></pre>
+                <p><strong>Humble 常见组合（Humble = ROS 2 2022 年的长期支持发行版；Gazebo Classic = 旧版 Gazebo 11，包名 gazebo_ros）</strong>：</p>
+                <pre><code class="language-bash"># 未在本机验证：按你的发行版官方文档核对
+# 终端 1：启动 Gazebo
+ros2 launch gazebo_ros gazebo.launch.py
+
+# 终端 2：发布 robot_description 与 TF 后，spawn 机器人
+# --ros-args -p 名:=值 = 给节点传参数；xacro 把带变量/宏的 .xacro 展开成 URDF
+ros2 run robot_state_publisher robot_state_publisher \
+  --ros-args -p use_sim_time:=true \
+  -p robot_description:="$(xacro src/my_arm_description/urdf/arm6.urdf.xacro)"
+# spawn_entity.py：-topic 从话题读机器人描述，-entity 指定实体名
+ros2 run gazebo_ros spawn_entity.py -topic robot_description -entity my_arm
+
+# gazebo_ros 自带 /clock；所有节点加 use_sim_time:=true</code></pre>
+                <p><strong>Jazzy 常见组合（Jazzy = ROS 2 2024 年发行版；Gazebo Harmonic = 新版 Gazebo，命令是 gz sim）</strong>：</p>
+                <pre><code class="language-bash"># 未在本机验证：按你的发行版官方文档核对
+# 终端 1：启动 gz sim（新版 Gazebo 的可执行文件）
+ros2 launch ros_gz_sim gz_sim.launch.py
+
+# 终端 2：spawn（create 的 -topic 读 robot_description，-name 指定实体名）
+ros2 run ros_gz_sim create -topic robot_description -name my_arm
+
+# 把 Gazebo 的 clock 桥到 ROS 2；[ 表示 Gz → ROS
+# 桥的语法：话题名@ROS 消息类型[Gz 消息类型
+ros2 run ros_gz_bridge parameter_bridge /clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock</code></pre>
+                <p>版本差异是本章最大的坑：<strong>Humble 的 <code>gazebo_ros</code> 与 Jazzy 的 <code>ros_gz_sim</code> 不是同一个东西</strong>，spawn 工具、插件名、launch 文件都不同。先确认 <code>echo $ROS_DISTRO</code>，再选对应的教程；不要把 Humble 的 launch 文件直接搬到 Jazzy。<code>spawn_entity.py -topic robot_description</code> 依赖 <code>robot_state_publisher</code> 发布该话题；若你的版本只提供参数，改用 <code>-file</code> 指向 URDF 文件。</p>
+                <p class="warning"><strong>时间源</strong>：Gazebo 是仿真时间，默认从 <code>/clock</code> 走。MoveIt、robot_state_publisher、控制器、RViz 都要设 <code>use_sim_time:=true</code>，否则 TF 时间戳与规划时间对不上，表现为“轨迹超时”“extrapolation into the future”。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>MoveIt 2 规划管线：场景、OMPL、IK、碰撞、执行</h2>
+                <p>MoveIt 不是“另一个控制器”，而是<strong>规划层</strong>：它维护规划场景，调用运动规划器生成关节轨迹，再通过 controller_manager 交给 JTC 执行。最小管线如下（<code>move_group</code> 是 MoveIt 的核心节点，下面几层都由它组织）：</p>
+                <pre><code class="language-text">RViz MotionPlanning（目标位姿/关节目标）
+        │
+        ▼
+   move_group
+     ├─ planning scene：机器人状态 + 碰撞物体 + 点云/octomap（点云压成的八叉树占据栅格）
+     ├─ planning pipeline：OMPL 采样 + IK + 碰撞检查
+     └─ trajectory execution：controller_manager → JTC → hardware
+        │
+        ▼
+   Gazebo / 真机</code></pre>
+                <table>
+                    <thead><tr><th>层</th><th>组件</th><th>作用</th><th>RViz 里看什么</th></tr></thead>
+                    <tbody>
+                        <tr><td>场景</td><td>PlanningScene</td><td>机器人当前状态、场景碰撞物体、允许碰撞矩阵</td><td>绿色机器人、场景物体、碰撞接触点</td></tr>
+                        <tr><td>规划</td><td>OMPL + IK</td><td>关节空间采样；位姿目标先解 IK，再连成轨迹</td><td>橙色目标、候选轨迹</td></tr>
+                        <tr><td>碰撞</td><td>Collision Checking</td><td>检查机器人-自身、机器人-场景、轨迹离散点</td><td>红色碰撞高亮、失败原因</td></tr>
+                        <tr><td>执行</td><td>move_group → controller_manager</td><td>把轨迹发给 JTC 的 FollowJointTrajectory action</td><td>轨迹动画、执行进度</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>OMPL 在关节空间采样</strong>，不是直接在笛卡尔空间画直线；位姿目标先由 IK 变成关节目标，再规划。碰撞检查的对象来自 planning scene：URDF 描述机器人自身，场景物体要手动加或从传感器/octomap 进来。RViz 里最该看的是 <strong>TF 是否连通、PlanningScene 是否包含桌面/物块、轨迹是否穿过碰撞体</strong>；只看“机器人动了”不够。</p>
+                <p class="warning"><strong>规划失败先查三件事</strong>：start state（轨迹起点的关节状态）是否与当前关节状态一致、目标是否可达（IK 是否有解）、规划场景里是否有多余的碰撞物体。MoveIt 不会替你修 TF，也不会替你补 controller；它只负责“在给定场景里找一条可行轨迹”。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>最小命令序列：launch、list_controllers、检查 action</h2>
+                <p>下面是最小启动与检查顺序。命令是官方 CLI 形式，<strong>未在本机验证</strong>；先确认发行版与包名，再逐条执行。</p>
+                <pre><code class="language-bash"># 未在本机验证：包名/参数以你的发行版官方文档为准
+# Humble；Jazzy 把 humble 换成 jazzy
+# source = 把该环境的环境变量载入当前终端；先 ROS，再工作空间
+source /opt/ros/humble/setup.bash
+source install/setup.bash          # 你的 colcon 工作空间
+
+# 1) 启动 Gazebo + ros2_control + MoveIt（launch 文件名以你的包为准）
+# use_sim_time:=true = 所有节点用仿真时间，避免 TF 时间戳对不上
+ros2 launch my_arm_bringup sim_moveit.launch.py use_sim_time:=true
+
+# 2) 另开终端：确认 controller 已加载并处于 active
+ros2 control list_controllers
+
+# 3) 确认 action server 与关节状态
+ros2 action list | grep follow_joint_trajectory
+ros2 topic hz /joint_states        # 打印 /joint_states 的发布频率</code></pre>
+                <p><code>list_controllers</code> 的预期是至少能看到 <code>joint_state_broadcaster</code> 与 <code>joint_trajectory_controller</code>，且状态为 <code>active</code>；如果列表为空、只有 broadcaster，或者 JTC 处于 <code>unconfigured</code>/<code>inactive</code>，先不要发轨迹，按“常见坑”页排查。<code>ros2 control</code> 命令来自 <code>ros2controlcli</code>，提示找不到命令时先装对应包。</p>
+                <p><strong>为什么先查 action？</strong>JTC 只有成功加载并激活后才会提供 <code>follow_joint_trajectory</code> action。action 不在，<code>send_goal</code> 一定失败；先确认 action 名，再确认 goal 类型，能省掉一半“为什么没反应”的调试。</p>
+                <p class="warning"><strong>命令是模板，不是保证</strong>：包名 <code>my_arm_bringup</code>、launch 文件 <code>sim_moveit.launch.py</code>、action 名都可能带命名空间。以 <code>ros2 pkg list</code>、<code>ros2 action list</code>、<code>ros2 control list_controllers</code> 的实际输出为准；本章不伪造任何输出。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>发送关节轨迹：完整 YAML goal</h2>
+                <p><code>FollowJointTrajectory</code> 的 goal 是一个包含 <code>trajectory</code> 的消息。把下面内容保存为 <code>goal.yaml</code>，关节名必须与 JTC 配置的 <code>joint_names</code> 完全一致，位置单位是弧度，时间用 <code>sec/nanosec</code>。</p>
+                <pre><code class="language-yaml">trajectory:
+  joint_names: [j1, j2, j3, j4, j5, j6]
+  points:
+    - positions: [0.0, 0.3, -0.6, 0.0, 0.0, 0.0]
+      velocities: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+      accelerations: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+      time_from_start: {sec: 3, nanosec: 0}</code></pre>
+                <pre><code class="language-bash"># 未在本机验证：action 名/类型以 ros2 action list 的实际输出为准
+# 三个参数：action 名 · action 类型 · goal（YAML）；--feedback 持续打印执行反馈
+ros2 action send_goal /joint_trajectory_controller/follow_joint_trajectory \
+  control_msgs/action/FollowJointTrajectory \
+  "$(cat goal.yaml)" --feedback</code></pre>
+                <p><strong>字段解释</strong>：<code>positions</code> 是 6 个关节的目标角，对应 arm6.xml 的 <code>j1…j6</code>；<code>velocities</code> 与 <code>accelerations</code> 可省略，但显式给 0 能让插值更可控；<code>time_from_start</code> 是相对 goal 接收时刻的 3 秒。轨迹只有一段点时，JTC 会从当前状态插值到目标；多段点则按时间依次经过。</p>
+                <ul>
+                    <li><strong>关节名不匹配</strong>：JTC 会拒绝 goal，或只动部分关节。先用 <code>ros2 param get /joint_trajectory_controller joints</code> 核对。</li>
+                    <li><strong>起点差太远</strong>：当前关节角与轨迹起点相差过大时，JTC 可能拒绝或产生大速度；先把机器人置于接近的初始位形。</li>
+                    <li><strong>action 名带命名空间</strong>：多机器人系统里可能是 <code>/arm1/joint_trajectory_controller/follow_joint_trajectory</code>，以 <code>ros2 action list</code> 为准。</li>
+                </ul>
+                <p class="warning"><strong>仍要强调</strong>：本页命令需 ROS 2 Humble/Jazzy + Gazebo + MoveIt 2，未在本机验证；执行前按官方文档核对版本与 action 类型。不同版本的 JTC 对 goal 容差、起点一致性和接口类型（position/velocity/effort）要求不同。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="字段映射">MuJoCo → ROS 映射：qpos、ctrl、site、timestep</h2>
+                <p>把 MuJoCo 的实验搬到 ROS，不是“换一个仿真器”那么简单：每个变量都要找到对应的 ROS 接口。下面是最小映射表，覆盖本章用到的全部量。</p>
+                <table>
+                    <thead><tr><th>MuJoCo</th><th>ROS 2</th><th>说明</th><th>注意</th></tr></thead>
+                    <tbody>
+                        <tr><td><code>qpos[0:6]</code></td><td><code>sensor_msgs/JointState.position</code>（ROS 标准关节状态消息的字段）</td><td>6 个关节角，单位 rad</td><td>顺序按 <code>joint_names</code>，不是按数组下标猜</td></tr>
+                        <tr><td><code>qvel[0:6]</code></td><td><code>JointState.velocity</code></td><td>关节速度，rad/s</td><td>真实编码器有噪声，必要时滤波</td></tr>
+                        <tr><td><code>ctrl[0:6]</code></td><td>JTC 轨迹 / effort command interface</td><td>MuJoCo 这里是力矩；ROS 常见是位置接口</td><td>要复现力矩控制，必须用 effort interface + 自己的力矩/阻抗控制器</td></tr>
+                        <tr><td>site <code>ee</code></td><td>TF frame <code>tool0</code>/<code>ee_link</code></td><td>末端位姿</td><td>frame 名要与 MoveIt/SRDF（MoveIt 的语义描述：规划组、末端、允许碰撞对）一致；偏移 $0.10$ m</td></tr>
+                        <tr><td><code>timestep=0.002</code> s</td><td><code>controller_manager update_rate=500</code> Hz</td><td>控制/仿真周期</td><td>规划器不需要 500 Hz；别把规划循环也设成 500 Hz</td></tr>
+                        <tr><td>mocap <code>target</code></td><td>TF frame / PlanningScene 物体</td><td>目标点/障碍物</td><td>mocap（MuJoCo 里可外部拖动、用来给目标点的虚拟刚体）默认不是碰撞体；要显式加入场景</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>最容易误解的一行是 <code>ctrl</code></strong>：在 MuJoCo 里你写 <code>data.ctrl[:] = tau</code>，是力矩；在 ROS 里 JTC 默认发的是<strong>位置</strong>轨迹，底层 hardware interface 可能只支持 position。直接把 MuJoCo 的 PD+重力补偿代码搬过去，却发现“控制器不认力矩”，就是接口没对齐。要么把 JTC 配置成 effort interface，要么在 hardware 层写一个力矩控制器。</p>
+                <p><code>qpos</code> 与 <code>JointState.position</code> 的对应关系还取决于关节顺序：MuJoCo 的 <code>qpos</code> 按 joint 定义顺序，ROS 按 <code>joint_names</code> 列表。名字对齐比下标对齐可靠；一旦中间插入一个 fixed joint 或 mimic joint，下标就会错位。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关。命令题不要求背参数，要求知道“先查什么、失败看哪里”。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>说出 MuJoCo 与 ROS 2 各自适合回答什么问题，并各举一个场景</td><td>本章定位页</td><td>重读“算法显微镜 vs 系统接线图”</td></tr>
+                        <tr><td>☐</td><td>列出 URDF 与 MJCF 的 6 个对应概念，并指出 URDF 缺哪三类信息</td><td>URDF/MJCF 页</td><td>先背 link/joint/limit/inertial/visual/transmission，再补接触/增益/传感器</td></tr>
+                        <tr><td>☐</td><td>把 arm6.xml 的 6 个 joint 的轴、范围、力矩上限写成表</td><td>映射页</td><td>遮住表格，从 j1 到 j6 默写一遍</td></tr>
+                        <tr><td>☐</td><td>写出 link2/j2 的 URDF 片段，并解释 capsule 为什么变成 cylinder</td><td>URDF 片段页</td><td>重读 origin 与 inertia 的占位符说明</td></tr>
+                        <tr><td>☐</td><td>画出 controller_manager → JTC → hardware_interface → Gazebo 的链路</td><td>ros2_control 页</td><td>先画四个框，再补 command/state interface</td></tr>
+                        <tr><td>☐</td><td>说出 Humble 与 Jazzy 在 Gazebo 启动、spawn、clock 上的差异</td><td>Gazebo 页</td><td>记“Classic + gazebo_ros” vs “Harmonic + ros_gz_sim”</td></tr>
+                        <tr><td>☐</td><td>说出 MoveIt 的五层管线与 RViz 里该看什么</td><td>MoveIt 页</td><td>按“场景→规划→碰撞→执行”顺序复述</td></tr>
+                        <tr><td>☐</td><td>写出 FollowJointTrajectory 的完整 YAML goal 与发送命令</td><td>action goal 页</td><td>先写 joint_names/positions/time_from_start 三件套</td></tr>
+                        <tr><td>☐</td><td>把 qpos/qvel/ctrl/site/timestep 映射到 ROS 接口</td><td>MuJoCo→ROS 映射页</td><td>特别注意 ctrl 是力矩、JTC 默认位置</td></tr>
+                        <tr><td>☐</td><td>列出五个常见坑，并说出排查顺序</td><td>常见坑页</td><td>按“版本→单位→controller→TF→时间”背一遍</td></tr>
+                        <tr><td>☐</td><td>给出“用/不用 ROS”的三个判据，并说明 ROS 2 不是硬实时</td><td>何时不用 ROS 页</td><td>重读三条决策问题</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做后面 5 道题；做错 2 道以上，回到清单中对应的那条重读。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自测（1/2）：URDF、controller 与 TF</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：URDF 里为什么找不到摩擦系数</h3>
+                        <p>把 arm6.xml 转成 URDF 后，发现物块在 Gazebo 里的滑动行为与 MuJoCo 不一致。URDF 里有 <code>friction</code>、<code>solref</code>、<code>kp/kv</code> 吗？这些信息应该放到哪里？</p>
+                        <div class="answer-section">
+                            <p>URDF 标准里<strong>没有</strong>接触参数（friction、solref、solimp、condim）与执行器增益（kp、kv、gear）字段。它们属于物理引擎/控制器的配置，不属于“机器人结构描述”。</p>
+                            <p>在 ROS 2 + Gazebo 里：① 接触参数写到 Gazebo 的 <code>gazebo</code> 标签或 SDF，或使用物理引擎默认值；② 执行器增益写到 ros2_control 的 YAML（PID/command interface）或 Gazebo 插件配置；③ 传感器用 Gazebo 插件或 ros2_control state interface。</p>
+                            <p>所以“URDF 转过去”只保证运动学结构一致，不保证接触行为一致。对不上时先查这三类“URDF 没有的信息”，再怀疑控制器。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：controller_manager、JTC、hardware_interface 各管什么</h3>
+                        <p>用一句话分别说明三者的职责。如果 JTC 没有 spawn，系统会表现成什么样？</p>
+                        <div class="answer-section">
+                            <p>① <code>controller_manager</code>：加载/启动/切换控制器，按 <code>update_rate</code> 跑更新循环，管理资源；② <code>joint_trajectory_controller</code>：接收 <code>FollowJointTrajectory</code> action，插值并写 command interface；③ <code>hardware_interface</code>：实现 <code>read()/write()</code>，把状态读上来、把命令写下去（Gazebo 插件或真机驱动）。</p>
+                            <p>JTC 没 spawn 时：<code>ros2 control list_controllers</code> 里没有它，<code>follow_joint_trajectory</code> action 不存在，<code>ros2 action send_goal</code> 直接失败；即使 Gazebo 里机器人能因重力/初始状态动，也不会执行你的轨迹。先 <code>spawner</code>，再发 goal。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3：TF 在 MoveIt 里起什么作用</h3>
+                        <p>MoveIt 为什么需要 TF？如果 <code>base_link</code> 到 <code>tool0</code> 的 TF 缺失，规划会怎样？给出两条排查命令。</p>
+                        <div class="answer-section">
+                            <p>MoveIt 的规划场景、目标位姿、传感器点云都表达在不同坐标系里；它必须通过 TF 把它们变换到统一的规划坐标系（通常是 <code>base_link</code> 或 <code>world</code>）。没有 TF，就不知道机器人当前在哪、目标在哪，也无法做碰撞检查。</p>
+                            <p>TF 缺失时：规划器报 “frame does not exist” 或直接失败；RViz 里机器人可能只剩部分 link。排查：<code>ros2 run tf2_tools view_frames</code> 看树是否连通；<code>ros2 run tf2_ros tf2_echo base_link tool0</code> 看变换是否存在；同时确认 <code>robot_state_publisher</code> 在运行、URDF 的 joint 名与 controller 的 <code>joint_names</code> 一致。</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自测（2/2）：时间源与选型</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 4：为什么要统一 <code>use_sim_time</code></h3>
+                        <p>Gazebo 发布 <code>/clock</code>，但 MoveIt 节点没有设 <code>use_sim_time</code>。会出现哪些现象？如何检查与修复？</p>
+                        <div class="answer-section">
+                            <p>MoveIt 用系统时间给轨迹/目标打时间戳，Gazebo 与机器人节点用仿真时间；两套时间不一致，会出现：轨迹“还没开始就超时”、TF 报 “extrapolation into the future”、规划结果与当前状态错位、传感器消息时间戳对不上。</p>
+                            <p>检查：<code>ros2 param get /move_group use_sim_time</code>（节点名以实际为准）、<code>ros2 topic echo /clock --once</code> 看仿真时间是否在走。修复：所有节点统一 <code>use_sim_time:=true</code>；Jazzy 用 <code>ros_gz_bridge</code> 桥 <code>/clock</code>，Humble 的 <code>gazebo_ros</code> 自带；launch 里把这个参数传给每个节点，而不是只传给 Gazebo。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5：四个场景，选 MuJoCo 还是 ROS 2</h3>
+                        <p>① 通宵跑 1000 次阻抗控制对照实验；② 接腕部相机 + 移动底盘 + 第二台臂；③ 论文里比较两种 IK 的残差；④ 把系统交给另一个团队，换真机复现。分别选哪套，理由是什么？</p>
+                        <div class="answer-section">
+                            <p>① <strong>MuJoCo</strong>：单机、批量、直接改 <code>ctrl</code>，迭代最快；ROS 2 的 launch/DDS 开销不会带来算法收益。</p>
+                            <p>② <strong>ROS 2</strong>：多传感器、多设备、坐标系与时间同步，正是 ROS 2 的强项；TF、消息、launch 让集成可控。</p>
+                            <p>③ <strong>MuJoCo</strong>：只比较 IK 残差与速度，单进程最干净；不需要规划/硬件抽象。</p>
+                            <p>④ <strong>ROS 2</strong>：团队协作、硬件抽象、可复现的 launch 与包管理；换真机时只换 hardware_interface，上层不变。</p>
+                            <p>判断标准不是“哪个更工业”，而是“问题里有没有系统集成”。有，就用 ROS 2；没有，就用 MuJoCo 把算法做深。</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

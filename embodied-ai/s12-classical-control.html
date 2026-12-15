@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S12 · 经典控制：PID、频域与稳定性</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>S12 · 经典控制：PID、频域与稳定性</h1>
+            <p>具身智能（Embodied AI）· 32 讲</p>
+            <strong>单关节的 PID，为什么会在 20 ms 里抖起来</strong>
+            <p class="annotation" style="margin-top:18px;font-size:.92em;"><a href="./sessions.html">← 32 讲目录</a>　·　<a href="./s11-joint-control.html">← S11</a>　·　<a href="./s13-contact-grasp.html">S13 →</a></p>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲目标与路线</h2>
+                <div style="display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:1 1 380px;">
+                        <p style="margin:0 0 14px 0;color:#4B5563;"><strong>为什么现在学：</strong>单关节的 PID，为什么会在 20 ms 里抖起来</p>
+                        <h3>学完你能</h3>
+                        <ul>
+                    <li>用一阶/二阶模型解释阶跃响应的 $\tau$、$\omega_n$、$\zeta$</li>
+                    <li>用极点、相位裕度、增益裕度判断稳定性，并算延迟的相位代价</li>
+                    <li>在采样、饱和、摩擦约束下选 PID 参数与三个工程补丁</li>
+                </ul>
+                        <p class="annotation">前置：S11 的 PD 与重力补偿　·　本讲所有例子都用机械臂单关节 j2</p>
+                    </div>
+                    <div style="flex:1 1 300px;">
+                        <h3>本讲路线</h3>
+                        <ol style="margin:0;padding-left:1.2em;line-height:1.95;color:#4B5563;">
+                            <li>开环 vs 闭环：给定力矩为什么不等于给定位…</li>
+                            <li>一阶系统：时间常数就是“还差 37%”的时刻</li>
+                            <li>二阶系统：$\omega_n$ 管快慢，$\…</li>
+                            <li>PID 三项：现在、过去、未来各管一件事</li>
+                            <li>量纲与饱和：调参前先算最大力矩</li>
+                            <li>稳定性：极点在哪，系统就怎么活</li>
+                            <li>相位裕度、增益裕度与延迟：还能错多少</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Slide: 学这一讲之前 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学这一讲之前：三个 30 秒热身</h2>
+                <div class="intro-block">
+                    <p>本讲默认你会三件事：解一阶微分方程、把延迟换算成相位、用 $k_p$ 乘误差算力矩。下面 3 题都能在 30 秒内笔算；答不出，先回 S11 补 PD 与重力补偿。</p>
+                </div>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>热身 1：一阶系统的 63%</h3>
+                        <p>$\tau\dot y+y=u$，$\tau=0.1\ \text{s}$，$u$ 从 0 阶跃到 1，$y(0)=0$。求 $t=0.1\ \text{s}$ 时的 $y$。</p>
+                        <div class="answer-section">
+                            <p>① 阶跃响应 $y(t)=1-e^{-t/\tau}$。<br>
+                            ② 代入 $t=\tau=0.1\ \text{s}$：$y=1-e^{-1}=1-0.368=0.632$。<br>
+                            ③ 这就是“时间常数处到 63.2%”的来历，第 5 页会展开。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 2：延迟在频率 $\omega$ 处的相位</h3>
+                        <p>一个 20 ms 的纯延迟，在 $\omega=10\ \text{rad/s}$ 处造成多少度的相位滞后？</p>
+                        <div class="answer-section">
+                            <p>① 相位滞后 $=\omega\tau$（弧度）。<br>
+                            ② $10\times0.02=0.2\ \text{rad}$。<br>
+                            ③ 换算成度：$0.2\times180^\circ/\pi=11.5^\circ$。频率越高，同样的延迟越致命（第 10 页）。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 3：P 项的力矩与静差</h3>
+                        <p>$k_p=80\ \text{N·m/rad}$，误差 $e=0.1\ \text{rad}$。P 项出力多少？若重力矩是 8 N·m，纯 P 的稳态误差是多少？</p>
+                        <div class="answer-section">
+                            <p>① $80\times0.1=8\ \text{N·m}$。<br>
+                            ② 稳态要求 $k_pe=g(q)$，所以 $e=8/80=0.1\ \text{rad}=5.73^\circ$。<br>
+                            ③ 这就是 S11 里关掉重力补偿后 5.56° 静差的来源：P 必须靠误差换力矩。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning"><strong>如果 3 题错 2 题以上：</strong>先回 <a href="s11-joint-control.html">S11 · 关节控制与重力补偿</a> 的「PD 的物理意义」「临界阻尼」「重力补偿」三页；否则本讲的 $\zeta$、裕度与积分饱和只会变成符号游戏。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>开环 vs 闭环：给定力矩为什么不等于给定位置</h2>
+                <p>单关节的动力学可以写成一行：惯量乘角加速度，加上阻尼、重力，等于电机力矩加外力矩。</p>
+                <div class="eq-block"><span class="eq-label">式 S12-1 · 单关节动力学</span>
+                    $$ J\ddot q+b\dot q+g(q)=\tau+\tau_{\text{ext}} $$
+                </div>
+                <p>给定 $\tau$，你并没有给定 $q$：同样的力矩，在空载、上臂质量改成 3 kg、关节朝上或朝下时，产生不同的加速度；摩擦和接触力还会在中间截走一部分。开环控制“把力矩发出去就不管了”，误差没有任何机制去修正。</p>
+                <table>
+                    <thead><tr><th></th><th>开环</th><th>闭环</th></tr></thead>
+                    <tbody>
+                        <tr><td>需要知道</td><td>精确的 $J$、$g(q)$、摩擦</td><td>只需要测到误差 $e=q_d-q$</td></tr>
+                        <tr><td>模型误差</td><td>直接变成位置误差</td><td>被回路增益压低</td></tr>
+                        <tr><td>外部扰动</td><td>无法检测、无法补偿</td><td>自动产生反向力矩</td></tr>
+                        <tr><td>典型失败</td><td>手臂塌下、越走越偏</td><td>增益太高振荡、延迟失稳</td></tr>
+                    </tbody>
+                </table>
+                <p>闭环买的不是“更大力”，而是<strong>对不确定性的免疫力</strong>：它用测量把“预测未来”换成“修正现在”。开环仍然有用——轨迹播放、重力前馈都是开环；但单独的开环不能保证到达，也不能保证重复。</p>
+                <p class="annotation"><a href="s05-arm-model.html">S05</a> 的 1 s 零力矩实验就是最干净的开环：<code>ctrl=0</code> 不是“保持”，手臂在重力下塌到桌面。闭环的第一件事，是让关节在误差出现时自己出力。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一阶系统：时间常数就是“还差 37%”的时刻</h2>
+                <p>把关节速度环近似成一阶惯性：输入是力矩（或电流），输出是速度；$J\dot\omega+b\omega=\tau$。两边除以 $b$，得到标准形式：</p>
+                <div class="eq-block"><span class="eq-label">式 S12-2 · 一阶系统与阶跃响应</span>
+                    $$ \tau\dot y+y=Ku,\qquad y(t)=K\left(1-e^{-t/\tau}\right) $$
+                </div>
+                <p>$\tau=J/b$ 叫时间常数。阶跃输入下，$t=\tau$ 时到达终值的 $63.2\%$；$2\tau$ 到 $86.5\%$；$3\tau$ 到 $95.0\%$；$4\tau$ 到 $98.2\%$。它不是“延迟”，而是“指数逼近”的尺度：每过 $\tau$，剩下的误差缩小到 $37\%$。</p>
+                <table>
+                    <thead><tr><th>$t/\tau$</th><th>到达终值</th><th>还剩</th></tr></thead>
+                    <tbody>
+                        <tr><td>0.5</td><td>39.3%</td><td>60.7%</td></tr>
+                        <tr><td>1</td><td>63.2%</td><td>36.8%</td></tr>
+                        <tr><td>2</td><td>86.5%</td><td>13.5%</td></tr>
+                        <tr><td>3</td><td>95.0%</td><td>5.0%</td></tr>
+                        <tr><td>4</td><td>98.2%</td><td>1.8%</td></tr>
+                    </tbody>
+                </table>
+                <p>例：$J=0.05\ \text{kg·m}^2$、$b=0.5\ \text{N·m·s/rad}$，则 $\tau=0.1\ \text{s}$：100 ms 到 63%，300 ms 到 95%。如果实测 63% 出现在 40 ms，说明等效 $\tau\approx40\ \text{ms}$；不要把它误读成“控制器延迟 40 ms”。</p>
+                <p class="warning"><strong>一阶对象的开环阶跃响应不会超调。</strong>但闭环里加了 I、延迟或饱和后仍可能超调；看到超调，先判断是对象本身二阶，还是控制器/延迟引入的。不要用一阶公式解释所有曲线。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>二阶系统：$\omega_n$ 管快慢，$\zeta$ 管超调</h2>
+                <p>把 PD 控在目标附近，误差满足质量–弹簧–阻尼方程。两边除以 $J$，与标准二阶形式逐项对照：</p>
+                <div class="eq-block"><span class="eq-label">式 S12-3 · 二阶标准形式与参数</span>
+                    $$ \ddot q+2\zeta\omega_n\dot q+\omega_n^2q=\omega_n^2q_d $$
+                    $$ \omega_n=\sqrt{\frac{k_p}{J}},\qquad \zeta=\frac{k_d}{2\sqrt{k_pJ}} $$
+                </div>
+                <p>$\omega_n$ 是自然频率，决定“想多快”；$\zeta$ 是阻尼比，决定“冲多少”。两个指标可以手算：</p>
+                <div class="eq-block"><span class="eq-label">式 S12-4 · 超调与 2% 稳定时间</span>
+                    $$ M_p=e^{-\pi\zeta/\sqrt{1-\zeta^2}},\qquad t_s\approx\frac{4}{\zeta\omega_n} $$
+                </div>
+                <p>例：$J=0.05$、$k_p=20$、$k_d=1$，则 $\omega_n=\sqrt{20/0.05}=20\ \text{rad/s}$，$\zeta=1/(2\sqrt{1})=0.5$。代入得 $M_p=e^{-1.814}=16.3\%$，$t_s\approx4/(0.5\times20)=0.4\ \text{s}$；第一个峰在 $t_p=\pi/(\omega_n\sqrt{1-\zeta^2})=0.181\ \text{s}$。</p>
+                <table>
+                    <thead><tr><th>$\zeta$</th><th>$M_p$</th><th>性格</th></tr></thead>
+                    <tbody>
+                        <tr><td>0.2</td><td>52.7%</td><td>振荡明显，接近开关控制</td></tr>
+                        <tr><td>0.5</td><td>16.3%</td><td>有超调，但可控</td></tr>
+                        <tr><td>0.7</td><td>4.6%</td><td>常用折中</td></tr>
+                        <tr><td>1.0</td><td>0%</td><td>临界阻尼，不超调</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>公式只给初值，不给保证。</strong>它假设线性、无饱和、无摩擦、无延迟。本课程机械臂 $k_p=80,k_d=8$ 的实测是 276 ms、1.2% 超调；用 $J=0.05$ 去反推会对不上，因为真实等效惯量随位形变化，而且 43.6 N·m 的峰值已经超过 80 N·m 上限的一半。选参看趋势，验收看实测曲线。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>PID 三项：现在、过去、未来各管一件事</h2>
+                <p>把误差 $e=q_d-q$ 送进三个通道：P 看现在，I 看过去，D 看变化率。输出是力矩：</p>
+                <div class="eq-block"><span class="eq-label">式 S12-5 · 连续 PID</span>
+                    $$ \tau=k_p e+k_i\int_0^t e(\sigma)\,d\sigma+k_d\frac{de}{dt} $$
+                </div>
+                <table>
+                    <thead><tr><th>项</th><th>消除什么问题</th><th>代价</th><th>量纲</th></tr></thead>
+                    <tbody>
+                        <tr><td>P</td><td>提供刚度：误差越大，回正力矩越大</td><td>单独用必留静差；太大会饱和/振荡</td><td>N·m/rad</td></tr>
+                        <tr><td>I</td><td>消除静差：只要误差同号，积分继续长</td><td>相位滞后、积分饱和（积分器一直累加而输出已限幅）、过冲</td><td>N·m/(rad·s)</td></tr>
+                        <tr><td>D</td><td>增加阻尼：反对速度，压超调</td><td>放大噪声、力矩毛刺</td><td>N·m·s/rad</td></tr>
+                    </tbody>
+                </table>
+                <p>P 是“弹簧”：$k_p=80$、$e=0.1\ \text{rad}$ 时出力 $8\ \text{N·m}$。I 是“记忆”：它把历史上所有同号误差累加起来，直到静差被推掉；但目标突然变大时，它会记下一大笔“不存在的力矩”。D 是“刹车”：它不关心目标在哪，只关心现在动得多快；编码器量化噪声经过微分会被放大成力矩毛刺。</p>
+                <p class="warning"><strong>三项不是三个独立旋钮。</strong>$k_p$ 变大会同时提高 $\omega_n$、降低 $\zeta$；$k_i$ 变大会让相位更滞后；$k_d$ 变大会放大噪声。调一个，另外两个的“性格”也会变——所以每次只改一个，并记录四个指标。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>量纲与饱和：调参前先算最大力矩</h2>
+                <p>先把单位对齐，再谈数值。PID 三项的输出都必须是 N·m；如果 $k_p$ 写成 N/m（直线弹簧），换到旋转关节就少乘了一个力臂，数值上会差一个数量级。</p>
+                <table>
+                    <thead><tr><th>项</th><th>单位</th><th>j2 示例值</th><th>$e=0.1,\ \dot e=1$ 时</th></tr></thead>
+                    <tbody>
+                        <tr><td>P</td><td>N·m/rad</td><td>80</td><td>8 N·m</td></tr>
+                        <tr><td>I</td><td>N·m/(rad·s)</td><td>200（积分 0.5 s）</td><td>10 N·m</td></tr>
+                        <tr><td>D</td><td>N·m·s/rad</td><td>8</td><td>8 N·m</td></tr>
+                    </tbody>
+                </table>
+                <p>本课程 j1–j3 的执行器上限是 80 N·m，j4–j6 只有 20 N·m。拿 $k_p=320$、初始误差 $0.6\ \text{rad}$ 算：比例项需求 $320\times0.6=192\ \text{N·m}$，是上限的 2.4 倍。控制器“算”出了 192，执行器只给 80；差的 112 N·m 不会被补上，只会让积分继续累加。</p>
+                <p>S11 的实测正是这样：$k_p=320,k_d=32$ 的峰值力矩精确等于 80.0 N·m，稳定时间反而从 276 ms 回到 372 ms。这不是“增益更稳”，是<strong>饱和</strong>：加速段推不动，刹车段也推不动，0% 超调是削平出来的假象。</p>
+                <p class="warning"><strong>调参顺序：</strong>① 算“最大误差 × $k_p$”是否超过上限；② 看峰值力矩是否贴限；③ 再看稳定时间与超调。峰值贴限时，$k_p$ 不再是速度旋钮，先降增益/放缓轨迹/加前馈，而不是继续加。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>稳定性：极点在哪，系统就怎么活</h2>
+                <p>线性系统的稳定性由闭环传递函数分母的根（极点）的实部决定：极点在左半平面，扰动衰减；在右半平面，扰动增长；在虚轴上，等幅振荡。二阶系统的两个极点可以直接写出来：</p>
+                <div class="eq-block"><span class="eq-label">式 S12-6 · 二阶极点</span>
+                    $$ s_{1,2}=-\zeta\omega_n\pm j\omega_n\sqrt{1-\zeta^2} $$
+                </div>
+                <table>
+                    <thead><tr><th>极点位置</th><th>时域响应</th><th>例子</th></tr></thead>
+                    <tbody>
+                        <tr><td>左半实轴 $s=-a$</td><td>$e^{-at}$，单调衰减</td><td>一阶系统，$\tau=1/a$</td></tr>
+                        <tr><td>左半复平面 $s=-a\pm jb$</td><td>$e^{-at}\cos(bt)$，衰减振荡</td><td>欠阻尼二阶，$0&lt;\zeta&lt;1$</td></tr>
+                        <tr><td>虚轴 $s=\pm jb$</td><td>等幅振荡，不衰减</td><td>$\zeta=0$，临界稳定</td></tr>
+                        <tr><td>右半平面 $s=+a$</td><td>指数增长</td><td>不稳定，饱和/发散</td></tr>
+                    </tbody>
+                </table>
+                <p>实部 $-a$ 决定“衰减多快”，虚部 $b$ 决定“振荡多快”。固定 $\omega_n$ 时，$\zeta$ 从 1 减到 0，极点从负实轴出发，在左半平面画一个半圆，最后落到虚轴；若阻尼为负（例如 $k_d$ 符号写反），极点进入右半平面，系统发散。</p>
+                <p>离散控制里，极点通过 $z=e^{sT}$ 映射到 z 平面，稳定条件是 $|z|&lt;1$。同一个连续极点，采样周期 $T$ 不同会落到不同位置；再加上零阶保持与计算延迟，“连续设计稳定”不等于“离散实现稳定”。</p>
+                <p class="annotation">稳定性不是“增益大小”本身：$k_p$ 通过移动极点改变稳定性；同样的 $k_p$，惯量变大可能把极点推向右半平面。先看极点/裕度，再看数字。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>相位裕度、增益裕度与延迟：还能错多少</h2>
+                <p>把控制器和对象串起来，得到回路传递函数 $L(s)=C(s)P(s)$——它是把微分方程变成 $s$ 的多项式后，零初始条件下输出与输入的比值；这里只需要知道，把 $s$ 换成 $j\omega$（$j$ 是虚数单位）就得到频率响应。幅值 $|L|$ 和相位 $\angle L$ 随频率变化。两个交点定义两个裕度：</p>
+                <div class="eq-block"><span class="eq-label">式 S12-7 · 相位裕度与增益裕度</span>
+                    $$ \mathrm{PM}=180^\circ+\angle L(j\omega_c),\qquad
+                    \mathrm{GM}=\frac{1}{|L(j\omega_{180})|} $$
+                </div>
+                <p>$\omega_c$ 是增益穿越频率（$|L|=1$，0 dB）；$\omega_{180}$ 是相位穿越频率（$\angle L=-180^\circ$）。PM 是“相位还能再滞后多少才到 −180°”，GM 是“增益还能再乘多少才到 1”。PM 45°–60° 是常见目标；PM 小于 30° 容易超调/振荡，PM 小于等于 0 就进入临界或不稳定。</p>
+                <p>延迟的传递函数是 $e^{-s\tau}$，在频率 $\omega$ 处的相位滞后是 $\omega\tau$（弧度）。频率越高，同样的延迟吃掉的相位越多：</p>
+                <div class="eq-block"><span class="eq-label">式 S12-8 · 纯延迟的相位</span>
+                    $$ L_d(j\omega)=e^{-j\omega\tau},\qquad \angle L_d(j\omega)=-\omega\tau\ \text{rad} $$
+                </div>
+                <p>例：$L(s)=50/\left[s(1+0.02s)\right]$。解 $|L(j\omega_c)|=1$ 得 $\omega_c=39.3\ \text{rad/s}$；$\angle L=-90^\circ-\arctan(0.02\omega_c)=-128.2^\circ$，所以 PM $=51.8^\circ$。延迟裕度 $=\mathrm{PM}/\omega_c=0.904/39.3=23.0\ \text{ms}$。若真的插入 20 ms 延迟，相位再滞后 $39.3\times0.02=0.786\ \text{rad}=45.0^\circ$，PM 只剩 6.8°——已经在振荡边缘。</p>
+                <p class="warning"><strong>增益裕度的读法：</strong>若在 $\omega_{180}$ 处 $|L|=0.5$，GM $=2$（+6 dB），增益还可翻倍；若 $|L|=2$，GM $=0.5$（−6 dB），已经不稳定。本例的相位只趋近 −180°，所以 GM 为无穷大；真实系统的高频极点会给出有限值。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>Bode 图：三个读数看懂频域</h2>
+                <p>Bode 图把同一组 $L(j\omega)$ 画成两张：上面是幅值（dB），下面是相位（度），横轴都是对数频率。看三处就够了：低频段、0 dB 穿越、高频滚降。</p>
+                <figure class="concept-figure">
+                    <svg viewBox="0 0 760 280" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Bode 示意图：左图幅频曲线标出低频增益、穿越频率与滚降，右图相频曲线标出相位裕度" style="width:100%;height:auto;display:block">
+                        <rect x="0" y="0" width="760" height="280" fill="#FBFDFE" rx="10"></rect>
+                        <text x="60" y="26" font-size="15" font-weight="700" fill="#155E75">幅值 |L|（dB）</text>
+                        <text x="430" y="26" font-size="15" font-weight="700" fill="#155E75">相位 ∠L（度）</text>
+                        <line x1="60" y1="40" x2="60" y2="220" stroke="#94A3B8" stroke-width="1.2"></line>
+                        <line x1="60" y1="220" x2="370" y2="220" stroke="#94A3B8" stroke-width="1.2"></line>
+                        <line x1="60" y1="110" x2="370" y2="110" stroke="#CBD5E1" stroke-width="1" stroke-dasharray="4 4"></line>
+                        <line x1="80" y1="40" x2="80" y2="220" stroke="#E2E8F0" stroke-width="1"></line>
+                        <line x1="150" y1="40" x2="150" y2="220" stroke="#E2E8F0" stroke-width="1"></line>
+                        <line x1="250" y1="40" x2="250" y2="220" stroke="#E2E8F0" stroke-width="1"></line>
+                        <line x1="340" y1="40" x2="340" y2="220" stroke="#E2E8F0" stroke-width="1"></line>
+                        <polyline points="80,30 150,60 250,90 295,110 340,125" fill="none" stroke="#0E7490" stroke-width="2.6"></polyline>
+                        <circle cx="295" cy="110" r="4.5" fill="#B45309"></circle>
+                        <line x1="295" y1="40" x2="295" y2="220" stroke="#B45309" stroke-width="1" stroke-dasharray="3 3"></line>
+                        <text x="50" y="54" font-size="12" fill="#475569" text-anchor="end">40</text>
+                        <text x="50" y="114" font-size="12" fill="#475569" text-anchor="end">0</text>
+                        <text x="50" y="174" font-size="12" fill="#475569" text-anchor="end">−40</text>
+                        <text x="80" y="238" font-size="12" fill="#475569" text-anchor="middle">0.1</text>
+                        <text x="150" y="238" font-size="12" fill="#475569" text-anchor="middle">1</text>
+                        <text x="250" y="238" font-size="12" fill="#475569" text-anchor="middle">10</text>
+                        <text x="340" y="238" font-size="12" fill="#475569" text-anchor="middle">100</text>
+                        <text x="365" y="238" font-size="12" fill="#475569" text-anchor="end">ω</text>
+                        <text x="88" y="48" font-size="11" fill="#0E7490">低频增益</text>
+                        <text x="165" y="78" font-size="11" fill="#0E7490">−20 dB/dec</text>
+                        <text x="292" y="98" font-size="11" fill="#0E7490">−40 dB/dec</text>
+                        <text x="295" y="34" font-size="12" fill="#B45309" text-anchor="middle">ωc</text>
+                        <text x="360" y="258" font-size="11" fill="#475569" text-anchor="middle">对数频率</text>
+
+                        <line x1="430" y1="40" x2="430" y2="220" stroke="#94A3B8" stroke-width="1.2"></line>
+                        <line x1="430" y1="220" x2="740" y2="220" stroke="#94A3B8" stroke-width="1.2"></line>
+                        <line x1="430" y1="170" x2="740" y2="170" stroke="#CBD5E1" stroke-width="1" stroke-dasharray="4 4"></line>
+                        <line x1="450" y1="40" x2="450" y2="220" stroke="#E2E8F0" stroke-width="1"></line>
+                        <line x1="520" y1="40" x2="520" y2="220" stroke="#E2E8F0" stroke-width="1"></line>
+                        <line x1="620" y1="40" x2="620" y2="220" stroke="#E2E8F0" stroke-width="1"></line>
+                        <line x1="710" y1="40" x2="710" y2="220" stroke="#E2E8F0" stroke-width="1"></line>
+                        <polyline points="450,106 520,112 620,118 674,135 710,152 735,168" fill="none" stroke="#B45309" stroke-width="2.6"></polyline>
+                        <circle cx="674" cy="135" r="4.5" fill="#B45309"></circle>
+                        <line x1="674" y1="40" x2="674" y2="220" stroke="#B45309" stroke-width="1" stroke-dasharray="3 3"></line>
+                        <line x1="674" y1="135" x2="674" y2="170" stroke="#0E7490" stroke-width="2"></line>
+                        <text x="682" y="158" font-size="11" fill="#0E7490">PM≈52°</text>
+                        <text x="420" y="54" font-size="12" fill="#475569" text-anchor="end">0°</text>
+                        <text x="420" y="114" font-size="12" fill="#475569" text-anchor="end">−90°</text>
+                        <text x="420" y="174" font-size="12" fill="#475569" text-anchor="end">−180°</text>
+                        <text x="450" y="238" font-size="12" fill="#475569" text-anchor="middle">0.1</text>
+                        <text x="520" y="238" font-size="12" fill="#475569" text-anchor="middle">1</text>
+                        <text x="620" y="238" font-size="12" fill="#475569" text-anchor="middle">10</text>
+                        <text x="710" y="238" font-size="12" fill="#475569" text-anchor="middle">100</text>
+                        <text x="735" y="238" font-size="12" fill="#475569" text-anchor="end">ω</text>
+                        <text x="674" y="34" font-size="12" fill="#B45309" text-anchor="middle">ωc</text>
+                        <text x="730" y="258" font-size="11" fill="#475569" text-anchor="middle">对数频率</text>
+                    </svg>
+                    <figcaption><span class="fig-tag">图 S12-1</span><strong>示意，不是实测。</strong>左图：低频增益高、以 −20 dB/dec 下降，穿越 0 dB 后变陡；右图：相位从 −90° 走向 −180°，在 ωc 处离 −180° 的距离就是相位裕度 PM。</figcaption>
+                </figure>
+                <table>
+                    <thead><tr><th>区域</th><th>看什么</th><th>说明什么</th><th>调参含义</th></tr></thead>
+                    <tbody>
+                        <tr><td>低频段</td><td>增益高度与斜率</td><td>增益高、−20 dB/dec 的积分斜率 → 跟踪准、抗扰强</td><td>加 I 抬高低频增益，但吃相位</td></tr>
+                        <tr><td>穿越点</td><td>$\omega_c$ 与 0 dB 的交点</td><td>$\omega_c$ 越高，响应越快</td><td>提 $k_p$ 推高 $\omega_c$，但 PM 下降</td></tr>
+                        <tr><td>高频段</td><td>滚降斜率</td><td>−20/−40/−60 dB/dec；越陡噪声抑制越好</td><td>越陡相位滞后越大，延迟更致命</td></tr>
+                    </tbody>
+                </table>
+                <p class="annotation">Bode 不是画给考试看的：它把时域的“超调/振荡”翻译成频域的“相位还剩多少”。先看低频增益够不够，再看 $\omega_c$ 在哪，最后看滚降与 PM。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>离散化：20 ms 的极限环不是玄学</h2>
+                <p>真实控制器不是连续算的：每隔 $T$ 采一次，算出力矩后用零阶保持（ZOH）冻结到下一个周期。ZOH 等效于约 $T/2$ 的延迟，相位裕度被一点点吃掉。</p>
+                <div class="eq-block"><span class="eq-label">式 S12-9 · 零阶保持的等效延迟</span>
+                    $$ \tau_{\text{ZOH}}\approx\frac{T}{2} $$
+                </div>
+                <p>本课程机械臂的实测（同 <a href="arm-3-params.html">A3 实验 4</a>，增益不变，只改控制周期）：</p>
+                <table>
+                    <thead><tr><th>控制周期</th><th>2% 稳定时间</th><th>超调 / 稳态误差</th><th>峰值力矩</th></tr></thead>
+                    <tbody>
+                        <tr><td>2 ms</td><td>276 ms</td><td>1.2% / 0.01°</td><td>43.6 N·m</td></tr>
+                        <tr><td>20 ms</td><td>不收敛（±0.8° 极限环）</td><td>0.5% / 2.10°</td><td>43.6 N·m</td></tr>
+                        <tr><td>100 ms</td><td>发散</td><td>250.7% / 82.3°</td><td>80.0 N·m</td></tr>
+                    </tbody>
+                </table>
+                <p>20 ms 的峰值力矩只有 43.6 N·m，离 80 N·m 上限很远，所以<strong>不是饱和</strong>；100 ms 的 80.0 N·m 是发散后需求爆炸的结果，不是原因。20 ms 的 ±0.8° 等幅抖动（极限环：等幅不衰减的振荡），是 ZOH 相位滞后与关节摩擦共同造成的。</p>
+                <p>用第 10 页的示例回路估算：$\omega_c=39.3\ \text{rad/s}$，20 ms 的 ZOH 等效 10 ms 延迟，相位滞后 $39.3\times0.01=0.393\ \text{rad}=22.5^\circ$，PM 还剩 $51.8-22.5=29.3^\circ$。线性上还没耗尽，但已经接近临界；关节摩擦/静摩擦在低速时改变等效阻尼，把回路推成等幅极限环。若实现里再叠加一拍计算/通信延迟（20 ms，又是 45°），总滞后约 67.5°，超过 PM，系统直接失稳。</p>
+                <p class="warning"><strong>修法顺序：</strong>缩短控制周期 → 降低 $k_p$ → 增加阻尼/低通 → 做离散控制器设计。不要先加力矩上限：20 ms 的峰值 43.6 N·m 说明执行器还有余量，问题在“更新太慢”，不在“力气不够”。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>三个工程补丁：抗饱和、低通、前馈</h2>
+                <p>PID 的线性公式假设“输出能无限大、微分是干净的、模型已知的力不存在”。真实关节三条都不满足；下面三个补丁分别补一个洞。</p>
+                <table>
+                    <thead><tr><th>问题</th><th>现象</th><th>补丁</th><th>代价/注意</th></tr></thead>
+                    <tbody>
+                        <tr><td>积分饱和</td><td>大目标/长时间限幅后过冲、退饱和慢</td><td>条件积分、积分限幅、back-calculation</td><td>限幅值要与执行器匹配；退饱和会变慢</td></tr>
+                        <tr><td>微分噪声</td><td>力矩毛刺、发热、高频响</td><td>一阶低通 $1/(1+sT_f)$ 后再微分</td><td>$T_f$ 太大吃相位，太小滤不掉</td></tr>
+                        <tr><td>已知的力</td><td>跟踪误差随加速度/负载增大</td><td>前馈 $g(q)$、$M(q)\ddot q_d$、摩擦模型</td><td>模型错时注入误差；前馈不替代反馈</td></tr>
+                    </tbody>
+                </table>
+                <p>抗饱和的最小实现是“饱和时停止积分”：</p>
+                <pre><code class="language-python">tau_raw = kp*e + ki*I + kd*de
+tau = np.clip(tau_raw, -tau_max, tau_max)
+if tau == tau_raw:        # 未饱和：正常积分；饱和时冻结（条件积分）
+    I += e * dt</code></pre>
+                <p>更平滑的做法是 back-calculation：把“被削掉的力矩”按 $1/k_i$ 反算回积分器，$I\leftarrow I+(\tau_{\text{sat}}-\tau_{\text{raw}})/k_i\,dt$。低通滤波则把微分项换成 $k_d s/(1+sT_f)$，截止频率要高于穿越频率、低于噪声主频。</p>
+                <div class="eq-block"><span class="eq-label">式 S12-10 · 前馈 + 反馈</span>
+                    $$ \tau=\tau_{\text{fb}}+\hat g(q)+\hat M(q)\ddot q_d $$
+                </div>
+                <p>前馈把“已知的力”先付掉：重力、惯量、摩擦。它不改变反馈回路的极点（线性模型下），但会让 PD 不必靠误差换力矩。S11 的重力补偿就是最简单的前馈；关掉它，PD 会留下 5.56° 的静差。</p>
+                <p class="warning"><strong>补丁的顺序：</strong>先抗饱和（否则 I 永远在给不存在的力矩记账），再低通（否则 D 把噪声当速度），最后前馈（否则 P 在替重力打工）。三个都上以后，再谈“调 PID”。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>PD→PID 对照实验：让收益和代价同时出现</h2>
+                <p>问题不是“PID 比 PD 好吗”，而是“在什么条件下，I 的收益大于它的代价”。用 S11 的基线做 2×2：重力补偿开/关 × PD/PID；再加一个“PID + 抗饱和”看代价能不能被压住。</p>
+                <table>
+                    <thead><tr><th>条件</th><th>稳态误差</th><th>超调 / 稳定时间</th><th>峰值力矩</th></tr></thead>
+                    <tbody>
+                        <tr><td>PD + 重力补偿（基线）</td><td>0.01°</td><td>1.2% / 276 ms</td><td>43.6 N·m</td></tr>
+                        <tr><td>PID + 重力补偿（预期）</td><td>≈基线，无额外收益</td><td>↑ / ↑，可能更慢</td><td>可能 ↑</td></tr>
+                        <tr><td>PD 无重力补偿</td><td>5.56°</td><td>17.3% / 不收敛</td><td>48.0 N·m</td></tr>
+                        <tr><td>PID 无重力补偿（预期）</td><td>→0</td><td>↑↑ / ↑（无抗饱和时）</td><td>可能贴限</td></tr>
+                        <tr><td>PID 无重力补偿 + 抗饱和（预期）</td><td>→0</td><td>↑ / 略 ↑</td><td>低于上一行</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>固定：</strong>$q(0)=0$、$\dot q(0)=0$、目标 $q_2=0.6\ \text{rad}$、<code>timestep=2 ms</code>、同一组初始位姿；A/B 配对，每个条件跑同样的 6 个分层（目标 0.3/0.6/0.9 rad × 上臂质量 1.2/3.0 kg），每层 10 个初始位姿。<strong>指标：</strong>2% 稳定时间、超调、稳态误差、峰值力矩、RMS 力矩（均方根力矩）、高频能量（看抖动）。</p>
+                <p><strong>预期现象（待测，不填数字）：</strong>① 重力补偿开着时，I 几乎没有稳态误差可消，只会增加相位滞后与过冲；② 重力补偿关掉时，I 能把 5.56° 拉回 0，但大误差阶段积分会饱和，退饱和时过冲；③ 抗饱和能压低 ② 的过冲，但不改变“I 消除静差”这个收益。若 ② 的稳态误差没有回到 0，先查积分限幅/抗饱和是否误触发，而不是继续加 $k_i$。</p>
+                <p class="warning"><strong>只测稳态误差会得出“I 总是更好”。</strong>必须同时看超调、稳定时间、峰值力矩与高频能量；否则你测到的是“I 的收益”，漏掉了“I 的代价”。</p>
+            </div>
+        </section>
+
+        <!-- Slide: 自检清单 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲自检清单</h2>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>用 $J\ddot q+b\dot q+g=\tau$ 解释为什么开环力矩不能保证位置</td><td>第 4 页，式 S12-1</td><td>重看空载/负载对比那段</td></tr>
+                        <tr><td>☐</td><td>说出 63%、95% 对应的 $t/\tau$</td><td>第 5 页，式 S12-2</td><td>背 $1-e^{-1}=0.632$</td></tr>
+                        <tr><td>☐</td><td>由 $J,k_p,k_d$ 算 $\omega_n,\zeta,M_p,t_s$</td><td>第 6 页，式 S12-3/4</td><td>重算 $J=0.05,k_p=20,k_d=1$</td></tr>
+                        <tr><td>☐</td><td>说出 P/I/D 各消除什么、量纲是什么</td><td>第 7 页，式 S12-5</td><td>看“现在/过去/未来”三行表</td></tr>
+                        <tr><td>☐</td><td>算最大误差下的力矩需求，判断是否饱和</td><td>第 8 页</td><td>重算 $320\times0.6=192$</td></tr>
+                        <tr><td>☐</td><td>由极点位置判断稳定性</td><td>第 9 页，式 S12-6</td><td>看左/右半平面四行表</td></tr>
+                    </tbody>
+                </table>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>算 PM、GM、延迟裕度，并算 20 ms 在 $\omega$ 处的相位</td><td>第 10 页，式 S12-7/8</td><td>重算 $39.3\times0.02=0.786$ rad</td></tr>
+                        <tr><td>☐</td><td>从 Bode 读出低频增益、$\omega_c$、滚降</td><td>第 11 页，图 S12-1</td><td>对照三行表逐项指图</td></tr>
+                        <tr><td>☐</td><td>解释 20 ms 极限环为什么不是饱和</td><td>第 12 页</td><td>看 43.6 N·m 与 80 N·m 的差</td></tr>
+                        <tr><td>☐</td><td>说出抗饱和/低通/前馈各补什么</td><td>第 13 页，式 S12-10</td><td>重看“三个补丁”表</td></tr>
+                        <tr><td>☐</td><td>设计 PD→PID 对照实验</td><td>第 14 页</td><td>照 2×2 + 抗饱和五行表写一遍</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 4 道题；做错 2 道以上，回到第 6、10、12 页把 $\zeta$、裕度、极限环各重算一遍。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>习题：算 $\zeta$、算裕度、判断饱和、看现象选参数</h2>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：由 $J,k_p,k_d$ 算 $\zeta$ 与超调</h3>
+                        <p>单关节 $J=0.04\ \text{kg·m}^2$，$k_p=25\ \text{N·m/rad}$，$k_d=0.8\ \text{N·m·s/rad}$。求 $\omega_n$、$\zeta$、$M_p$、$t_s$（2% 带），并判断是否该加 $k_d$。</p>
+                        <div class="answer-section">
+                            <p>① $\omega_n=\sqrt{k_p/J}=\sqrt{25/0.04}=\sqrt{625}=25\ \text{rad/s}$。<br>
+                            ② $\zeta=k_d/(2\sqrt{k_pJ})=0.8/(2\sqrt{25\times0.04})=0.8/(2\times1)=0.4$。<br>
+                            ③ $M_p=e^{-\pi\zeta/\sqrt{1-\zeta^2}}=e^{-\pi\times0.4/\sqrt{0.84}}=e^{-1.371}=0.254=25.4\%$。<br>
+                            ④ $t_s\approx4/(\zeta\omega_n)=4/(0.4\times25)=0.4\ \text{s}$。<br>
+                            ⑤ $\zeta=0.4$ 偏小，超调 25%；若目标是把超调压到 10% 以下，可把 $k_d$ 提到 $2\zeta\sqrt{k_pJ}$：取 $\zeta=0.7$ 得 $k_d=1.4$，理论 $M_p\approx4.6\%$；但要同时检查噪声与峰值力矩，不能只看超调。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：算相位裕度与延迟裕度</h3>
+                        <p>$L(s)=100/\left[s(1+0.02s)\right]$。求 $\omega_c$、PM、延迟裕度；若插入 20 ms 延迟，还剩多少 PM？</p>
+                        <div class="answer-section">
+                            <p>① 令 $|L(j\omega)|=1$：$100/\left[\omega\sqrt{1+(0.02\omega)^2}\right]=1$，平方得 $\omega^2(1+0.0004\omega^2)=10000$。<br>
+                            ② 令 $x=\omega^2$：$0.0004x^2+x-10000=0$，解得 $x=(-1+\sqrt{17})/0.0008=3903.9$，所以 $\omega_c=62.5\ \text{rad/s}$。<br>
+                            ③ $\angle L=-90^\circ-\arctan(0.02\times62.5)=-90^\circ-\arctan(1.25)=-141.3^\circ$，PM $=180^\circ-141.3^\circ=38.7^\circ$。<br>
+                            ④ 延迟裕度 $=\mathrm{PM}/\omega_c=0.675/62.5=0.0108\ \text{s}=10.8\ \text{ms}$。<br>
+                            ⑤ 20 ms 的相位滞后 $=\omega_c\tau=62.5\times0.02=1.25\ \text{rad}=71.6^\circ$；剩余 PM $=38.7^\circ-71.6^\circ=-32.9^\circ$，已经不稳定。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3：判断积分饱和</h3>
+                        <p>$k_p=200\ \text{N·m/rad}$，$k_i=500\ \text{N·m/(rad·s)}$，$\tau_{\max}=20\ \text{N·m}$。目标阶跃 0.5 rad，但关节被卡住 1 s，误差一直保持 0.5 rad。求 1 s 后的积分项与输出；松开后为什么过冲？给出两个修法。</p>
+                        <div class="answer-section">
+                            <p>① 积分项 $I=\int_0^1 0.5\,dt=0.5\ \text{rad·s}$，$k_iI=500\times0.5=250\ \text{N·m}$。<br>
+                            ② P 项 $=200\times0.5=100\ \text{N·m}$，总需求 350 N·m；执行器只给 20 N·m，输出被削平。<br>
+                            ③ 松开后误差迅速接近 0，但 $I=0.5$ 还在，$k_iI=250\ \text{N·m}$ 仍远大于上限，控制器继续满力矩推，直到误差变负、积分慢慢退掉——这就是过冲与退饱和慢。<br>
+                            ④ 修法一：积分限幅 $|I|\le\tau_{\max}/k_i=20/500=0.04\ \text{rad·s}$；修法二：条件积分（输出饱和时停止积分）或 back-calculation。若误差为 $-0.1\ \text{rad}$，把 0.5 rad·s 退掉需要约 5 s，所以不能只靠“等它自己退”。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 4：给现象选参数</h3>
+                        <p>三个现象：<br>
+                        (a) 恒定负载下稳态误差 3°，无振荡；<br>
+                        (b) 关节高频嗡嗡，力矩毛刺明显；<br>
+                        (c) 阶跃超调 30%，振荡 3 个周期才停。<br>
+                        分别先查什么、调哪个参数？</p>
+                        <div class="answer-section">
+                            <p>(a) 静差：先查是否力矩饱和，再加 I（$k_i$）或负载/重力前馈；用抗饱和防止退饱和过冲。验收看稳态误差回 0 且超调不增。<br>
+                            (b) 高频噪声：先看编码器量化与噪声频谱；多半是 D 太大或没有低通，减小 $k_d$ 或加一阶低通 $1/(1+sT_f)$。验收看力矩毛刺与高频能量，不是只看稳态误差。<br>
+                            (c) 超调/振荡：先查峰值力矩是否贴限（饱和会伪装成“0 超调/长尾”），再增大 $k_d$ 或减小 $k_p$ 提高 $\zeta$。验收看 $M_p$、$t_s$ 与峰值力矩三项一起。<br>
+                            共同顺序：先查饱和与延迟，再动 PID；否则你调的是非线性系统，不是二阶模型。</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>小结：从“能动”到“能稳住”</h2>
+                <p>本讲把“关节能不能稳住”拆成三层：模型、稳定性、实现。</p>
+                <table>
+                    <thead><tr><th>问题</th><th>工具</th><th>对应页</th></tr></thead>
+                    <tbody>
+                        <tr><td>响应多快、冲多少</td><td>一阶 $\tau$；二阶 $\omega_n,\zeta$</td><td>第 5–6 页</td></tr>
+                        <tr><td>会不会失稳</td><td>极点位置、PM/GM、延迟相位 $\omega\tau$</td><td>第 9–11 页</td></tr>
+                        <tr><td>为什么真机会抖</td><td>ZOH、饱和、摩擦；抗饱和/低通/前馈</td><td>第 12–14 页</td></tr>
+                    </tbody>
+                </table>
+                <ul>
+                    <li><strong>闭环用误差换确定性。</strong>给定力矩不是给定位置；反馈把模型误差和扰动变成可修正的误差。</li>
+                    <li><strong>稳定性看极点与裕度，不看“感觉”。</strong>PM 45°–60° 是工程目标；20 ms 延迟在 39 rad/s 处就是 45°，裕度是会被吃掉的预算。</li>
+                    <li><strong>采样与饱和会推翻线性设计。</strong>20 ms 的 ±0.8° 极限环不是“控制器算错”，是 ZOH 相位滞后加摩擦；先缩短周期/降增益，不要先加力矩上限。</li>
+                </ul>
+                <p>下一讲 <a href="s13-contact-grasp.html">S13 · 接触、摩擦与抓取</a> 会把关节控制放进接触场景：摩擦锥、抓取矩阵与力闭合。再往后的 <a href="s14-task-impedance.html">S14 · 任务空间与阻抗</a> 会把今天的 $k_p,k_d$ 变成任务空间里的刚度与阻尼。</p>
+                <p class="conclusion"><span class="highlight">一句话带走：</span>PID 不是三个增益，而是“刚度、记忆、阻尼”三种误差处理方式；能不能稳住，最终由极点、裕度和采样周期共同决定。</p>
+            </div>
+        </section>
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

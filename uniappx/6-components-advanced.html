@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>列表与高级容器 · uni-app x 跨平台 App 开发</title>
+    <link rel="icon" href="./icons/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="./css/theme.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <span class="eyebrow">CHAPTER 06 · LISTS &amp; CONTAINERS</span>
+            <h1>列表与高级容器</h1>
+            <p>scroll-view · list-view · swiper · waterflow · sticky · page-container</p>
+            <strong>数据一多，组件选型就决定性能</strong>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>先选容器，再写内容</h2>
+                <table>
+                    <thead><tr><th>组件</th><th>适用</th><th>复用/回收</th><th>注意</th></tr></thead>
+                    <tbody>
+                        <tr><td><code>view</code></td><td>普通静态布局</td><td>无</td><td>不负责滚动</td></tr>
+                        <tr><td><code>scroll-view</code></td><td>少量内容、局部滚动</td><td>无</td><td>内容多时内存压力大</td></tr>
+                        <tr class="highlight"><td><code>list-view</code></td><td>长列表</td><td>有，滑出回收</td><td>子组件必须是 list-item</td></tr>
+                        <tr><td><code>waterflow</code></td><td>瀑布流长列表</td><td>有，滑出回收</td><td>子组件必须是 flow-item</td></tr>
+                        <tr><td><code>swiper</code></td><td>轮播 / 分页</td><td>按需</td><td>不要嵌套超长列表</td></tr>
+                    </tbody>
+                </table>
+                <p class="callout"><strong>经验法则：</strong>列表项超过一屏且可能持续增长，优先 <code>list-view</code>；只有几十条且需要整体滚动，才用 <code>scroll-view</code>。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>scroll-view：局部滚动</h2>
+                <pre><code class="language-html">&lt;scroll-view
+  class="scroll"
+  direction="vertical"
+  :show-scrollbar="false"
+  :bounces="true"
+  @scroll="onScroll"
+  @scrolltolower="onLower"
+&gt;
+  &lt;view class="item" v-for="item in list" :key="item.id"&gt;
+    &lt;text class="item-text"&gt;{{ item.title }}&lt;/text&gt;
+  &lt;/view&gt;
+&lt;/scroll-view&gt;</code></pre>
+                <ul>
+                    <li><code>direction</code> 取 <code>vertical / horizontal / all / none</code>，默认 vertical；旧的 <code>scroll-y</code> 已废弃。</li>
+                    <li><code>refresher-enabled</code> + <code>refresher-triggered</code> 实现下拉刷新。</li>
+                    <li><code>scroll-into-view</code> 可滚动到指定 id 的子元素。</li>
+                    <li>滚动事件类型：<code>UniScrollEvent</code>；触底：<code>@scrolltolower</code>。</li>
+                </ul>
+                <p class="warning">scroll-view 必须给定高度或 <code>flex: 1</code>，否则无法确定滚动区域。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>list-view：长列表的正确姿势</h2>
+                <pre><code class="language-html">&lt;list-view
+  class="list"
+  :refresher-enabled="true"
+  :refresher-triggered="refreshing"
+  @refresherrefresh="onRefresh"
+  @scrolltolower="loadMore"
+&gt;
+  &lt;list-item v-for="item in list" :key="item.id" class="row"&gt;
+    &lt;text class="row-title"&gt;{{ item.title }}&lt;/text&gt;
+    &lt;text class="row-desc"&gt;{{ item.desc }}&lt;/text&gt;
+  &lt;/list-item&gt;
+
+  &lt;list-item class="footer"&gt;
+    &lt;text class="footer-text"&gt;{{ hasMore ? '加载中...' : '没有更多了' }}&lt;/text&gt;
+  &lt;/list-item&gt;
+&lt;/list-view&gt;</code></pre>
+                <ul>
+                    <li>子组件只能是 <code>list-item</code>，其他组件不可见。</li>
+                    <li>底层会回收滑出屏幕的项，适合几千条数据。</li>
+                    <li>分页用 <code>@scrolltolower</code>，不要再套一层 scroll-view。</li>
+                </ul>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂按需渲染</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/list-render.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/list-render.svg" alt="v-for 一次性创建全部列表项，list-view 只渲染可视区附近的 item 并复用"></a>
+                    <figcaption>v-for 全量创建；list-view 只维护可视区附近的 item</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>左边所有 item 都在视图树里；右边只保留可视区附近的 item。</li><li>list-view 的直接子节点必须是 list-item，并且要设置明确高度。</li></ul></div>
+                
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>下拉刷新与加载更多：状态机</h2>
+                <pre><code class="language-typescript">const list = ref&lt;Activity[]&gt;([])
+const page = ref(1)
+const hasMore = ref(true)
+const refreshing = ref(false)
+const loadingMore = ref(false)
+
+const loadPage = async (reset : boolean) =&gt; {
+  if (loadingMore.value &amp;&amp; !reset) return
+  if (!hasMore.value &amp;&amp; !reset) return
+  if (reset) {
+    page.value = 1
+    hasMore.value = true
+  }
+  loadingMore.value = true
+  try {
+    const res = await fetchActivities(page.value)
+    list.value = reset ? res.items : list.value.concat(res.items)
+    hasMore.value = res.items.length &gt; 0
+    page.value++
+  } finally {
+    loadingMore.value = false
+    refreshing.value = false
+  }
+}
+
+const onRefresh = () =&gt; { refreshing.value = true; loadPage(true) }
+const loadMore = () =&gt; { loadPage(false) }</code></pre>
+                <p class="warning">三个状态要互斥：<strong>刷新中、加载中、没有更多</strong>。否则会出现重复请求、列表重复追加、底部文案错乱。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂列表状态</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/list-states.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/list-states.svg" alt="列表的首屏加载、下拉刷新、加载更多、没有更多与失败重试状态"></a>
+                    <figcaption>首屏、刷新、加载更多、没有更多、失败重试</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>按箭头看状态迁移：首屏、刷新、加载更多、没有更多、失败重试。</li><li>刷新和加载更多共用“有数据”状态，失败后要能回到加载。</li></ul></div>
+                <p class="callout">状态分开管理，加载中禁止重复触发。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>swiper：轮播与分页</h2>
+                <pre><code class="language-html">&lt;swiper
+  class="banner"
+  :autoplay="true"
+  :interval="3000"
+  :circular="true"
+  :indicator-dots="true"
+  indicator-color="rgba(255,255,255,0.5)"
+  indicator-active-color="#FFFFFF"
+  @change="onSwiperChange"
+&gt;
+  &lt;swiper-item v-for="item in banners" :key="item.id"&gt;
+    &lt;image class="banner-img" :src="item.url" mode="aspectFill" /&gt;
+  &lt;/swiper-item&gt;
+&lt;/swiper&gt;</code></pre>
+                <ul>
+                    <li>常用属性：<code>autoplay</code>、<code>interval</code>、<code>circular</code>、<code>vertical</code>、<code>previous-margin</code>。</li>
+                    <li>指示器可完全自定义：<code>indicator-class</code>、<code>indicator-active-class</code>、指示器插槽。</li>
+                    <li><code>@change</code> 事件 detail 中包含 <code>current</code> 与来源 <code>source</code>。</li>
+                </ul>
+                <p class="warning">swiper 高度必须显式设置；放长列表或复杂表单会导致一次性渲染过多内容。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>waterflow：瀑布流</h2>
+                <pre><code class="language-html">&lt;waterflow
+  class="flow"
+  :cross-axis-count="2"
+  :main-axis-gap="20"
+  :cross-axis-gap="20"
+  @scrolltolower="loadMore"
+&gt;
+  &lt;flow-item v-for="item in cards" :key="item.id" class="flow-item"&gt;
+    &lt;image class="flow-img" :src="item.cover" mode="widthFix" /&gt;
+    &lt;text class="flow-title"&gt;{{ item.title }}&lt;/text&gt;
+  &lt;/flow-item&gt;
+&lt;/waterflow&gt;</code></pre>
+                <ul>
+                    <li>子组件必须是 <code>flow-item</code>，只支持竖向滚动。</li>
+                    <li>列数由 <code>cross-axis-count</code> 控制，默认 2。</li>
+                    <li>底层与 list-view 类似，会回收滑出屏幕的元素，适合图片流。</li>
+                </ul>
+                <p class="warning">Web 与小程序端支持情况以兼容性表为准；跨端项目要有降级方案（如两列普通布局）。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>吸顶：sticky-header / sticky-section</h2>
+                <pre><code class="language-html">&lt;list-view class="list"&gt;
+  &lt;sticky-section&gt;
+    &lt;sticky-header&gt;
+      &lt;view class="section-head"&gt;
+        &lt;text class="section-title"&gt;今天&lt;/text&gt;
+      &lt;/view&gt;
+    &lt;/sticky-header&gt;
+
+    &lt;list-item v-for="item in todayList" :key="item.id"&gt;
+      &lt;text&gt;{{ item.title }}&lt;/text&gt;
+    &lt;/list-item&gt;
+  &lt;/sticky-section&gt;
+&lt;/list-view&gt;</code></pre>
+                <ul>
+                    <li><code>sticky-header</code> 只能作为 <code>list-view</code> 或 <code>sticky-section</code> 的子节点。</li>
+                    <li>蒸汽模式下，<code>sticky-header</code> 必须是 <code>sticky-section</code> 的第一个元素，且每个 section 只支持一个。</li>
+                    <li>组件本身<strong>不支持 CSS 样式</strong>，样式写在内部 view 上。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>page-container：页面内弹层</h2>
+                <pre><code class="language-html">&lt;page-container
+  :show="showSheet"
+  position="bottom"
+  :round="true"
+  :overlay="true"
+  @beforeenter="onBeforeEnter"
+  @afterleave="onAfterLeave"
+&gt;
+  &lt;view class="sheet"&gt;
+    &lt;text class="sheet-title"&gt;选择场次&lt;/text&gt;
+    &lt;view class="sheet-item" v-for="s in sessions" :key="s" @click="pick(s)"&gt;
+      &lt;text&gt;{{ s }}&lt;/text&gt;
+    &lt;/view&gt;
+    &lt;button class="sheet-cancel" @click="showSheet = false"&gt;取消&lt;/button&gt;
+  &lt;/view&gt;
+&lt;/page-container&gt;</code></pre>
+                <ul>
+                    <li><code>position</code> 支持 top / bottom / left / right / center。</li>
+                    <li>适合底部选择器、筛选面板、确认弹层，不新增页面栈。</li>
+                    <li>关闭动画结束后再清理数据，避免内容闪烁。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>其他值得认识的容器</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>match-media</h4>
+                        <p>根据屏幕尺寸 / 方向匹配不同内容，适合响应式布局与宽屏适配。</p>
+                    </div>
+                    <div class="card accent">
+                        <h4>share-element</h4>
+                        <p>共享元素转场：列表图片放大进入详情页，提升页面连贯感。</p>
+                    </div>
+                    <div class="card green">
+                        <h4>animation-view</h4>
+                        <p>全平台 Lottie 动画组件，适合空状态、加载、引导动画。</p>
+                    </div>
+                    <div class="card">
+                        <h4>glass-effect-view</h4>
+                        <p>玻璃拟态效果，iOS 26 / 鸿蒙等平台有原生质感，适合浮层与导航。</p>
+                    </div>
+                </div>
+                <p class="conclusion">容器组件的第一原则：<strong>先看子组件限制与回收机制，再看样式</strong>。用错容器，后面优化会非常痛苦。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>组件方法调用</h2>
+                <p>内置组件与自定义组件都可以通过 <code>ref</code> 获取实例，再调用其方法或设置属性。</p>
+                <pre><code class="language-html">&lt;scroll-view ref="scrollRef" class="scroll" direction="vertical"&gt;
+  &lt;view id="target"&gt;目标位置&lt;/view&gt;
+&lt;/scroll-view&gt;
+
+&lt;script setup lang="uts"&gt;
+  const scrollRef = ref&lt;UniScrollViewElement | null&gt;(null)
+
+  const toTop = () =&gt; {
+    scrollRef.value?.scrollTo({ top: 0, animated: true })
+  }
+&lt;/script&gt;</code></pre>
+                <ul>
+                    <li>内置组件方法以官方组件文档的“方法”表为准，如 scroll-view 的滚动控制。</li>
+                    <li>自定义组件的方法通过 <code>callMethod</code> 或组件实例调用（第 7 章）。</li>
+                    <li>不要在 <code>onLoad</code> 里同步拿 ref，此时 DOM 尚未构建；放到 <code>onReady</code> 或异步回调。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>性能与踩坑清单</h2>
+                <table>
+                    <thead><tr><th>问题</th><th>后果</th><th>建议</th></tr></thead>
+                    <tbody>
+                        <tr><td>用 scroll-view 渲染上千条</td><td>内存高、滚动卡</td><td>换 list-view / waterflow</td></tr>
+                        <tr><td>列表项里再嵌套长列表</td><td>滚动冲突、回收异常</td><td>拆页面或使用嵌套滚动组件</td></tr>
+                        <tr><td>list-view 子组件不是 list-item</td><td>内容不显示</td><td>严格按组件约束写</td></tr>
+                        <tr><td>刷新/加载状态不互斥</td><td>重复请求、数据重复</td><td>用状态机 + 提前 return</td></tr>
+                        <tr><td>给 sticky-header 写 class 样式</td><td>样式无效</td><td>样式写到内部 view</td></tr>
+                        <tr><td>swiper 高度自适应</td><td>高度塌陷</td><td>显式设置高度</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+                <section class="slide">
+            <div class="slide-content">
+                <h2>完整案例：下拉刷新 + 触底加载</h2>
+                <p class="callout"><strong>目标</strong> list-view 展示分页活动，下拉刷新回到第一页，触底加载下一页，没有更多时停止。</p>
+                <pre class="workshop"><code class="language-html">&lt;template&gt;
+  &lt;list-view
+    class="feed"
+    :refresher-enabled="true"
+    :refresher-triggered="refreshing"
+    @refresherrefresh="onRefresh"
+    @scrolltolower="loadMore"
+  &gt;
+    &lt;list-item v-for="item in list" :key="item.id"&gt;
+      &lt;view class="card"&gt;&lt;text class="title"&gt;{{ item.title }}&lt;/text&gt;&lt;/view&gt;
+    &lt;/list-item&gt;
+  &lt;/list-view&gt;
+&lt;/template&gt;
+
+&lt;script setup lang="uts"&gt;
+  type Activity = { id : string, title : string }
+  const list = ref&lt;Array&lt;Activity&gt;&gt;([])
+  const page = ref(1)
+  const hasMore = ref(true)
+  const loading = ref(false)
+  const refreshing = ref(false)
+
+  const fetchPage = async (p : number) : Promise&lt;Array&lt;Activity&gt;&gt; =&gt; {
+    return [
+      { id: p + '-1', title: '第 ' + p + ' 页活动 1' },
+      { id: p + '-2', title: '第 ' + p + ' 页活动 2' }
+    ]
+  }
+  const load = async (reset : boolean) =&gt; {
+    if (loading.value) return
+    loading.value = true
+    const target = reset ? 1 : page.value
+    const rows = await fetchPage(target)
+    list.value = reset ? rows : list.value.concat(rows)
+    page.value = target + 1
+    hasMore.value = target &lt; 3
+    loading.value = false
+    refreshing.value = false
+  }
+  const onRefresh = () =&gt; { refreshing.value = true; load(true) }
+  const loadMore = () =&gt; { if (hasMore.value &amp;&amp; !loading.value) load(false) }
+  onLoad(() =&gt; { load(true) })
+&lt;/script&gt;
+
+&lt;style&gt;
+  .feed { flex: 1; background-color: #F8FAFC; }
+  .card { margin: 16rpx 24rpx; padding: 28rpx; background-color: #FFFFFF; border-radius: 16rpx; }
+  .title { font-size: 30rpx; color: #0F172A; }
+&lt;/style&gt;</code></pre>
+                <p class="warning"><strong>验收</strong> 首次进入加载第 1 页；下拉出现刷新态并回到第 1 页；触底追加第 2、3 页；第 3 页后不再请求。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>常见报错与修复</h2>
+                <table>
+                    <thead><tr><th>现象 / 报错</th><th>原因</th><th>修复</th></tr></thead>
+                    <tbody><tr><td><code>list-view 不显示内容</code></td><td>没有设置明确高度</td><td>给 list-view 设 flex:1 或固定高度</td></tr><tr><td><code>list-item 渲染异常</code></td><td>直接子节点不是 list-item</td><td>只放 list-item，内容包在内部</td></tr><tr><td><code>触底连续触发多次</code></td><td>loading 没有拦住重复调用</td><td>请求中直接 return</td></tr><tr><td><code>下拉刷新一直转圈</code></td><td>没有把 refresher-triggered 置回 false</td><td>请求结束统一复位</td></tr><tr><td><code>滚动区域互相打架</code></td><td>scroll-view 与页面滚动嵌套</td><td>只保留一层滚动，明确方向</td></tr></tbody>
+                </table>
+                <p class="callout">先看第一条错误和它指向的文件，不要从最后一行开始猜。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测：容器与列表</h2>
+                <div class="qa"><details><summary>1. list-view 和 scroll-view 的区别？</summary><p>list-view 面向长列表按需渲染；scroll-view 适合内容不多的局部滚动。</p></details><details><summary>2. 分页列表要维护哪些状态？</summary><p>list、page、hasMore、loading、refreshing、error 分开管理。</p></details><details><summary>3. waterflow 的子节点是什么？</summary><p>waterflow-item，适合高度不一致的瀑布流。</p></details></div>
+                <p class="warning">先自己回答，再展开对照。答不出来的，回到对应小节重看一遍。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章小结与练习</h2>
+                <ul class="checklist">
+                    <li>能根据数据量选择 scroll-view / list-view / waterflow。</li>
+                    <li>能用 list-view 实现下拉刷新 + 上拉加载更多。</li>
+                    <li>能用 swiper 做轮播，用 page-container 做底部弹层。</li>
+                    <li>知道 sticky-header 的使用限制与 ref 调用方法。</li>
+                </ul>
+                <h3>练习</h3>
+                <ol>
+                    <li>用 list-view 做一个 100 条数据的活动列表，支持下拉刷新与分页加载。</li>
+                    <li>把列表前 3 项做成 swiper 轮播。</li>
+                    <li>点击“筛选”弹出 page-container 底部面板，选择后回传条件。</li>
+                </ol>
+                <p class="conclusion">下一章：把重复的列表项抽成组件，并管理跨页面状态。</p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="uni-app x 跨平台 App 开发教程"></script>
+</body>
+</html>

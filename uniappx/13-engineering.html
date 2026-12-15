@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>工程化与跨端配置 · uni-app x 跨平台 App 开发</title>
+    <link rel="icon" href="./icons/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="./css/theme.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <span class="eyebrow">CHAPTER 13 · ENGINEERING</span>
+            <h1>工程化与跨端配置</h1>
+            <p>目录约定 · pages.json / manifest.json · easycom · 分层 · 多端资源</p>
+            <strong>让项目从“能跑”变成“能长大”</strong>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>uni-app x 的根目录结构</h2>
+                <div class="file-tree"><span class="dir">project/</span>
+├─ <span class="file">App.uvue</span>            <span class="comment"># 应用入口：全局样式 + 应用生命周期</span>
+├─ <span class="file">main.uts</span>            <span class="comment"># Vue 初始化入口（蒸汽模式支持 ts/js）</span>
+├─ <span class="file">pages.json</span>          <span class="comment"># 页面路由、导航栏、tabBar、easycom</span>
+├─ <span class="file">manifest.json</span>       <span class="comment"># 应用名称、appid、图标、权限、SDK</span>
+├─ <span class="file">uni.scss</span>            <span class="comment"># 全局样式变量</span>
+├─ <span class="dir">pages/</span>              <span class="comment"># 业务页面</span>
+├─ <span class="dir">components/</span>         <span class="comment"># 可复用组件</span>
+├─ <span class="dir">static/</span>             <span class="comment"># 图片、字体、音视频</span>
+├─ <span class="dir">uni_modules/</span>        <span class="comment"># 插件与原生扩展</span>
+├─ <span class="dir">platforms/</span>         <span class="comment"># 平台专用页面</span>
+├─ <span class="dir">nativeResources/</span>   <span class="comment"># Android / iOS 原生资源</span>
+├─ <span class="dir">harmonyConfig/</span>      <span class="comment"># HarmonyOS 原生配置</span>
+└─ <span class="dir">unpackage/</span>         <span class="comment"># 编译产物与自定义基座（git 忽略）</span></div>
+                <p class="warning">uni-app x 只支持根目录项目结构，不支持老 uni-app 的 <code>src/dist</code> 双模式；也没有 <code>nativeplugins</code>，原生扩展统一走 uts 插件。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>两个核心配置文件</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>pages.json</h4>
+                        <ul>
+                            <li>页面路径注册：第一个页面就是启动页</li>
+                            <li>窗口样式：导航栏、背景、下拉刷新</li>
+                            <li><code>tabBar</code>：2–5 个底部标签</li>
+                            <li><code>easycom</code>：组件自动引入规则</li>
+                            <li><code>subPackages</code>：小程序分包</li>
+                        </ul>
+                    </div>
+                    <div class="card accent">
+                        <h4>manifest.json</h4>
+                        <ul>
+                            <li>应用名称、appid、版本号</li>
+                            <li>图标、启动图、目标平台</li>
+                            <li>权限与隐私用途描述</li>
+                            <li>三方 SDK、推送、地图等模块</li>
+                            <li><code>uni-app-x</code> 节点标识项目类型</li>
+                        </ul>
+                    </div>
+                </div>
+                <p class="callout">页面路由与窗口行为放 <code>pages.json</code>；应用身份与原生能力放 <code>manifest.json</code>。两者都不要塞业务数据。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>theme.json、分平台 manifest 与构建配置</h2>
+                <table>
+                    <thead><tr><th>文件</th><th>作用</th><th>什么时候用</th></tr></thead>
+                    <tbody>
+                        <tr><td><code>theme.json</code></td><td>明暗主题变量</td><td>做暗黑模式、换肤</td></tr>
+                        <tr><td><code>manifest-modules</code></td><td>模块配置</td><td>接入推送、地图、支付等模块</td></tr>
+                        <tr><td><code>manifest-android / ios / harmony</code></td><td>分平台原生配置</td><td>权限、SDK、证书、包名</td></tr>
+                        <tr><td><code>nativeResources</code></td><td>原生资源目录</td><td>自定义原生工程与资源</td></tr>
+                        <tr><td><code>uni.scss</code></td><td>全局样式变量</td><td>统一颜色、圆角、字号</td></tr>
+                        <tr><td><code>vue.config / vite.config</code></td><td>构建配置</td><td>自定义编译行为</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">这些配置改完必须重新运行；热更新不会应用 manifest 与原生资源变更。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>页面注册与启动页</h2>
+                <pre><code class="language-json">{
+  "pages": [
+    {
+      "path": "pages/feed/feed",
+      "style": {
+        "navigationBarTitleText": "校园资讯",
+        "enablePullDownRefresh": true
+      }
+    },
+    {
+      "path": "pages/detail/detail",
+      "style": { "navigationBarTitleText": "详情" }
+    },
+    {
+      "path": "pages/profile/profile",
+      "style": { "navigationBarTitleText": "我的" }
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "black",
+    "navigationBarBackgroundColor": "#FFFFFF",
+    "backgroundColor": "#F5F7FB"
+  },
+  "tabBar": {
+    "color": "#8A8F99",
+    "selectedColor": "#2563EB",
+    "list": [
+      { "pagePath": "pages/feed/feed", "text": "资讯" },
+      { "pagePath": "pages/profile/profile", "text": "我的" }
+    ]
+  }
+}</code></pre>
+                <p class="warning">未在 <code>pages</code> 中注册的 <code>.uvue</code> 不会被打包。删除页面时，文件和注册项要一起删。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>组件自动引入：easycom</h2>
+                <div class="file-tree"><span class="dir">components/</span>
+├─ <span class="dir">post-card/</span>
+│  └─ <span class="file">post-card.uvue</span>
+└─ <span class="dir">empty-state/</span>
+   └─ <span class="file">empty-state.uvue</span></div>
+                <pre><code class="language-json">// pages.json
+{
+  "easycom": {
+    "autoscan": true,
+    "custom": {
+      "^uni-(.*)": "@/uni_modules/uni-$1/components/uni-$1/uni-$1.uvue"
+    }
+  }
+}</code></pre>
+                <pre><code class="language-html">&lt;!-- 页面中直接使用，无需 import --&gt;
+&lt;post-card :post="post" @select="openDetail" /&gt;
+&lt;empty-state text="暂无内容" /&gt;</code></pre>
+                <p>默认扫描 <code>components/组件名/组件名.uvue</code>。目录名、文件名、标签名三者一致，能省掉大量 import 与路径维护。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>按业务域组织页面</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>不推荐：按文件类型平铺</h4>
+                        <div class="file-tree"><span class="dir">pages/</span>
+├─ <span class="file">feed.uvue</span>
+├─ <span class="file">feed-detail.uvue</span>
+├─ <span class="file">profile.uvue</span>
+├─ <span class="file">profile-edit.uvue</span>
+└─ <span class="file">settings.uvue</span></div>
+                    </div>
+                    <div class="card accent">
+                        <h4>推荐：按业务域分组</h4>
+                        <div class="file-tree"><span class="dir">pages/</span>
+├─ <span class="dir">feed/</span>
+│  ├─ <span class="file">feed.uvue</span>
+│  └─ <span class="file">detail.uvue</span>
+├─ <span class="dir">profile/</span>
+│  ├─ <span class="file">profile.uvue</span>
+│  └─ <span class="file">edit.uvue</span>
+└─ <span class="dir">settings/</span>
+   └─ <span class="file">settings.uvue</span></div>
+                    </div>
+                </div>
+                <p class="callout">页面路径也是路由路径。业务域分组让 URL 更好读，也让“这个页面属于哪个功能”一目了然。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>代码分层：页面只做编排</h2>
+                <table>
+                    <thead><tr><th>目录</th><th>职责</th><th>不应该出现</th></tr></thead>
+                    <tbody>
+                        <tr><td><code>pages/</code></td><td>页面状态、交互编排</td><td>复杂网络细节、原生 API</td></tr>
+                        <tr><td><code>components/</code></td><td>可复用 UI 与局部交互</td><td>页面级路由跳转</td></tr>
+                        <tr><td><code>api/</code></td><td>接口地址、请求、DTO</td><td>UI 提示与页面跳转</td></tr>
+                        <tr><td><code>store/</code></td><td>跨页面共享状态</td><td>组件内部临时状态</td></tr>
+                        <tr><td><code>utils/</code></td><td>纯函数工具</td><td>依赖页面生命周期</td></tr>
+                        <tr><td><code>types/</code></td><td><code>type</code> 数据模型</td><td>运行时代码</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion">判断标准：<strong>把页面换成另一个 UI，业务逻辑还能不能复用？</strong> 能，就说明分层有效。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>环境配置：只留一个出口</h2>
+                <pre><code class="language-typescript">// config/env.uts
+export type AppEnv = 'dev' | 'staging' | 'prod'
+
+export const ENV : AppEnv = 'dev'
+
+export const BASE_URL : string =
+  ENV == 'prod' ? 'https://api.example.com'
+  : ENV == 'staging' ? 'https://staging-api.example.com'
+  : 'http://127.0.0.1:3000'
+
+export const ENABLE_MOCK : boolean = ENV == 'dev'</code></pre>
+                <ul>
+                    <li>所有环境差异集中在一个文件，页面与 API 层只引用常量。</li>
+                    <li>不要把测试地址、测试 Token 散落在页面或注释里。</li>
+                    <li>发布前用检查清单确认 <code>ENV</code>、域名、appid、版本号。</li>
+                </ul>
+                <p class="warning">客户端代码没有真正的秘密。任何写在 App 里的 key 都可能被提取，敏感调用必须放服务端。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂环境配置</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/env-config.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/env-config.svg" alt="开发、测试、生产三套环境通过构建配置汇入 config.uts，再提供给请求层"></a>
+                    <figcaption>dev / test / prod → config.uts → request</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>三套环境汇入一个配置出口，再供请求层读取。</li><li>页面不直接写地址，切换环境只改一处。</li></ul></div>
+                <p class="warning">密钥放环境变量，不要提交到仓库。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>static 与资源路径</h2>
+                <pre><code class="language-html">&lt;image src="/static/logo.png" mode="aspectFit" /&gt;
+&lt;image :src="post.cover" mode="widthFix" /&gt;</code></pre>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>本地静态资源</h4>
+                        <ul>
+                            <li>统一放 <code>static/</code>，用 <code>/static/...</code> 引用。</li>
+                            <li>文件名用小写短横线，避免空格与中文。</li>
+                            <li>按用途分子目录：<code>icons/</code>、<code>images/</code>、<code>fonts/</code>。</li>
+                        </ul>
+                    </div>
+                    <div class="card accent">
+                        <h4>远程资源</h4>
+                        <ul>
+                            <li>列表封面走 CDN，并带尺寸参数。</li>
+                            <li>使用 HTTPS，避免混合内容限制。</li>
+                            <li>大图提供缩略图，不要原图直出。</li>
+                        </ul>
+                    </div>
+                </div>
+                <p class="callout">静态资源也会增大安装包。能复用图标字体或 SVG 的，不要放多套 PNG。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>多端专用代码与资源</h2>
+                <pre><code class="language-typescript">// 同一文件内条件编译
+// #ifdef APP-ANDROID
+import { getAndroidChannel } from '@/utils/android-channel.uts'
+// #endif
+
+// 平台专用页面目录
+// platforms/app-plus/pages/xxx.uvue
+// platforms/mp-weixin/pages/xxx.uvue</code></pre>
+                <table>
+                    <thead><tr><th>目录</th><th>用途</th></tr></thead>
+                    <tbody>
+                        <tr><td><code>platforms/</code></td><td>平台专用页面，同名页面可覆盖</td></tr>
+                        <tr><td><code>nativeResources/android</code></td><td>Android 原生资源与配置</td></tr>
+                        <tr><td><code>nativeResources/ios</code></td><td>iOS 原生资源与配置</td></tr>
+                        <tr><td><code>harmonyConfig/</code></td><td>HarmonyOS 原生配置</td></tr>
+                        <tr><td><code>hybrid/</code></td><td>web-view 使用的本地 HTML</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">原生目录能改，但优先用 <code>manifest.json</code> 可视化配置；直接改原生文件前先确认平台规则与升级影响。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>依赖与插件管理</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>首选 uni_modules</h4>
+                        <p>组件、uts 插件、原生能力都以 <code>uni_modules</code> 为单位管理，路径稳定、可跨项目复用。</p>
+                        <p>引用：<code>@/uni_modules/插件id</code>。</p>
+                    </div>
+                    <div class="card accent">
+                        <h4>引入 npm 前先确认</h4>
+                        <ul>
+                            <li>是否依赖 DOM、Node 或浏览器专属 API</li>
+                            <li>是否包含原生代码、需要打自定义基座</li>
+                            <li>包体积与维护状态是否可接受</li>
+                        </ul>
+                    </div>
+                </div>
+                <p class="callout">能用几十行 UTS 写清楚的工具，不要为它引入一个大型依赖。跨端项目里，依赖越少，编译与排查越轻松。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>版本控制与忽略清单</h2>
+                <pre><code class="language-bash"># .gitignore
+unpackage/
+node_modules/
+.DS_Store
+*.local
+.hbuilderx/
+</code></pre>
+                <ul>
+                    <li><code>unpackage/</code> 是编译产物与自定义基座，不入库。</li>
+                    <li><code>manifest.json</code> 中的 appid、证书、私有 key 要谨慎提交；团队应约定配置管理方式。</li>
+                    <li>提交前检查是否误带测试 Token、内网地址、签名文件。</li>
+                    <li>页面与组件改动尽量小步提交，方便定位跨端回归问题。</li>
+                </ul>
+                <p class="warning">不要为了“能跑”把 <code>unpackage/</code> 或本机绝对路径提交进仓库，换一台机器就会失效。</p>
+            </div>
+        </section>
+
+                <section class="slide">
+            <div class="slide-content">
+                <h2>完整案例：多环境配置与 easycom 组件</h2>
+                <p class="callout"><strong>目标</strong> 开发/测试/生产只改一处配置；组件按目录约定自动引入，页面不再逐个 import。</p>
+                <pre class="workshop"><code class="language-typescript">// config.uts
+export type Env = 'dev' | 'test' | 'prod'
+const ENV : Env = 'dev'
+
+export const BASE_URL : string =
+  ENV == 'dev' ? 'http://localhost:3000' :
+  ENV == 'test' ? 'https://test.api.example.com' :
+  'https://api.example.com'
+
+// utils/request.uts
+import { BASE_URL } from '@/config.uts'
+uni.request({ url: BASE_URL + '/activities', method: 'GET' })
+
+// 组件目录
+components/
+└─ activity-card/
+   └─ activity-card.uvue
+
+// 页面中直接使用，无需 import
+&lt;activity-card :activity="item" /&gt;</code></pre>
+                <p class="warning"><strong>验收</strong> 切换 ENV 只改一行；所有请求跟着换地址；页面删掉 import 后卡片仍能渲染。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>常见报错与修复</h2>
+                <table>
+                    <thead><tr><th>现象 / 报错</th><th>原因</th><th>修复</th></tr></thead>
+                    <tbody><tr><td><code>改了 manifest 没生效</code></td><td>manifest 是编译期配置</td><td>重新运行，不要只热刷新</td></tr><tr><td><code>easycom 找不到组件</code></td><td>目录/文件名不一致</td><td>components/组件名/组件名.uvue</td></tr><tr><td><code>测试环境打到生产接口</code></td><td>地址散落在页面</td><td>统一收口到 config.uts</td></tr><tr><td><code>密钥被提交到仓库</code></td><td>配置写死在源码</td><td>用环境变量或本地私有配置</td></tr><tr><td><code>uni_modules 冲突</code></td><td>同名插件重复安装</td><td>只保留一个版本并重启</td></tr></tbody>
+                </table>
+                <p class="callout">先定位第一条错误和对应文件，不要从最后一行开始猜。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测：工程配置</h2>
+                <div class="qa"><details><summary>1. pages.json 和 manifest.json 各管什么？</summary><p>页面注册与窗口表现；应用身份、版本、权限和平台配置。</p></details><details><summary>2. easycom 的约定是什么？</summary><p>components/组件名/组件名.uvue，模板里直接用标签。</p></details><details><summary>3. 环境配置应该收口到哪里？</summary><p>一个 config 模块，页面和请求层只读它，不各自拼地址。</p></details></div>
+                <p class="warning">先自己回答，再展开对照。答不出来就回到对应小节重看。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>工程化检查表</h2>
+                <div class="checklist">
+                    <div>所有页面已在 <code>pages.json</code> 注册，启动页明确</div>
+                    <div>组件目录符合 easycom 规范，命名一致</div>
+                    <div>环境地址、开关只在 <code>config/env.uts</code></div>
+                    <div>页面不直接拼 URL、不直接读 Token</div>
+                    <div>静态资源统一在 <code>static/</code>，命名规范</div>
+                    <div>平台差异有注释与条件编译，不靠“碰巧能跑”</div>
+                    <div><code>unpackage/</code>、本地配置已加入忽略清单</div>
+                </div>
+                <p class="callout">练习：把前 12 章的示例整理成一个真实项目骨架，画出目录树，并说明每个目录的职责与依赖方向。</p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="uni-app x 跨平台 App 开发教程"></script>
+</body>
+</html>

@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>组件化与状态管理 · uni-app x 跨平台 App 开发</title>
+    <link rel="icon" href="./icons/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="./css/theme.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <span class="eyebrow">CHAPTER 07 · COMPONENTS &amp; STATE</span>
+            <h1>组件化与状态管理</h1>
+            <p>props · emit · v-model · slot · provide/inject · 全局 store</p>
+            <strong>把页面拆成可复用、可测试的积木</strong>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>为什么要组件化</h2>
+                <div class="grid-3">
+                    <div class="card">
+                        <h4>复用</h4>
+                        <p>活动卡片、空状态、加载骨架在多个页面出现，复制粘贴会导致改一处漏三处。</p>
+                    </div>
+                    <div class="card accent">
+                        <h4>隔离</h4>
+                        <p>组件内部结构、样式、状态自洽，页面只关心“传什么、收什么”。</p>
+                    </div>
+                    <div class="card green">
+                        <h4>协作</h4>
+                        <p>接口清晰后，多人可以并行开发；AI 也更容易在边界内修改。</p>
+                    </div>
+                </div>
+                <p class="conclusion">组件的边界不是“代码多少行”，而是<strong>职责是否单一、数据是否内聚</strong>。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>创建与使用组件</h2>
+                <div class="file-tree"><span class="dir">components/</span>
+└─ <span class="dir">activity-card/</span>
+   └─ <span class="file">activity-card.uvue</span>   <span class="comment"># 目录名与文件名一致，便于 easycom</span></div>
+                <pre><code class="language-html">&lt;!-- components/activity-card/activity-card.uvue --&gt;
+&lt;template&gt;
+  &lt;view class="card" @click="emit('select', title)"&gt;
+    &lt;text class="title"&gt;{{ title }}&lt;/text&gt;
+    &lt;text class="desc"&gt;{{ desc }}&lt;/text&gt;
+  &lt;/view&gt;
+&lt;/template&gt;
+
+&lt;script setup lang="uts"&gt;
+  const props = defineProps&lt;{
+    title : string
+    desc : string
+  }&gt;()
+
+  const emit = defineEmits&lt;{
+    (e : 'select', title : string) : void
+  }&gt;()
+&lt;/script&gt;</code></pre>
+                <p>放在 <code>components/组件名/组件名.uvue</code> 下可被 easycom 自动识别，页面里直接写 <code>&lt;activity-card /&gt;</code>，无需 import。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>props：父传子</h2>
+                <pre><code class="language-html">&lt;!-- 父组件 --&gt;
+&lt;activity-card
+  title="校园歌手大赛"
+  desc="周五 19:00 · 大学生活动中心"
+  @select="onSelect"
+/&gt;
+
+&lt;script setup lang="uts"&gt;
+  const onSelect = (title : string) =&gt; {
+    console.log('选中', title)
+    uni.navigateTo({ url: '/pages/detail/detail?title=' + title })
+  }
+&lt;/script&gt;</code></pre>
+                <ul>
+                    <li>props 是<strong>单向数据流</strong>：子组件不要直接修改 props。</li>
+                    <li>需要变化时，emit 事件让父组件改，或基于 props 派生本地状态。</li>
+                    <li>在 UTS 里用类型声明 props：<code>defineProps&lt;{ title : string }&gt;()</code>；需要默认值时用 <code>withDefaults</code>。</li>
+                    <li>对象和数组要定义明确的 type，不要用 <code>Object</code> 或 <code>any</code> 兜底。</li>
+                </ul>
+                <p class="warning">不要用 props 传一个巨大的“万能对象”。字段越多，组件边界越模糊，复用越困难。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>emit：子传父</h2>
+                <pre><code class="language-html">&lt;!-- 子组件：声明事件签名 --&gt;
+&lt;script setup lang="uts"&gt;
+  const emit = defineEmits&lt;{
+    (e : 'select', id : string) : void
+    (e : 'delete', id : string) : void
+  }&gt;()
+
+  const onTap = () =&gt; {
+    emit('select', '1001')
+  }
+&lt;/script&gt;
+
+&lt;!-- 父组件：监听 --&gt;
+&lt;activity-card @select="onSelect" @delete="onDelete" /&gt;</code></pre>
+                <p>uni-app x 的 UTS 写法推荐使用<strong>类型签名</strong>声明 emits，参数类型与返回值都明确，编译期可校验。</p>
+                <p class="callout">事件命名用动词或“名词 + 动作”：<code>select</code>、<code>delete</code>、<code>update:modelValue</code>。不要用 <code>click1</code> 这种无意义名字。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂组件通信</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/component-comm.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/component-comm.svg" alt="父组件通过 props 向下传数据，子组件通过 emit 向上发事件，slot 传入结构"></a>
+                    <figcaption>props 向下、emit 向上、slot 传入结构</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>看清三条通道的方向。</li><li>props 向下传数据，emit 向上发事件，slot 把结构传进子组件。</li></ul></div>
+                <p class="callout">单向数据流：子组件不改 props，变化通过事件回传。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>组件上的 v-model</h2>
+                <pre><code class="language-html">&lt;!-- 子组件 search-box.uvue --&gt;
+&lt;template&gt;
+  &lt;input
+    class="box"
+    :value="modelValue"
+    @input="onInput"
+  /&gt;
+&lt;/template&gt;
+
+&lt;script setup lang="uts"&gt;
+  const props = withDefaults(defineProps&lt;{
+    modelValue : string
+  }&gt;(), {
+    modelValue : ''
+  })
+  const emit = defineEmits&lt;{
+    (e : 'update:modelValue', value : string) : void
+  }&gt;()
+
+  const onInput = (e : UniInputEvent) =&gt; {
+    emit('update:modelValue', e.detail.value)
+  }
+&lt;/script&gt;
+
+&lt;!-- 父组件 --&gt;
+&lt;search-box v-model="keyword" /&gt;</code></pre>
+                <p>原理：<code>v-model</code> 展开为 <code>:modelValue</code> + <code>@update:modelValue</code>。表单类组件都建议遵循这一约定。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>slot：把结构交给使用者</h2>
+                <pre><code class="language-html">&lt;!-- 子组件 panel.uvue --&gt;
+&lt;template&gt;
+  &lt;view class="panel"&gt;
+    &lt;view class="panel-head"&gt;
+      &lt;slot name="header"&gt;默认标题&lt;/slot&gt;
+    &lt;/view&gt;
+    &lt;view class="panel-body"&gt;
+      &lt;slot&gt;&lt;/slot&gt;
+    &lt;/view&gt;
+  &lt;/view&gt;
+&lt;/template&gt;
+
+&lt;script setup lang="uts"&gt;
+  defineSlots&lt;{
+    default() : any
+    header() : any
+  }&gt;()
+&lt;/script&gt;
+
+&lt;!-- 父组件 --&gt;
+&lt;panel&gt;
+  &lt;template #header&gt;
+    &lt;text class="head-text"&gt;本周推荐&lt;/text&gt;
+  &lt;/template&gt;
+  &lt;activity-card title="社团招新" desc="周日 14:00" /&gt;
+&lt;/panel&gt;</code></pre>
+                <p>slot 适合“外壳固定、内容变化”的组件：卡片、弹层、布局容器。内容复杂时，优先 slot 而不是堆 props。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>provide / inject：跨层级传值</h2>
+                <pre><code class="language-typescript">// 祖先页面
+provide('theme', 'dark')
+provide('user', { name: 'Tom', role: 'admin' })
+
+// 任意深度的后代组件
+const theme = inject&lt;string&gt;('theme', 'light')
+const user = inject&lt;UTSJSONObject&gt;('user', {})</code></pre>
+                <ul>
+                    <li>解决“中间层组件只负责透传 props”的问题。</li>
+                    <li>适合主题、当前用户、页面级上下文等<strong>稳定的依赖</strong>。</li>
+                    <li>不适合频繁变化的大对象；响应式数据仍要遵循响应式规则。</li>
+                </ul>
+                <p class="warning">inject 的 key 建议统一定义成常量，避免字符串拼写错误；并提供默认值，保证组件可独立运行。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>跨页面状态：模块级 store</h2>
+                <pre><code class="language-typescript">// store/user.uts
+export const userState = reactive({
+  token: '',
+  nickname: '',
+  isLogin: false
+})
+
+export const login = (token : string, nickname : string) =&gt; {
+  userState.token = token
+  userState.nickname = nickname
+  userState.isLogin = true
+}
+
+export const logout = () =&gt; {
+  userState.token = ''
+  userState.nickname = ''
+  userState.isLogin = false
+}</code></pre>
+                <pre><code class="language-typescript">// 任意页面
+import { userState, logout } from '@/store/user.uts'
+
+const onLogout = () =&gt; {
+  logout()
+  uni.reLaunch({ url: '/pages/login/login' })
+}</code></pre>
+                <p>模块只加载一次，所有页面共享同一份响应式对象。适合中小项目的登录态、全局配置、购物车等。</p>
+                <p class="warning">退出登录时必须显式重置，避免上一个账号的数据泄露到下一个账号。大型项目可评估 Pinia 等方案，但以官方兼容性为准。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>组件方法与实例</h2>
+                <ul>
+                    <li>内置组件可通过 <code>ref</code> 拿到元素实例，调用其方法（如 scroll-view 的滚动控制）。</li>
+                    <li>easycom 组件在强类型模式下可直接调用组件方法或设置属性。</li>
+                    <li>普通自定义组件在 Android VDOM 模式下，需要通过 <code>callMethod</code> 调用，缺少强类型提示。</li>
+                    <li>蒸汽模式支持 JS/TS/UTS，组件能力更接近现代 Vue，但仍以官方组件文档为准。</li>
+                </ul>
+                <pre><code class="language-typescript">// 设计组件 API 时，优先“数据驱动”
+// 不推荐：父组件直接命令子组件改内部状态
+// 推荐：父组件改 props，子组件根据 props 重新渲染
+
+const visible = ref(false)
+// 子组件监听 visible 或使用 v-model 控制显隐</code></pre>
+                <p class="conclusion">能通过 props / emit 解决的，不要用实例方法“远程操控”子组件。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>组件设计的五条经验</h2>
+                <ol class="steps">
+                    <li><strong>单一职责：</strong>一个组件只做一件事，名字能说清职责。</li>
+                    <li><strong>数据内聚：</strong>只接收完成渲染所需的最小 props。</li>
+                    <li><strong>事件向上：</strong>子组件不直接跳页面、不改全局状态，交给父级决定。</li>
+                    <li><strong>样式自洽：</strong>组件内部布局完整，不依赖外部“碰巧”的样式。</li>
+                    <li><strong>可空可错：</strong>默认值、空状态、加载态、错误态都要考虑。</li>
+                </ol>
+                <p class="warning">不要为了“复用”把所有页面都抽象成组件。页面级编排逻辑留在页面里，反而更清晰。</p>
+            </div>
+        </section>
+
+                <section class="slide">
+            <div class="slide-content">
+                <h2>完整案例：活动卡片 + 收藏状态</h2>
+                <p class="callout"><strong>目标</strong> 把活动卡片抽成 easycom 组件，父页传数据、子组件发事件；收藏状态跨页面共享。</p>
+                <pre class="workshop"><code class="language-html">&lt;!-- components/activity-card/activity-card.uvue --&gt;
+&lt;template&gt;
+  &lt;view class="card" @click="emit('select', activity.id)"&gt;
+    &lt;text class="title"&gt;{{ props.activity.title }}&lt;/text&gt;
+    &lt;text class="desc"&gt;{{ props.activity.time }}&lt;/text&gt;
+  &lt;/view&gt;
+&lt;/template&gt;
+
+&lt;script setup lang="uts"&gt;
+  import { Activity } from '@/types/models.uts'
+  const props = defineProps&lt;{ activity : Activity }&gt;()
+  const emit = defineEmits&lt;{
+    (e : 'select', id : string) : void
+  }&gt;()
+&lt;/script&gt;
+
+&lt;!-- store/favorites.uts --&gt;
+import { Activity } from '@/types/models.uts'
+const items = ref&lt;Array&lt;Activity&gt;&gt;([])
+export function useFavorites() {
+  const isFavorite = (id : string) : boolean =&gt;
+    items.value.some((item : Activity) : boolean =&gt; item.id == id)
+  const toggle = (activity : Activity) =&gt; {
+    items.value = isFavorite(activity.id)
+      ? items.value.filter((item : Activity) : boolean =&gt; item.id != activity.id)
+      : items.value.concat([activity])
+  }
+  return { items, isFavorite, toggle }
+}
+
+&lt;!-- 页面中使用 --&gt;
+&lt;activity-card :activity="item" @select="openDetail" /&gt;</code></pre>
+                <p class="warning"><strong>验收</strong> 列表复用同一个卡片组件；点击卡片进入详情；在详情页收藏后，返回列表收藏状态同步；刷新页面状态按需持久化。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>常见报错与修复</h2>
+                <table>
+                    <thead><tr><th>现象 / 报错</th><th>原因</th><th>修复</th></tr></thead>
+                    <tbody><tr><td><code>子组件改 props 不生效</code></td><td>props 是单向数据流</td><td>emit 事件让父组件改</td></tr><tr><td><code>@select 收不到事件</code></td><td>emit 名称与监听不一致</td><td>统一用 select / @select</td></tr><tr><td><code>easycom 找不到组件</code></td><td>目录或文件名不匹配</td><td>components/组件名/组件名.uvue</td></tr><tr><td><code>解构 store 后不更新</code></td><td>解构丢响应式</td><td>保留对象或使用 toRefs</td></tr><tr><td><code>slot 内容不显示</code></td><td>具名插槽名字写错</td><td>template #header 对应 slot name="header"</td></tr></tbody>
+                </table>
+                <p class="callout">先看第一条错误和它指向的文件，不要从最后一行开始猜。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测：组件与状态</h2>
+                <div class="qa"><details><summary>1. props 和 emit 的方向？</summary><p>props 从父到子；emit 从子到父，子组件不直接修改 props。</p></details><details><summary>2. v-model 在组件上展开成什么？</summary><p>:modelValue 加 @update:modelValue。</p></details><details><summary>3. easycom 的目录约定？</summary><p>components/组件名/组件名.uvue，页面里直接写标签，无需 import。</p></details></div>
+                <p class="warning">先自己回答，再展开对照。答不出来的，回到对应小节重看一遍。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章小结与练习</h2>
+                <ul class="checklist">
+                    <li>能创建 easycom 组件并用 props / emit 完成父子通信。</li>
+                    <li>能实现支持 v-model 的表单类组件。</li>
+                    <li>能用 slot 做可定制外壳，用 provide/inject 跨层级传值。</li>
+                    <li>能用模块级响应式对象管理登录态。</li>
+                </ul>
+                <h3>练习</h3>
+                <ol>
+                    <li>把第 5 章的“报名表单”拆成 <code>form-field</code> 组件，支持 label、placeholder、错误提示。</li>
+                    <li>实现 <code>empty-state</code> 组件，支持默认插槽与“重新加载”事件。</li>
+                    <li>实现 <code>userState</code>，在“我的”页显示昵称，退出后清空并回到登录页。</li>
+                </ol>
+                <p class="conclusion">下一章：页面什么时候加载、什么时候刷新——生命周期与常用 API。</p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="uni-app x 跨平台 App 开发教程"></script>
+</body>
+</html>

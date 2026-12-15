@@ -7,6 +7,7 @@
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📖</text></svg>">
     <link rel="stylesheet" href="../../minimind/tutorial/references/style.css">
     <link rel="stylesheet" href="../../../prism/prism.css">
+    <link rel="stylesheet" href="../../minimind/tutorial/vendor/katex/katex.min.css">
 </head>
 <body>
     <main id="presentation">
@@ -166,6 +167,54 @@
         </section>
 
         <!-- 视觉编码器 - 加载代码 + 为什么冻结 -->
+
+
+
+        <!-- ======== notes-part: part_v_encoder 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>ViT 原理：二维图像怎么变成一维 Token 序列</h3>
+                <h4>1. 分块展平（Patchify）公式</h4>
+                <p>把尺寸为 $H\times W\times C$ 的图像切分成边长为 $P$ 的互不重叠小块（Patch），序列长度 $N$ 与每个 Patch 展平维度分别为：</p>
+                <p>$$N=\frac{HW}{P^2},\qquad \mathbf{x}_p^i\in\mathbb{R}^{P^2 C}\quad(i=1,\dots,N)$$</p>
+                <p>代入 MiniMind-V 配置（$H=W=256,\ C=3,\ P=32$）：$N=\frac{256\times 256}{32^2}=8\times 8=64$ 个视觉 Token，每个 Patch 展平为 $32\times 32\times 3=3072$ 维。</p>
+                <h4>2. 线性投影 + 位置编码（工程上等价于跨步卷积）</h4>
+                <p>$$\mathbf{z}_0=\big[\mathbf{x}_{\text{class}};\ \mathbf{x}_p^1 E;\ \mathbf{x}_p^2 E;\ \dots;\ \mathbf{x}_p^N E\big]+E_{\text{pos}},\qquad E\in\mathbb{R}^{(P^2 C)\times d}$$</p>
+                <p>用一个卷积核大小为 $P\times P$、步长 <code>stride=P</code>、输出通道 $d=768$ 的 <code>nn.Conv2d</code> 即可一步完成切块与线性投影，输出 $[B,64,768]$（注：原始 ViT 会拼一个 <code>[CLS]</code> 变成 65 个，而 SigLIP2 改用池化头去掉了 <code>[CLS]</code>，故 MiniMind-V 正好保持 64 个视觉 token）。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>CLIP 原理：为什么预训练视觉编码器“懂文字”</h3>
+                <h4>图文双塔 + 对称 InfoNCE 对比损失</h4>
+                <p>设一个 batch 含 $|\mathcal{B}|$ 对匹配图文 $(I_i,T_i)$。图像编码器 $f$ 与文本编码器 $g$ 分别提取特征并做 $L_2$ 归一化得到单位向量 $\mathbf{x}_i=\frac{f(I_i)}{\|f(I_i)\|_2}$、$\mathbf{y}_i=\frac{g(T_i)}{\|g(T_i)\|_2}$。</p>
+                <p>在 $|\mathcal{B}|\times |\mathcal{B}|$ 相似度矩阵上，对角线为正样本、非对角线为负样本，CLIP 同时最小化“以图搜文”与“以文搜图”两个交叉熵损失：</p>
+                <p>$$\begin{aligned}
+                    \mathcal{L}_{\mathrm{CLIP}}=-\frac{1}{2|\mathcal{B}|}\sum_{i=1}^{|\mathcal{B}|}\Bigg(&\log\frac{e^{\,t\,\mathbf{x}_i\cdot\mathbf{y}_i}}{\sum_{j=1}^{|\mathcal{B}|}e^{\,t\,\mathbf{x}_i\cdot\mathbf{y}_j}}\\
+                    &+\log\frac{e^{\,t\,\mathbf{x}_i\cdot\mathbf{y}_i}}{\sum_{j=1}^{|\mathcal{B}|}e^{\,t\,\mathbf{x}_j\cdot\mathbf{y}_i}}\Bigg)
+                    \end{aligned}$$</p>
+                    <div class="intro-block">
+                        <p>其中 $t=e^\tau$ 为可学习温度系数（控制分布尖锐程度）。在数亿图文对上对比训练后，ViT 输出的特征天然与语言语义对齐，因此冻结它也能被投影层翻译给 LLM。</p>
+                    </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>SigLIP（MiniMind-V 所用编码器族）：用 Sigmoid 替代 Softmax</h3>
+                <h4>CLIP 的瓶颈：全局 Softmax 强耦合大 Batch</h4>
+                <p>CLIP 每算一行 Softmax 都要汇总整个 batch 的所有负样本（跨卡昂贵 <code>all-gather</code>，还要先扫最大值防溢出，显存呈 $|\mathcal{B}|^2$ 增长）。</p>
+                <h4>SigLIP：把 $|\mathcal{B}|^2$ 对变成独立的二分类问题</h4>
+                <p>匹配对令标签 $z_{ij}=+1$，不匹配对令 $z_{ij}=-1$，引入可学习偏置 $b$（初始化为 $-10$ 抵消海量负样本不平衡）与温度 $t$：</p>
+                <p>$$\mathcal{L}_{\mathrm{SigLIP}}=-\frac{1}{|\mathcal{B}|}\sum_{i=1}^{|\mathcal{B}|}\sum_{j=1}^{|\mathcal{B}|}\log\frac{1}{1+\exp\!\big(z_{ij}(-t\,\mathbf{x}_i\cdot\mathbf{y}_j+b)\big)}$$</p>
+                <div class="intro-block">
+                    <p><strong>核心收益</strong>：不再需要全局归一化分母！多卡训练时只需环形交换分块嵌入即可分块求损失，单卡显存从 $|\mathcal{B}|^2$ 降到 $(|\mathcal{B}|/D)^2$，在小 batch 与高分辨率下全面优于同规模 CLIP。</p>
+                </div>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_v_encoder 结束 ======== -->
+
         <section class="slide">
             <div class="slide-content">
                 <h3>加载与冻结视觉编码器</h3>
@@ -246,6 +295,75 @@ class MMVisionProjector(nn.Module):
                 </div>
             </div>
         </section>
+
+
+
+
+        <!-- ======== notes-part: part_v_bridge 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>MLP Projector 演进：从单层线性到 PatchMerger</h3>
+                <table>
+                    <thead><tr><th>演进阶段</th><th>代表模型</th><th>数学映射形式</th><th>特点</th></tr></thead>
+                    <tbody>
+                        <tr>
+                            <td><strong>单层线性投影</strong></td>
+                            <td>LLaVA-1 / LLaMA-4</td>
+                            <td>$\mathbf{h}=W\mathbf{v}$</td>
+                            <td>参数最少，对齐简单直接</td>
+                        </tr>
+                        <tr>
+                            <td><strong>两层非线性 MLP</strong></td>
+                            <td>LLaVA-1.5 / <strong>MiniMind-V</strong></td>
+                            <td>$\mathbf{h}=W_2\operatorname{GELU}\big(W_1\operatorname{LN}(\mathbf{v})\big)$</td>
+                            <td>引入非线性表达，多模态理解显著强于单层</td>
+                        </tr>
+                        <tr>
+                            <td><strong>PatchMerger（空间压缩）</strong></td>
+                            <td>Qwen2-VL / Qwen3-VL</td>
+                            <td>$\mathbf{h}=W_2\operatorname{GELU}\big(W_1\operatorname{LN}([\mathbf{v}_1;\mathbf{v}_2;\mathbf{v}_3;\mathbf{v}_4])\big)$</td>
+                            <td>把相邻 $2\times 2$ 视觉 token 拼成 $4d_v$ 再映射，<strong>视觉序列长度直接压缩 $4\times$</strong></td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div class="intro-block">
+                    <p>对应教程里的 <code>MMVisionProjector</code>：它正是第二代“LayerNorm + 两层 GELU MLP”结构；当分辨率升高、视觉 token 暴增时，工业界通常会再叠加 <code>PatchMerger</code> 做 $2\times 2$ 空间降采样。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>视觉位置编码进阶：为什么现代 ViT 改用 2D-RoPE</h3>
+                <h4>绝对位置编码的死穴</h4>
+                <p>原始 ViT 为 $N=64$ 个位置各学一个固定向量 $E_{\text{pos}}$。一旦推理图片尺寸或宽高比改变（比如长图或高分辨率文档），网格数变成 $12\times 24$，固定位置表立刻失效或失真。</p>
+                <h4>2D-RoPE：把单头维度拆成 $x$ 轴和 $y$ 轴两半分别旋转</h4>
+                <p>对网格坐标为 $(x,y)$ 的 Patch，将注意力头特征每 4 维分为两组，前两维按横坐标 $x$ 旋转、后两维按纵坐标 $y$ 旋转：</p>
+                <p>$$\mathcal{R}_{x,y}=\begin{pmatrix}\cos x\theta &amp; -\sin x\theta &amp; 0 &amp; 0\\ \sin x\theta &amp; \cos x\theta &amp; 0 &amp; 0\\ 0 &amp; 0 &amp; \cos y\theta &amp; -\sin y\theta\\ 0 &amp; 0 &amp; \sin y\theta &amp; \cos y\theta\end{pmatrix}$$
+                    $$\theta_i=10000^{-2i/(d/2)}$$</p>
+                    <p>点积自然只依赖两个 Patch 的二维相对位移 $(x_m-x_n,\ y_m-y_n)$，任意长宽比图像无需缩放变形即可直接编码。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>动态分辨率与视觉 Token 压缩</h3>
+                <h4>固定 $256\times 256$ Resize 的痛点</h4>
+                <p>把一张 $1920\times 1080$ 的文档截图强行压成 $256\times 256$ 正方形，小字模糊、长宽比严重畸变。现代 VLM 有两条主流解法：</p>
+                <table>
+                    <thead><tr><th>方案</th><th>核心做法</th><th>代表模型</th></tr></thead>
+                    <tbody>
+                        <tr><td><strong>原生动态分辨率</strong></td><td>去掉 ViT 绝对位置编码，改用 <strong>2D-RoPE</strong> + 变长 Patch 打包，直接按原图比例输入</td><td>Qwen2-VL / Qwen3-VL / GLM-OCR</td></tr>
+                        <tr><td><strong>切片动态分辨率（Dynamic Tiling）</strong></td><td>不改固定编码器，把大图切成若干标准分辨率小块（Tile）+ 1 张全局缩略图拼接输入</td><td>LLaVA-NeXT / InternVL 3</td></tr>
+                    </tbody>
+                </table>
+                <h4>高分辨率带来的新挑战：视觉 Token 压缩四派</h4>
+                <ul>
+                    <li><strong>变换压缩</strong>（Pixel Unshuffle / PatchMerger）、<strong>相似性合并</strong>（ToMe）、<strong>注意力剪枝</strong>（FastV / VisionZip）、<strong>查询压缩</strong>（Q-Former / Cross-Attention）。</li>
+                </ul>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_v_bridge 结束 ======== -->
 
         <!-- ==================== 组件3：Token 替换 ==================== -->
         <section class="slide">
@@ -486,6 +604,26 @@ def count_vision_proj(self, tokens, h, vision_tensors):
     </div>
     <script src="../../../prism/prism.js"></script>
     <script src="../../../prism/prism-autoloader.min.js"></script>
+    <script src="../../minimind/tutorial/vendor/katex/katex.min.js"></script>
+    <script src="../../minimind/tutorial/vendor/katex/auto-render.min.js"></script>
+    <script>
+        // 公式渲染：$$…$$ 块级，$…$ 与 \(…\) 行内；跳过代码块
+        document.addEventListener('DOMContentLoaded', function () {
+            if (typeof renderMathInElement !== 'function') return;
+            renderMathInElement(document.body, {
+                delimiters: [
+                    { left: '$$', right: '$$', display: true },
+                    { left: '\\[', right: '\\]', display: true },
+                    { left: '$', right: '$', display: false },
+                    { left: '\\(', right: '\\)', display: false }
+                ],
+                throwOnError: false,
+                errorColor: '#C2410C',
+                strict: false,
+                ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option']
+            });
+        });
+    </script>
     <script src="../../minimind/tutorial/references/slide-nav.js"></script>
     <script src="../../minimind/tutorial/references/slide-toc.js"></script>
     <script src="../../../shared/ai-chat/js/chat-with-ai.js" data-subject="MiniMind-V 视觉语言大模型教程"></script>

@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="../../../prism/prism.css">
     <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
     <script>mermaid.initialize({ startOnLoad: true, theme: 'neutral' });</script>
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
 </head>
 <body>
     <main id="presentation">
@@ -92,6 +93,69 @@ optimizer = AdamW(lora_params)
         </section>
 
         <!-- 参数量对比 -->
+
+
+
+        <!-- ======== notes-part: part_lora_math 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>LoRA 的数学原理：低秩更新与初始化</h3>
+                <h4>用低秩矩阵近似权重变化量</h4>
+                <p>微调时冻结 $W_0\in\mathbb{R}^{d_{\text{out}}\times d_{\text{in}}}$，将增量 $\Delta W$ 分解为两个秩为 $r\ll \min(d_{\text{in}},d_{\text{out}})$ 的小矩阵：</p>
+                <p>$$\mathbf{h}=W_0\mathbf{x}+\frac{\alpha}{r}BA\mathbf{x},\qquad A\in\mathbb{R}^{r\times d_{\text{in}}},\ B\in\mathbb{R}^{d_{\text{out}}\times r}$$</p>
+                <p>方形层（$d=768,r=16$）参数比例为 $\frac{2r}{d}=\frac{32}{768}\approx 4.17\%$。（MiniMind 省略缩放，等价 $\alpha=r$。）</p>
+                <h4>为什么必须 $A$ 高斯初始化、$B=0$</h4>
+                <p>第 0 步 $B=0\Rightarrow\Delta W=0$，起点不扰动原模型；求导得：</p>
+                <p>$$\frac{\partial\mathcal{L}}{\partial B}=\frac{\partial\mathcal{L}}{\partial\mathbf{h}}(A\mathbf{x})^{\top}\neq \mathbf{0},\qquad \frac{\partial\mathcal{L}}{\partial A}=B^{\top}\frac{\partial\mathcal{L}}{\partial\mathbf{h}}\mathbf{x}^{\top}=\mathbf{0}\ (\text{仅第 0 步})$$</p>
+                <p>第 0 步 $B$ 先拿到非零梯度更新，下一步 $A$ 随即激活；若 $A,B$ 全 $0$，两者梯度恒为 $0$，网络学不动。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>LoRA 省显存的本质与关键实验结论</h3>
+                <h4>训练显存为什么能降一个数量级</h4>
+                <p>模型参数只是静态显存的小头，真正的显存大户是<strong>梯度</strong>与 <strong>AdamW 优化器状态</strong>（FP32 主权重 $4\text{ B}$ + 一阶矩 $m$ $4\text{ B}$ + 二阶矩 $v$ $4\text{ B}$，外加 BF16 参数与梯度共约 $16\text{ B/参数}$）：</p>
+                <p>$$M_{\text{full}}\approx 16\,P\text{ Bytes},\qquad M_{\text{LoRA}}\approx 2\,P_{\text{base}}+16\,P_{\text{LoRA}}\text{ Bytes}$$</p>
+                <p>以 $P=64\text{M}$、$P_{\text{LoRA}}=0.4\text{M}$ 为例：全量微调仅权重+梯度+优化器状态就需要约 $1\text{ GB}$，而 LoRA 只需约 $134\text{ MB}$。</p>
+                <h4>LoRA 原论文的两个重要结论</h4>
+                <ul>
+                    <li><strong>加到哪最划算</strong>：固定参数预算下，把 LoRA 同时加到 $W_q$ 与 $W_v$（或所有投影层），效果明显优于把大秩集中到单一矩阵。</li>
+                    <li><strong>秩 $r$ 不用很大</strong>：覆盖更多权重矩阵种类比一味增大 $r$ 更重要，实践中 $r=4,8,16$ 即可覆盖任务所需更新子空间。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>LoRA 的主流变体：QLoRA、AdaLoRA 与 DoRA</h3>
+                <table>
+                    <thead><tr><th>方法</th><th>核心公式 / 机制</th><th>解决什么问题</th></tr></thead>
+                    <tbody>
+                        <tr>
+                            <td><strong>QLoRA</strong></td>
+                            <td>$\mathbf{h}=\operatorname{dequant}(\operatorname{NF4}(W_0))\mathbf{x}+\frac{\alpha}{r}BA\mathbf{x}$</td>
+                            <td>把冻结基座压缩成 4-bit NormalFloat + 双重量化 + 分页优化器，进一步把静态显存压到约 $1/4$</td>
+                        </tr>
+                        <tr>
+                            <td><strong>AdaLoRA</strong></td>
+                            <td>$\Delta W = P\Lambda Q$（类 SVD 分解）</td>
+                            <td>按奇异值重要性打分，动态剪枝低重要性维度，不同层自适应分配不同的秩 $r_l$</td>
+                        </tr>
+                        <tr>
+                            <td><strong>DoRA</strong></td>
+                            <td>$W'=m\,\dfrac{W_0+BA}{\|W_0+BA\|_c}$</td>
+                            <td>把权重拆成幅度标量 $m$ 与方向向量两部分，只对方向做低秩更新，逼近全量微调的更新轨迹</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div class="intro-block">
+                    <p><strong>选型建议</strong>：显存够时直接用标准 LoRA（或 DoRA 提精度）；单卡显存卡住时换 QLoRA；三者在推理阶段都支持合并回完整权重。</p>
+                </div>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_lora_math 结束 ======== -->
+
         <section class="slide">
             <div class="slide-content">
                 <h3>参数量对比</h3>
@@ -446,6 +510,81 @@ optimizer = optim.AdamW(lora_params, lr=args.learning_rate)</code></pre>
         </section>
 
         <!-- 场景选择 -->
+
+
+
+        <!-- ======== notes-part: part_peft_family 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>PEFT 全景：三类参数高效微调路线</h3>
+                <h4>按“可训练参数怎么引入”分为三派</h4>
+                <table>
+                    <thead><tr><th>类别</th><th>代表方法</th><th>训练参数位置</th><th>可训练比例</th><th>推理额外开销</th></tr></thead>
+                    <tbody>
+                        <tr><td><strong>加性（结构插入）</strong></td><td>Adapter Tuning</td><td>层内瓶颈模块</td><td>1% ~ 4%</td><td>串联不可合并，延迟 +4%~6%</td></tr>
+                        <tr><td><strong>加性（软提示）</strong></td><td>Prompt / Prefix / P-Tuning V2</td><td>序列前缀连续向量</td><td>0.01% ~ 0.5%</td><td>占用上下文长度 $k$</td></tr>
+                        <tr><td><strong>选择性</strong></td><td>BitFit</td><td>仅原模型偏置 $\mathbf{b}$</td><td>约 0.1%</td><td>无额外结构</td></tr>
+                        <tr><td><strong>重参数化</strong></td><td>LoRA / QLoRA / DoRA</td><td>线性层旁路 $BA$</td><td>0.1% ~ 2%</td><td><strong>零开销</strong>（可合并 $W+BA$）</td></tr>
+                    </tbody>
+                </table>
+                <div class="intro-block">
+                    <p><strong>核心对比</strong>：现代 LLM（如 MiniMind、LLaMA、Qwen）普遍去掉了线性层偏置（<code>bias=False</code>），BitFit 无处可调；而加性方法会在推理时增加计算或挤占序列长度，所以重参数化路线（LoRA 系）成为绝对主流。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>软提示路线：Soft Prompt、Prefix 与 P-Tuning V2</h3>
+                <h4>Soft Prompt Tuning：只在输入层拼连续前缀</h4>
+                <p>在输入词嵌入 $X_e\in\mathbb{R}^{n\times d}$ 前拼接 $k$ 个可训练连续向量 $P\in\mathbb{R}^{k\times d}$（真实词表里不存在）：</p>
+                <p>$$\max_{\theta_P}\ \log p_{\theta;\,\theta_P}\big(Y\mid [P;\,X_e]\big)$$</p>
+                <p>只在第 1 层加提示参数太少，小模型（&lt;1B）上明显不如全量微调；模型扩大到 10B+ 后才逐渐追平（<em>The Power of Scale</em>）。</p>
+                <h4>Prefix Tuning 与 P-Tuning V2：逐层注入前缀</h4>
+                <p>$$\tilde{H}^l=[P^l;\,H^l],\qquad l=1,2,\dots,L$$</p>
+                <ul>
+                    <li><strong>Prefix Tuning</strong>：等价于在每层 Attention 拼接可学习的虚拟 $K_{\text{prefix}},V_{\text{prefix}}$；为防直接优化不稳定，训练时用 MLP 重参数化 $P_\theta=\operatorname{MLP}(P'_\theta)$，训完后丢掉 MLP。</li>
+                    <li><strong>P-Tuning V2</strong>：同样逐层加前缀，但去掉重参数化编码器（MLP/LSTM），在小模型和序列标注等 NLU 任务上也能追平全量微调。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>Adapter Tuning 与 MAM 统一视角</h3>
+                <h4>Adapter：层内串联瓶颈模块</h4>
+                <p>在每层注意力输出和 FFN 输出之后插入“降维 $\to$ 非线性 $\to$ 升维”瓶颈模块，并带残差跳连：</p>
+                <p>$$\mathbf{h}\leftarrow \mathbf{h}+f\big(\mathbf{h}W_{\text{down}}\big)W_{\text{up}},\qquad W_{\text{down}}\in\mathbb{R}^{d\times m},\ W_{\text{up}}\in\mathbb{R}^{m\times d},\ m\ll d$$</p>
+                <p>因为中间夹了非线性激活函数 $f(\cdot)$，推理时<strong>无法像 LoRA 那样合并进原矩阵</strong>，会带来 4%~6% 的额外推理延迟。</p>
+                <h4>MAM Adapter 的统一框架</h4>
+                <p>表面看结构各异，本质都是给冻结层的隐状态 $\mathbf{h}$ 加上一个低秩增量 $\Delta\mathbf{h}$：</p>
+                <table>
+                    <thead><tr><th>方法</th><th>修改的位置</th><th>组合方式</th><th>是否含非线性</th></tr></thead>
+                    <tbody>
+                        <tr><td>Adapter</td><td>Attention / FFN 输出之后</td><td>串联或并联</td><td>是（不可合并）</td></tr>
+                        <tr><td>Prefix Tuning</td><td>Attention 的 $K, V$</td><td>序列维拼接（等价并联加权）</td><td>否（经 Softmax 混合）</td></tr>
+                        <tr><td>LoRA</td><td>任意线性映射 $W\mathbf{x}$</td><td>并联相加</td><td><strong>否（可完美合并）</strong></td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>总结：为什么实际项目首选 LoRA</h3>
+                <ul>
+                    <li><strong>推理零延迟</strong>：因为旁路是纯线性乘法 $BA\mathbf{x}$，部署前执行 $W'\leftarrow W_0+BA$，线上推理速度与原模型完全相同。</li>
+                    <li><strong>不吃上下文长度</strong>：Soft Prompt / Prefix Tuning 会占用 $k$ 个 token 位置，而 LoRA 不增加任何虚拟 token。</li>
+                    <li><strong>多任务热切换</strong>：不合并时，同一基座模型可同时服务多个任务（如医疗、法律 LoRA 各自仅几十 KB 到几十 MB），按请求动态叠加。</li>
+                    <li><strong>与架构无关</strong>：只要层里有 <code>nn.Linear</code>（无论是 GQA、SwiGLU 还是 MoE 投影），就能无侵入注入，不像 BitFit 依赖偏置项是否存在。</li>
+                </ul>
+                <div class="intro-block">
+                    <p><strong>记住这条主线</strong>：PEFT 的演进目标是「用更少的可训练参数、换取零推理惩罚的适配能力」。LoRA 用纯线性低秩旁路同时满足了这两点，因此成为当前微调默认选项。</p>
+                </div>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_peft_family 结束 ======== -->
+
         <section class="slide">
             <div class="slide-content">
                 <h3>LoRA 适用场景</h3>
@@ -644,6 +783,26 @@ merge_lora(model, '../out/lora_medical_768.pth', '../out/merged_768.pth')
 
     <script src="../../../prism/prism.js"></script>
     <script src="../../../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script>
+        // 公式渲染：$$…$$ 块级，$…$ 与 \(…\) 行内；跳过代码块
+        document.addEventListener('DOMContentLoaded', function () {
+            if (typeof renderMathInElement !== 'function') return;
+            renderMathInElement(document.body, {
+                delimiters: [
+                    { left: '$$', right: '$$', display: true },
+                    { left: '\\[', right: '\\]', display: true },
+                    { left: '$', right: '$', display: false },
+                    { left: '\\(', right: '\\)', display: false }
+                ],
+                throwOnError: false,
+                errorColor: '#C2410C',
+                strict: false,
+                ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option']
+            });
+        });
+    </script>
     <script src="./references/slide-nav.js"></script>
     <script src="./references/slide-toc.js"></script>
     <script src="../../../shared/ai-chat/js/chat-with-ai.js" data-subject="MiniMind 大语言模型从零训练教程"></script>

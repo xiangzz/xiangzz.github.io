@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S03 · 线性代数与几何直觉</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>S03 · 线性代数与几何直觉</h1>
+            <p>具身智能（Embodied AI）· 32 讲</p>
+            <strong>把矩阵看成变换，把分解看成几何</strong>
+            <p class="annotation" style="margin-top:18px;font-size:.92em;"><a href="./sessions.html">← 32 讲目录</a>　·　<a href="./s02-numerics.html">← S02</a>　·　<a href="./s04-probability.html">S04 →</a></p>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲目标与路线</h2>
+                <div style="display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:1 1 380px;">
+                        <p style="margin:0 0 14px 0;color:#4B5563;"><strong>为什么现在学：</strong>把矩阵看成变换，把分解看成几何</p>
+                        <h3>学完你能</h3>
+                        <ul>
+                    <li>用“线性变换、基变换”解释矩阵乘法，而不是只会行乘列</li>
+                    <li>说清特征值、SVD、伪逆与条件数分别在回答什么问题</li>
+                    <li>用 NumPy 的 SVD 做一个可复现的低秩压缩实验</li>
+                </ul>
+                        <p class="annotation">前置：S02 数值计算与自动求导　·　配套实验：本讲第 12 页的 SVD 压缩</p>
+                    </div>
+                    <div style="flex:1 1 300px;">
+                        <h3>本讲路线</h3>
+                        <ol style="margin:0;padding-left:1.2em;line-height:1.95;color:#4B5563;">
+                            <li>矩阵乘法不是“行乘列”，是线性变换的复合</li>
+                            <li>基变换：同一个动作，在不同坐标系里长什么样</li>
+                            <li>特征值：变换中“方向不变、只被拉伸”的那几条…</li>
+                            <li>对称矩阵与半正定：特征值为实、方向正交、能量…</li>
+                            <li>SVD：任何矩阵都是“旋转—拉伸—旋转”</li>
+                            <li>奇异值就是可动程度：σ、秩与条件数</li>
+                            <li>伪逆：残差最小的那个解</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学这一讲之前：矩阵、特征值、范数各会一点就够</h2>
+                <div class="intro-block">
+                    <p>本讲不要求你记住线性代数的全部定理，只要求四件可验证的小事。都能在 30 秒内做出来，就可以直接往下读；缺哪一项，先花 15 分钟补。</p>
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>前置知识</th><th>具体到哪一步</th><th>在哪补</th><th>本讲哪里用</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>矩阵乘法与形状</td>
+                            <td>能算 $2\times2$ 乘 $2\times1$，知道 $(m\times n)(n\times p)$ 的形状</td>
+                            <td><a href="0-preliminary.html">0 · 预备知识</a>「诊断 2」</td>
+                            <td>第 4–5 页</td>
+                        </tr>
+                        <tr>
+                            <td>$2\times2$ 特征值</td>
+                            <td>能解 $\det(A-\lambda I)=0$，并验算 $Av=\lambda v$</td>
+                            <td><a href="0-preliminary.html">0 · 预备知识</a>「先修定量自测」第 3 题</td>
+                            <td>第 6–7 页</td>
+                        </tr>
+                        <tr>
+                            <td>范数与点积</td>
+                            <td>能算 $\|x\|_2=\sqrt{x^{\mathsf T}x}$、$x^{\mathsf T}y$，并判断是否正交</td>
+                            <td><a href="0-preliminary.html">0 · 预备知识</a>「诊断 2」</td>
+                            <td>第 8–11 页</td>
+                        </tr>
+                        <tr>
+                            <td>NumPy 的 <code>@</code> 与 <code>svd</code></td>
+                            <td>知道 <code>A @ x</code> 是矩阵乘，<code>*</code> 是逐元素乘；会调用 <code>np.linalg.svd</code></td>
+                            <td><a href="s02-numerics.html">S02 · 数值计算</a> 第 14 页「广播与矩阵乘」</td>
+                            <td>第 12 页实验</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <h3>热身自测（3 题，5 分钟；答不出就看对应章节）</h3>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>热身 1：形状规则</h3>
+                        <p>$A$ 是 $3\times4$，$B$ 是 $4\times2$。$AB$ 与 $BA$ 各是什么形状？哪个不能算？</p>
+                        <div class="answer-section">
+                            <p>① $AB$：$(3\times4)(4\times2)$，内维 4 相同，结果 $3\times2$；② $BA$：$(4\times2)(3\times4)$，内维 2 与 3 不同，不能算。记忆：内维必须相同，外维是结果。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 2：对角阵的特征值</h3>
+                        <p>$A=\operatorname{diag}(2,3)$。它的两个特征值是多少？条件数 $\kappa_2(A)$ 是多少？</p>
+                        <div class="answer-section">
+                            <p>① 对角阵的特征值就是对角元：$\lambda_1=2$，$\lambda_2=3$；② 对角阵的奇异值也是 2、3，所以 $\kappa_2=3/2=1.5$；③ 条件数接近 1，说明两个方向的可动程度差不多，解方程不会放大误差。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 3：点积与正交</h3>
+                        <p>$u=(1,2)^{\mathsf T}$，$v=(3,-1)^{\mathsf T}$。求 $u^{\mathsf T}v$、$\|u\|_2$、$\|v\|_2$；它们正交吗？</p>
+                        <div class="answer-section">
+                            <p>① $u^{\mathsf T}v=1\times3+2\times(-1)=1$；② $\|u\|_2=\sqrt{1^2+2^2}=\sqrt5\approx2.236$；③ $\|v\|_2=\sqrt{3^2+(-1)^2}=\sqrt{10}\approx3.162$；④ 点积不为 0，所以不正交；正交要求 $u^{\mathsf T}v=0$。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning"><strong>如果 3 题错 2 题以上</strong>：不要硬读本讲，先回 <a href="0-preliminary.html">0 · 预备知识</a> 的「先修知识定量自测」做完第 1、3、6 题，再回 <a href="s02-numerics.html">S02</a> 把矩阵形状和 NumPy 的 <code>@</code> 跑一遍。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="矩阵乘法的几何">矩阵乘法不是“行乘列”，是线性变换的复合</h2>
+                <p>把矩阵 $A$ 的每一列记作 $\mathbf a_j$。乘一个向量，本质上是“用 $x$ 的每个分量，去混合 $A$ 的列”：</p>
+                <div class="eq-block"><span class="eq-label">式 S03-1 · 矩阵乘 = 列的线性组合</span>
+                    $$ A\mathbf x=\sum_{j=1}^{n}x_j\mathbf a_j,\qquad \mathbf a_j=A\mathbf e_j $$
+                </div>
+                <p>所以 $A$ 的第 $j$ 列，就是“第 $j$ 个基向量被送到哪里”。看一个 $90^\circ$ 逆时针旋转：</p>
+                <div class="eq-block">
+                    $$ A=\begin{pmatrix}0&-1\\1&0\end{pmatrix},\qquad
+                    A\begin{pmatrix}1\\0\end{pmatrix}=\begin{pmatrix}0\\1\end{pmatrix},\qquad
+                    A\begin{pmatrix}0\\1\end{pmatrix}=\begin{pmatrix}-1\\0\end{pmatrix} $$
+                </div>
+                <p>把 $x=(1,1)^{\mathsf T}$ 代进去：$A x=1\cdot(0,1)^{\mathsf T}+1\cdot(-1,0)^{\mathsf T}=(-1,1)^{\mathsf T}$，正好是把 $(1,1)$ 逆时针转 $90^\circ$。矩阵乘法就是“先做右边的变换，再做左边的变换”，所以顺序不能交换。</p>
+                <table>
+                    <thead>
+                        <tr><th>写法</th><th>形状</th><th>含义</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td><code>A @ x</code></td><td><code>(m,)</code></td><td>线性变换作用于一个向量</td></tr>
+                        <tr><td><code>A @ B</code></td><td><code>(m, p)</code></td><td>变换复合：先做 $B$，再做 $A$</td></tr>
+                        <tr><td><code>A * B</code></td><td>广播后的同形状</td><td>逐元素乘（Hadamard 积），不是线性变换</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>维度规则只对 <code>@</code> 成立</strong>：$(m\times n)(n\times p)=m\times p$。写 <code>*</code> 时 NumPy 会从尾部对齐广播，形状不对也可能算出结果；先打印 <code>.shape</code>，再谈数值。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>基变换：同一个动作，在不同坐标系里长什么样</h2>
+                <p>向量本身没变，变的是“用哪组基去量它”。如果 $P$ 的列是新基在标准坐标下的表示，那么同一个向量的新坐标是 $P^{-1}v$；同一个线性变换在新基下的矩阵是相似变换 $P^{-1}AP$。</p>
+                <div class="eq-block"><span class="eq-label">式 S03-2 · 基变换与相似变换</span>
+                    $$ [v]_{\mathcal B}=P^{-1}v,\qquad A_{\mathcal B}=P^{-1}AP $$
+                </div>
+                <p>取 $P=\begin{pmatrix}1&1\\1&-1\end{pmatrix}$，它的两列是 $\mathcal B=\{(1,1),(1,-1)\}$。对 $v=(2,0)^{\mathsf T}$，有 $P^{-1}v=(1,1)^{\mathsf T}$：在 $\mathcal B$ 下，$v$ 的坐标是 $(1,1)$，但物理向量仍是 $(2,0)$。</p>
+                <p>设标准基下 $A=\operatorname{diag}(2,1)$（沿 $x$ 拉伸 2 倍）。代入：</p>
+                <div class="eq-block">
+                    $$ A_{\mathcal B}=P^{-1}AP=\begin{pmatrix}1.5&0.5\\0.5&1.5\end{pmatrix} $$
+                </div>
+                <p>矩阵从对角变成有非对角元，但特征值仍是 2 和 1：$A_{\mathcal B}(1,1)^{\mathsf T}=(2,2)^{\mathsf T}=2(1,1)^{\mathsf T}$。原因是</p>
+                <div class="eq-block">
+                    $$ \det(A_{\mathcal B}-\lambda I)=\det(P^{-1}(A-\lambda I)P)=\det(A-\lambda I) $$
+                </div>
+                <p>所以<strong>特征值与基无关</strong>，相似矩阵只是同一个几何动作的不同写法。机器人里，基变换就是“同一个点，在基座坐标系和工具坐标系下的坐标不同”；$R_{BT}$ 的列是工具轴在基座系中的方向，$p_B=R_{BT}p_T+t_{BT}$。</p>
+                <p class="annotation">别把“坐标变换”和“主动旋转”混为一谈：前者换的是描述，后者换的是物体。两者互为逆，公式里差一个转置，S06 会专门练。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>特征值：变换中“方向不变、只被拉伸”的那几条线</h2>
+                <p>大多数向量被 $A$ 一乘，方向会变；少数特殊方向只会被拉长或缩短，这就是特征向量。写成方程：</p>
+                <div class="eq-block"><span class="eq-label">式 S03-3 · 特征方程</span>
+                    $$ Av=\lambda v,\quad v\ne0,\qquad \det(A-\lambda I)=0 $$
+                </div>
+                <p>手算一个 $2\times2$ 例子：$A=\begin{pmatrix}4&1\\2&3\end{pmatrix}$。</p>
+                <div class="eq-block">
+                    $$ \det\begin{pmatrix}4-\lambda&1\\2&3-\lambda\end{pmatrix}
+                    =(4-\lambda)(3-\lambda)-2=\lambda^2-7\lambda+10 $$
+                </div>
+                <p>因式分解 $(\lambda-5)(\lambda-2)=0$，所以 $\lambda_1=5$、$\lambda_2=2$。代回：</p>
+                <div class="eq-block">
+                    $$ \lambda_1=5:\ (A-5I)v=0\Rightarrow v_1=(1,1)^{\mathsf T};\qquad
+                    \lambda_2=2:\ (A-2I)v=0\Rightarrow v_2=(1,-2)^{\mathsf T} $$
+                </div>
+                <p>验算：$Av_1=(5,5)^{\mathsf T}=5v_1$，$Av_2=(2,-4)^{\mathsf T}=2v_2$。迹 $4+3=7=5+2$，行列式 $12-2=10=5\times2$，两个检查都对得上。</p>
+                <table>
+                    <thead>
+                        <tr><th>特征值</th><th>几何效果</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>$\lambda\gt1$</td><td>沿该特征向量拉伸</td></tr>
+                        <tr><td>$0\lt\lambda\lt1$</td><td>沿该特征向量压缩</td></tr>
+                        <tr><td>$\lambda\lt0$</td><td>拉伸/压缩并反向</td></tr>
+                        <tr><td>复特征值</td><td>旋转 + 缩放，没有实的不变直线</td></tr>
+                    </tbody>
+                </table>
+                <p class="annotation">二维旋转的特征值是 $e^{\pm i\theta}$，所以平面旋转没有实特征向量；三维旋转则总有一条 $\lambda=1$ 的转轴。这条“转轴”就是 S06 里欧拉角/四元数要描述的对象。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>对称矩阵与半正定：特征值为实、方向正交、能量非负</h2>
+                <p>机器人里的协方差、$JJ^{\mathsf T}$、Hessian 都是对称矩阵。对称性带来一个很强的结论：特征值全为实数，特征向量可以选成两两正交，于是 $A$ 能被正交对角化。</p>
+                <div class="eq-block"><span class="eq-label">式 S03-4 · 对称矩阵的正交对角化</span>
+                    $$ \begin{aligned}
+                    A=A^{\mathsf T}\;&\Rightarrow\;A=Q\Lambda Q^{\mathsf T},\\
+                    &Q^{\mathsf T}Q=I,\quad \lambda_i\in\mathbb R.
+                    \end{aligned} $$
+                </div>
+                <p>把 $x$ 投到特征基上，二次型就变成一堆平方和：</p>
+                <div class="eq-block">
+                    $$ x^{\mathsf T}Ax=\sum_i\lambda_i(q_i^{\mathsf T}x)^2 $$
+                </div>
+                <p>如果所有 $\lambda_i\ge0$，就称 $A$ 半正定（PSD）；如果全部 $\gt0$，称正定（PD）。几何上，$x^{\mathsf T}Ax$ 是一个碗：PSD 的碗不会向下弯，PD 的碗在原点唯一最低。</p>
+                <table>
+                    <thead>
+                        <tr><th>矩阵</th><th>特征值</th><th>类型</th><th>二次型</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>$\begin{pmatrix}2&1\\1&2\end{pmatrix}$</td><td>$3,\ 1$</td><td>正定</td><td>$2x_1^2+2x_1x_2+2x_2^2$</td></tr>
+                        <tr><td>$\begin{pmatrix}1&1\\1&1\end{pmatrix}$</td><td>$2,\ 0$</td><td>半正定</td><td>$(x_1+x_2)^2$</td></tr>
+                        <tr><td>$\begin{pmatrix}1&2\\2&1\end{pmatrix}$</td><td>$3,\ -1$</td><td>不定</td><td>$x_1^2+4x_1x_2+x_2^2$</td></tr>
+                    </tbody>
+                </table>
+                <p>半正定允许零特征值：矩阵仍然合法，但不可逆，零特征值对应的方向就是“怎么动都不改变能量”的平坦方向。协方差矩阵一定是 PSD；$JJ^{\mathsf T}$ 也一定是 PSD，所以它的特征值开平方就是雅可比的奇异值——第 7 讲会直接用这个事实。</p>
+                <p class="warning"><strong>半正定不等于所有元素非负</strong>：$\begin{pmatrix}2&-1\\-1&2\end{pmatrix}$ 有负的非对角元，但特征值是 3、1，仍是正定。判断看特征值/二次型，不要看元素符号。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>SVD：任何矩阵都是“旋转—拉伸—旋转”</h2>
+                <p>特征值只对方阵、而且不一定有足够多的实特征向量；SVD 对任意 $m\times n$ 矩阵都存在，这是它在工程里更常用的原因。</p>
+                <div class="eq-block"><span class="eq-label">式 S03-5 · 奇异值分解</span>
+                    $$ \begin{aligned}
+                    A&=U\Sigma V^{\mathsf T}
+                    =\sum_{i=1}^{r}\sigma_i u_i v_i^{\mathsf T},\\
+                    \sigma_1&\ge\cdots\ge\sigma_r\gt0.
+                    \end{aligned} $$
+                </div>
+                <p>几何读法：$V^{\mathsf T}$ 先把输入旋转到一组“主方向”，$\Sigma$ 在这些方向上分别乘 $\sigma_i$，$U$ 再把结果旋转到输出空间。单位圆经过 $A$ 变成椭圆，椭圆的半轴长度就是 $\sigma_1,\sigma_2$。</p>
+                <table>
+                    <thead>
+                        <tr><th>因子</th><th>形状（秩 $r$）</th><th>几何含义</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>$U$</td><td>$m\times r$</td><td>输出空间的正交基：椭圆轴的方向</td></tr>
+                        <tr><td>$\Sigma$</td><td>$r\times r$</td><td>每个主方向的拉伸倍数 $\sigma_i$</td></tr>
+                        <tr><td>$V^{\mathsf T}$</td><td>$r\times n$</td><td>输入空间的正交基：主方向从哪里来</td></tr>
+                    </tbody>
+                </table>
+                <p>以 $A=\operatorname{diag}(3,1)$ 为例：单位圆上的点 $(x,y)$ 被送到 $(3x,y)$，圆变成半轴 3 和 1 的椭圆；$U=V=I$，$\sigma=(3,1)$。一般的 $A$ 只是在这个对角拉伸的前后各加一个旋转，所以看起来“斜着的椭圆”也能被拆成三步。</p>
+                <p class="annotation">SVD 里的 $U$ 和 $V$ 都是正交矩阵，不会放大误差；真正决定“能不能算”的是 $\Sigma$ 里的奇异值——最大与最小之比就是条件数。下一页把这句话量化。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="奇异值的含义">奇异值就是可动程度：σ、秩与条件数</h2>
+                <p>奇异值不是“另一个特征值”，而是 $A^{\mathsf T}A$ 的特征值开平方。这个关系把 SVD 和上一页的对称矩阵接在一起：</p>
+                <div class="eq-block">
+                    $$ \sigma_i(A)=\sqrt{\lambda_i(A^{\mathsf T}A)},\qquad
+                    \kappa_2(A)=\frac{\sigma_{\max}}{\sigma_{\min}} $$
+                </div>
+                <p>于是三件事一次说完：<strong>秩</strong>是非零奇异值的个数；<strong>可动程度</strong>是最小奇异值，它越小，某个方向越“推不动”；<strong>条件数</strong>是最大与最小奇异值之比，衡量最难方向比最容易方向难多少。</p>
+                <p>低秩近似也有闭式答案（Eckart–Young）：保留前 $k$ 个奇异值，截断误差就是被丢掉的奇异值平方和：</p>
+                <div class="eq-block">
+                    $$ A_k=\sum_{i=1}^{k}\sigma_i u_i v_i^{\mathsf T},\qquad
+                    \|A-A_k\|_F^2=\sum_{i=k+1}^{r}\sigma_i^2 $$
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>形式（$A$ 为 $6\times4$，秩 3）</th><th>$U$</th><th>$\Sigma$ / <code>s</code></th><th>$V^{\mathsf T}$</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>完整 SVD</td><td>$6\times6$</td><td>$6\times4$（含 0）</td><td>$4\times4$</td></tr>
+                        <tr><td>经济型 <code>full_matrices=False</code></td><td>$6\times4$</td><td><code>s</code> 长度 4（含 0）</td><td>$4\times4$</td></tr>
+                        <tr><td>截断到秩 3</td><td>$6\times3$</td><td>$3\times3$（全正）</td><td>$3\times4$</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>条件数用最小奇异值</strong>。如果 $\sigma_{\min}$ 已经掉到数值零（小于 $\sigma_{\max}\max(m,n)\varepsilon$），矩阵在浮点意义下降秩，条件数是无穷大，不是“很大但还能算”。这时应截断小奇异值或加正则项，而不是硬求逆。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="伪逆与最小二乘">伪逆：残差最小的那个解</h2>
+                <p>超定方程 $Ax=b$（$m\gt n$）通常没有精确解。我们退一步，找让残差平方和最小的 $x$：</p>
+                <div class="eq-block"><span class="eq-label">式 S03-6 · 正规方程与伪逆</span>
+                    $$ \min_x\|Ax-b\|_2^2\;\Rightarrow\;A^{\mathsf T}Ax=A^{\mathsf T}b
+                    \;\Rightarrow\;x=A^{+}b $$
+                </div>
+                <p>对 $x$ 求梯度并令其为 0，就得到正规方程；几何上，$Ax$ 必须是 $b$ 在列空间上的正交投影，残差 $r=b-Ax$ 与 $A$ 的每一列都垂直，即 $A^{\mathsf T}r=0$。如果 $A$ 列满秩，解唯一；如果列相关，伪逆给出所有解中范数最小的那个。</p>
+                <p>用 SVD 写伪逆最清楚：$A=U\Sigma V^{\mathsf T}$，把每个非零 $\sigma_i$ 取倒数，零保持为零：</p>
+                <div class="eq-block">
+                    $$ A^{+}=V\Sigma^{+}U^{\mathsf T},\qquad
+                    \Sigma^{+}=\operatorname{diag}(1/\sigma_1,\dots,1/\sigma_r,0,\dots) $$
+                </div>
+                <p>手算一个例子：$A=\begin{pmatrix}1&0\\0&1\\1&1\end{pmatrix}$，$b=(1,2,4)^{\mathsf T}$。</p>
+                <table>
+                    <thead>
+                        <tr><th>步骤</th><th>计算</th><th>结果</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>$A^{\mathsf T}A$</td><td>$\begin{pmatrix}1&0&1\\0&1&1\end{pmatrix}\begin{pmatrix}1&0\\0&1\\1&1\end{pmatrix}$</td><td>$\begin{pmatrix}2&1\\1&2\end{pmatrix}$</td></tr>
+                        <tr><td>$A^{\mathsf T}b$</td><td>$(1+4,\ 2+4)^{\mathsf T}$</td><td>$(5,6)^{\mathsf T}$</td></tr>
+                        <tr><td>解正规方程</td><td>$2x_1+x_2=5,\ x_1+2x_2=6$</td><td>$x=(4/3,7/3)^{\mathsf T}$</td></tr>
+                        <tr><td>残差</td><td>$b-Ax$</td><td>$(-1/3,-1/3,1/3)^{\mathsf T}$</td></tr>
+                    </tbody>
+                </table>
+                <p>验算 $A^{\mathsf T}r=(-1/3+1/3,\ -1/3+1/3)^{\mathsf T}=0$，残差确实与列空间正交；$\|r\|_2=\sqrt{3\times(1/9)}=1/\sqrt3\approx0.577$。本例的 $A^{+}=\frac13\begin{pmatrix}2&-1&1\\-1&2&1\end{pmatrix}$，乘 $b$ 也得到 $(4/3,7/3)^{\mathsf T}$。</p>
+                <pre><code class="language-python">import numpy as np
+A = np.array([[1., 0.], [0., 1.], [1., 1.]])
+b = np.array([1., 2., 4.])
+x, residuals, rank, s = np.linalg.lstsq(A, b, rcond=None)
+print(x, s)   # [1.3333 2.3333] [1.7321 1.0000]</code></pre>
+                <p class="warning">工程上别显式解 $A^{\mathsf T}Ax=A^{\mathsf T}b$：形成 $A^{\mathsf T}A$ 会把条件数平方，$\kappa(A^{\mathsf T}A)=\kappa(A)^2$。用 <code>lstsq</code>（内部走 QR/SVD）或 <code>pinv</code>，不要手写 <code>inv(A.T @ A) @ A.T @ b</code>。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>条件数：小误差为什么会被放大</h2>
+                <p>条件数不是“矩阵大不大”，而是“单位球被拉成多扁的椭圆”。最扁的方向由最小奇异值决定，输入误差落在那个方向就会被放大 $1/\sigma_{\min}$ 倍。</p>
+                <div class="eq-block"><span class="eq-label">式 S03-7 · 条件数与误差放大</span>
+                    $$ \kappa_2(A)=\frac{\sigma_{\max}}{\sigma_{\min}},\qquad
+                    \frac{\|\delta x\|}{\|x\|}\le\kappa_2(A)\frac{\|\delta b\|}{\|b\|} $$
+                </div>
+                <p>取一个刻意接近奇异的 $2\times2$ 矩阵：$A=\begin{pmatrix}1&1\\1&1.01\end{pmatrix}$，$b=(2,2.01)^{\mathsf T}$。它的行列式只有 0.01，逆矩阵是</p>
+                <div class="eq-block">
+                    $$ A^{-1}=\begin{pmatrix}101&-100\\-100&100\end{pmatrix},\qquad
+                    x=A^{-1}b=(1,1)^{\mathsf T} $$
+                </div>
+                <p>把 $b_2$ 从 2.01 改成 2.011（绝对扰动 0.001，相对约 $3.53\times10^{-4}$）：</p>
+                <div class="eq-block">
+                    $$ x'=\begin{pmatrix}101&-100\\-100&100\end{pmatrix}\begin{pmatrix}2\\2.011\end{pmatrix}
+                    =\begin{pmatrix}0.9\\1.1\end{pmatrix} $$
+                </div>
+                <p>解从 $(1,1)$ 变成 $(0.9,1.1)$，相对变化正好 10%；上界 $\kappa\times3.53\times10^{-4}$ 约为 14.2%，实际没有超过。</p>
+                <table>
+                    <thead>
+                        <tr><th>量</th><th>值</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>$\det A$</td><td>$0.01$</td></tr>
+                        <tr><td>$\sigma_{\max},\ \sigma_{\min}$</td><td>$2.0050,\ 0.00499$</td></tr>
+                        <tr><td>$\kappa_2(A)$</td><td>$402$</td></tr>
+                        <tr><td>$\delta b_2=0.001$ 的 $\delta x$</td><td>$(-0.1,0.1)^{\mathsf T}$，相对 10%</td></tr>
+                        <tr><td>上界 $\kappa\|\delta b\|/\|b\|$</td><td>$0.142$（14.2%）</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>行列式不能当奇异判据</strong>：把 $A$ 整体乘 1000，$\det$ 从 0.01 变成 $10^4$，看起来“很大”，但条件数一点没变。判断“能不能算”看 $\sigma_{\min}$ 和 $\kappa$；判断“误差会放大多少”看 $\kappa\varepsilon$。若 $\kappa=10^8$，float32 的 $\kappa\varepsilon\approx12$，解已经不可信，应换 float64 或加正则化。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>NumPy 实验：SVD 图像压缩</h2>
+                <p>下面这张 32×32 灰度图由“亮斑 + 从左到右的渐变”合成，共 1024 个数。用 SVD 做低秩近似，看看保留前 $k$ 个奇异值时，存储和误差如何 trade-off。</p>
+                <pre><code class="language-python">import numpy as np
+
+# 1) 造一张 32×32 的合成图：中心亮斑 + 从左到右的灰度渐变
+n = 32
+i, j = np.mgrid[0:n, 0:n]
+r2 = (i - 15.5) ** 2 + (j - 15.5) ** 2
+A = 60 + 130 / (1 + np.exp((r2 - 64) / 8)) + 30 * j / (n - 1)
+A = np.clip(A, 0, 255)
+
+# 2) 做 SVD：A = U @ diag(s) @ Vt
+U, s, Vt = np.linalg.svd(A, full_matrices=False)
+
+# 3) 只保留前 k 个奇异值，看误差与存储占比
+for k in (1, 2, 4, 8):
+    # 低秩重构 A_k = U_k diag(s_k) Vt_k
+    Ak = (U[:, :k] * s[:k]) @ Vt[:k]
+    # 相对 Frobenius 误差
+    err = np.linalg.norm(A - Ak) / np.linalg.norm(A)
+    # 存储占比：2kn + k 个数 vs n^2
+    ratio = (2 * k * n + k) / n ** 2
+    print(k, f"{err:.3%}", f"{ratio:.1%}")</code></pre>
+                <table>
+                    <thead>
+                        <tr><th>保留 $k$</th><th>存储比例</th><th>相对误差</th><th>能量保留</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>1</td><td>6.3%</td><td>18.883%</td><td>96.43%</td></tr>
+                        <tr><td>2</td><td>12.7%</td><td>8.946%</td><td>99.20%</td></tr>
+                        <tr><td>4</td><td>25.4%</td><td>1.271%</td><td>99.984%</td></tr>
+                        <tr><td>8</td><td>50.8%</td><td>0.013%</td><td>约 100%</td></tr>
+                    </tbody>
+                </table>
+                <p>存储比例按 $k(2n+1)/n^2$ 算：$k=4$ 时存 $4\times65=260$ 个数，是原来的 25.4%，相对 Frobenius 误差只有 1.27%。前 8 个奇异值已经把误差压到 $1.3\times10^{-4}$ 量级；再往后基本是在拟合数值噪声。</p>
+                <p>这段代码里 <code>U[:, :k] * s[:k]</code> 用了广播：<code>U[:, :k]</code> 是 $32\times k$，<code>s[:k]</code> 是长度 $k$ 的向量，NumPy 把后者按列广播，正好等价于乘对角阵 $\Sigma_k$。如果写成 <code>np.diag(s[:k])</code> 也对，但多建一个矩阵。</p>
+                <p class="annotation">SVD 不是“压缩算法”本身：它只告诉你哪些方向重要。真正存的时候，存 $U_k$、$\sigma_k$、$V_k^{\mathsf T}$ 三小块；对平滑图像，$k$ 很小就够；对高频纹理，奇异值衰减慢，压缩比就没那么好看。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>旋转矩阵：转置就是逆，行列式为 1</h2>
+                <p>机器人里的姿态用一个旋转矩阵 $R$ 描述。它不拉伸、不剪切，只转动，所以列向量两两正交、长度都是 1；这三个条件合起来就是 $R^{\mathsf T}R=I$。</p>
+                <div class="eq-block"><span class="eq-label">式 S03-8 · 旋转矩阵</span>
+                    $$ R^{\mathsf T}R=I,\qquad \det R=1,\qquad R^{-1}=R^{\mathsf T} $$
+                </div>
+                <p>二维旋转写出来最直观：</p>
+                <div class="eq-block">
+                    $$ R(\theta)=\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix},\qquad
+                    R(90^\circ)=\begin{pmatrix}0&-1\\1&0\end{pmatrix} $$
+                </div>
+                <figure class="concept-figure">
+                    <img src="./images/s03-rotation.svg" alt="二维旋转示意：横轴上的单位向量 v=(1,0) 逆时针转 90 度后指向纵轴，成为 (0,1)；长度不变，方向改变。" loading="lazy" style="width:100%;">
+                    <figcaption><span class="fig-tag">图 S03-1</span><strong>旋转不拉伸</strong>：$R(90^\circ)$ 把 $x$ 轴转到 $y$ 轴；长度保持 1，只是方向变了。</figcaption>
+                </figure>
+                <p>把 $R(90^\circ)$ 作用在 $(1,0)$ 和 $(0,1)$ 上，分别得到 $(0,1)$ 和 $(-1,0)$，这就是上一页的 $90^\circ$ 逆时针旋转。$R(\alpha)R(\beta)=R(\alpha+\beta)$，所以旋转可以复合；$R(\theta)^{-1}=R(-\theta)=R(\theta)^{\mathsf T}$，反向旋转就是转置。</p>
+                <table>
+                    <thead>
+                        <tr><th>性质</th><th>公式</th><th>含义</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>保长度</td><td>$\|Rx\|_2=\|x\|_2$</td><td>刚体旋转不改变距离</td></tr>
+                        <tr><td>保角度</td><td>$(Rx)^{\mathsf T}(Ry)=x^{\mathsf T}y$</td><td>内积不变，夹角不变</td></tr>
+                        <tr><td>逆等于转置</td><td>$R^{-1}=R^{\mathsf T}$</td><td>反向旋转不用重新求逆</td></tr>
+                        <tr><td>行列式为 1</td><td>$\det R=1$</td><td>排除镜像；$\det=-1$ 是反射</td></tr>
+                    </tbody>
+                </table>
+                <p>因为 $R$ 的所有奇异值都是 1，$\kappa_2(R)=1$，所以旋转不会放大数值误差；这也是为什么坐标变换尽量用正交矩阵，而不是随便一个可逆矩阵。反复相乘后 $R^{\mathsf T}R$ 会有微小漂移，可以用 SVD 重新正交化：$R\leftarrow UV^{\mathsf T}$（极分解），再检查 $\det$ 是否为 $+1$。</p>
+                <p class="annotation">第 6 讲会讲欧拉角、轴角、四元数：它们都是 $SO(3)$ 的不同参数化。无论用哪种，最后落到计算里仍然是 $R^{\mathsf T}R=I$ 和 $\det R=1$ 这两条。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="线代在机器人里">这些工具在机器人里落在哪：IK、雅可比、点云配准</h2>
+                <p>这一页不是新知识，而是把前面的公式贴到具体任务上。四个任务看起来不同，实际都在做“把矩阵拆成旋转/拉伸，再看最小奇异值”。</p>
+                <table>
+                    <thead>
+                        <tr><th>任务</th><th>线性代数对象</th><th>公式/做法</th><th>对应讲</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>逆运动学 IK</td>
+                            <td>$J\in\mathbb R^{3\times6}$ 或 $6\times6$，可能降秩</td>
+                            <td>$\Delta q=J^{\mathsf T}(JJ^{\mathsf T}+\lambda I)^{-1}e$，用阻尼最小二乘</td>
+                            <td><a href="s08-inverse-kinematics.html">S08</a></td>
+                        </tr>
+                        <tr>
+                            <td>雅可比与奇异</td>
+                            <td>$J=U\Sigma V^{\mathsf T}$，$\sigma_{\min}\to0$</td>
+                            <td>$\kappa=\sigma_{\max}/\sigma_{\min}$；$\sigma_{\min}$ 衡量最弱方向</td>
+                            <td><a href="s07-jacobian.html">S07</a></td>
+                        </tr>
+                        <tr>
+                            <td>点云配准</td>
+                            <td>互协方差 $H=\sum_i(p_i-\bar p)(q_i-\bar q)^{\mathsf T}$</td>
+                            <td>$H=U\Sigma V^{\mathsf T}$，$R=V\operatorname{diag}(1,1,\det(VU^{\mathsf T}))U^{\mathsf T}$</td>
+                            <td><a href="s25-pointcloud.html">S25</a></td>
+                        </tr>
+                        <tr>
+                            <td>位姿与旋转</td>
+                            <td>$R\in SO(3)$，$R^{\mathsf T}R=I$</td>
+                            <td>$p_B=R_{BT}p_T+t_{BT}$；复合、求逆都用转置</td>
+                            <td><a href="s06-forward-kinematics.html">S06</a></td>
+                        </tr>
+                    </tbody>
+                </table>
+                <p>把四行连起来看：IK 在解一个最小二乘，雅可比在问“哪个方向推不动”，点云配准在对互协方差做 SVD，旋转矩阵在保证“只转不拉伸”。它们的共同语言就是本讲的四件事——矩阵乘、特征值、SVD、条件数。</p>
+                <p>S04 会先把概率与实验设计补上，S05 再把它们装进一台具体的六轴臂：先写 MJCF，再沿坐标链算末端位置；到 S07 你会看到，今天说的“最小奇异值”就是机械臂伸直时那个推不动的方向。</p>
+                <p class="warning"><strong>不要用行列式判断奇异</strong>：$3\times6$ 的雅可比根本没有行列式；即使截成 $3\times3$，$\det$ 也会被整体缩放骗到。统一用 $\sigma_{\min}$ 或 $\kappa$，这是 S07 的判断标准。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p>合上讲义，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。</p>
+                <table>
+                    <thead>
+                        <tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>☐</td><td>用“列的线性组合”解释 $A x$，并说出 $(m\times n)(n\times p)$ 的形状</td><td>式 S03-1、第 4 页</td><td>重读旋转矩阵把基向量送到哪</td></tr>
+                        <tr><td>☐</td><td>用 $P^{-1}AP$ 解释基变换，并说明特征值为什么不变</td><td>式 S03-2、第 5 页</td><td>重算 $P^{-1}AP$ 的特征多项式</td></tr>
+                        <tr><td>☐</td><td>手算 $2\times2$ 矩阵的特征值与特征向量，并用迹/行列式验算</td><td>式 S03-3、第 6 页</td><td>从 $\det(A-\lambda I)=0$ 重新展开</td></tr>
+                        <tr><td>☐</td><td>判断对称矩阵是否正定/半正定，并说出 $\lambda\ge0$ 的几何意义</td><td>式 S03-4、第 7 页</td><td>重读二次型的平方和形式</td></tr>
+                        <tr><td>☐</td><td>画出 SVD 的“旋转—拉伸—旋转”，说出 $U,\Sigma,V^{\mathsf T}$ 各做什么</td><td>式 S03-5、第 8 页</td><td>用 $\operatorname{diag}(3,1)$ 把单位圆映射一遍</td></tr>
+                        <tr><td>☐</td><td>说出 $\sigma_i$ 与 $A^{\mathsf T}A$ 特征值、秩、条件数的关系</td><td>第 9 页</td><td>记 $\sigma_i=\sqrt{\lambda_i(A^{\mathsf T}A)}$，再推秩与 $\kappa$</td></tr>
+                        <tr><td>☐</td><td>写出正规方程与 $A^{+}b$，解释残差为什么与列空间正交</td><td>式 S03-6、第 10 页</td><td>重算 $A^{\mathsf T}r=0$ 的小例子</td></tr>
+                        <tr><td>☐</td><td>用 $\kappa$ 估算输入误差放大，并判断什么时候要正则化/float64</td><td>式 S03-7、第 11 页</td><td>用 $\kappa\|\delta b\|/\|b\|$ 代一次数</td></tr>
+                        <tr><td>☐</td><td>写出 $R^{\mathsf T}R=I$、$\det R=1$，并说明 $R^{-1}=R^{\mathsf T}$</td><td>式 S03-8、第 13 页</td><td>用 $R(90^\circ)$ 验证列正交、行列式 1</td></tr>
+                        <tr><td>☐</td><td>说出 IK、雅可比、点云配准各用到哪个分解/伪逆</td><td>第 14 页表</td><td>把四行任务各写一句“它在解什么”</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 4 道题；做错 2 道以上，回到清单中标红的两条对应的页。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>习题（一）：特征值与最小二乘</h2>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：手算 $2\times2$ 特征值</h3>
+                        <p>$A=\begin{pmatrix}5&2\\2&2\end{pmatrix}$。求两个特征值和对应的单位特征向量，并用迹与行列式验算。</p>
+                        <div class="answer-section">
+                            <p>① 特征方程：$\det(A-\lambda I)=(5-\lambda)(2-\lambda)-4=\lambda^2-7\lambda+6=(\lambda-6)(\lambda-1)=0$，所以 $\lambda_1=6$、$\lambda_2=1$。</p>
+                            <p>② $\lambda=6$：$(A-6I)v=0$，即 $-v_1+2v_2=0$，取 $v_1=(2,1)^{\mathsf T}$；验算 $Av_1=(12,6)^{\mathsf T}=6v_1$。单位化：$v_1/\sqrt5$。</p>
+                            <p>③ $\lambda=1$：$(A-I)v=0$，即 $4v_1+2v_2=0$，取 $v_2=(1,-2)^{\mathsf T}$；验算 $Av_2=(1,-2)^{\mathsf T}=1v_2$。单位化：$v_2/\sqrt5$。</p>
+                            <p>④ 验算：迹 $5+2=7=6+1$；行列式 $10-4=6=6\times1$。两个特征向量点积 $2\times1+1\times(-2)=0$，正交，符合对称矩阵的结论。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：最小二乘与残差</h3>
+                        <p>$A=\begin{pmatrix}1&0\\0&1\\1&1\end{pmatrix}$，$b=(2,1,4)^{\mathsf T}$。求最小二乘解 $x$、残差 $r=b-Ax$，并验证 $A^{\mathsf T}r=0$；残差的 2-范数是多少？</p>
+                        <div class="answer-section">
+                            <p>① $A^{\mathsf T}A=\begin{pmatrix}2&1\\1&2\end{pmatrix}$；$A^{\mathsf T}b=(2+4,\ 1+4)^{\mathsf T}=(6,5)^{\mathsf T}$。</p>
+                            <p>② 解 $2x_1+x_2=6$、$x_1+2x_2=5$：由第一式 $x_2=6-2x_1$，代入第二式得 $x_1+12-4x_1=5$，所以 $x_1=7/3$，$x_2=4/3$。</p>
+                            <p>③ $Ax=(7/3,4/3,11/3)^{\mathsf T}$；$r=(2-7/3,\ 1-4/3,\ 4-11/3)^{\mathsf T}=(-1/3,-1/3,1/3)^{\mathsf T}$。</p>
+                            <p>④ $A^{\mathsf T}r=(-1/3+1/3,\ -1/3+1/3)^{\mathsf T}=(0,0)^{\mathsf T}$，残差与列空间正交；$\|r\|_2=\sqrt{3\times(1/9)}=1/\sqrt3\approx0.577$。</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>习题（二）：条件数与 SVD 维度</h2>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 3：条件数与误差上界</h3>
+                        <p>$A=\begin{pmatrix}1&1\\1&1.01\end{pmatrix}$。求 $\det A$、$\sigma_{\max}$、$\sigma_{\min}$ 与 $\kappa_2(A)$；若 $b=(2,2.01)^{\mathsf T}$ 的第二个分量有 $0.01$ 的绝对误差，用误差上界估计 $\|\delta x\|/\|x\|$ 最坏多大，并算出实际值。</p>
+                        <div class="answer-section">
+                            <p>① $\det A=1\times1.01-1\times1=0.01$；$A^{-1}=\frac{1}{0.01}\begin{pmatrix}1.01&-1\\-1&1\end{pmatrix}=\begin{pmatrix}101&-100\\-100&100\end{pmatrix}$。</p>
+                            <p>② $\sigma_{\max}\approx2.0050$，$\sigma_{\min}\approx0.00499$，所以 $\kappa_2\approx2.0050/0.00499\approx402$。</p>
+                            <p>③ $\|b\|_2=\sqrt{2^2+2.01^2}\approx2.835$；相对扰动 $0.01/2.835\approx3.53\times10^{-3}$；上界 $\kappa\times3.53\times10^{-3}\approx1.42$，即最坏约 142%。</p>
+                            <p>④ 实际：$b'=(2,2.02)^{\mathsf T}$，$x'=A^{-1}b'=(0,2)^{\mathsf T}$；$\delta x=(-1,1)^{\mathsf T}$，$\|\delta x\|/\|x\|=\sqrt2/\sqrt2=1.0$，即 100%，没有超过上界 142%。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 4：SVD 的形状</h3>
+                        <p>$A$ 是 $6\times4$、秩为 3。写出完整 SVD、经济型 SVD（<code>full_matrices=False</code>）和截断到秩 3 时 $U,\Sigma,V^{\mathsf T}$ 的形状；各有几个非零奇异值？$A^{+}$ 是什么形状、秩多少？</p>
+                        <div class="answer-section">
+                            <p>① 完整：$A=U\Sigma V^{\mathsf T}$，$U$ 为 $6\times6$，$\Sigma$ 为 $6\times4$，$V^{\mathsf T}$ 为 $4\times4$；$\Sigma$ 的 4 个对角元里只有 3 个非零，另外 2 行本来就是零。</p>
+                            <p>② 经济型：<code>U, s, Vt = np.linalg.svd(A, full_matrices=False)</code> 给出 $U$ 为 $6\times4$、<code>s</code> 长度 4、$V^{\mathsf T}$ 为 $4\times4$；仍然只有 3 个非零奇异值，第 4 个是数值零。</p>
+                            <p>③ 截断到秩 3：$U_3$ 为 $6\times3$，$\Sigma_3$ 为 $3\times3$，$V_3^{\mathsf T}$ 为 $3\times4$；3 个奇异值全为正，$A_3$ 与 $A$ 在浮点精度内相等（因为秩本来就是 3）。</p>
+                            <p>④ 伪逆 $A^{+}=V\Sigma^{+}U^{\mathsf T}$ 的形状是 $4\times6$，秩也是 3；$\Sigma^{+}$ 把 3 个非零 $\sigma_i$ 取倒数，零奇异值保持零。</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>小结：几何直觉是算出来的</h2>
+                <div class="intro-block">
+                    <p>这一讲把“矩阵”从一张数表变成了四种可操作的几何对象：变换、不变方向、拉伸方向、误差放大器。记住这四句话，比背十个公式更有用。</p>
+                </div>
+                <ul>
+                    <li><strong>矩阵乘 = 变换复合</strong>：列是基向量的像，$(m\times n)(n\times p)=m\times p$；<code>*</code> 是逐元素，<code>@</code> 才是线性变换。</li>
+                    <li><strong>特征值 = 不变方向</strong>：对称矩阵有实特征值和正交特征向量；半正定意味着二次型非负，$JJ^{\mathsf T}$ 和协方差都落在这个类里。</li>
+                    <li><strong>SVD = 旋转—拉伸—旋转</strong>：$\sigma_i$ 是第 $i$ 个方向的可动程度，$\sigma_{\min}$ 决定奇异，$\kappa=\sigma_{\max}/\sigma_{\min}$ 决定误差放大。</li>
+                    <li><strong>伪逆 = 最小二乘</strong>：$A^{+}b$ 让残差与列空间正交；秩亏时取最小范数解。能用 <code>lstsq</code>/SVD 就别显式求逆。</li>
+                </ul>
+                <p>下一讲先补概率：怎么把一次实验的成功率说成一个区间，而不是一个点；再往后 S05 进入机械臂建模，把今天这些矩阵写进 MJCF 的坐标链，先算零位末端，再在 S07 用雅可比的奇异值判断“哪个方向推不动”。</p>
+                <p class="conclusion"><span class="highlight">下一讲</span>：<a href="s04-probability.html">S04 · 概率、统计与实验设计</a> —— 把“50 次成功 40 次”说成一个区间，而不是一个口号。</p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

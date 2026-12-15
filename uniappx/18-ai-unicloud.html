@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>uniCloud、uni-ui x 与 AI 开发 · uni-app x 跨平台 App 开发</title>
+    <link rel="icon" href="./icons/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="./css/theme.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+<section class="slide title-slide active">
+            <span class="eyebrow">CHAPTER 18 · BEYOND THE CLIENT</span>
+            <h1>uniCloud、uni-ui x 与 AI 开发</h1>
+            <p>从“能跑的 App”到“能上线的产品”</p>
+            <strong>后端、组件库、协作方式，一次补齐</strong>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>什么时候真的需要后端</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>本地数据就够了</h4>
+                        <ul>
+                            <li>纯展示、内容不变</li>
+                            <li>单机工具、计算类应用</li>
+                            <li>课程作业的界面演示</li>
+                        </ul>
+                    </div>
+                    <div class="card accent">
+                        <h4>必须上后端</h4>
+                        <ul>
+                            <li>多用户共享同一份数据</li>
+                            <li>需要登录、权限、审计</li>
+                            <li>内容由运营持续更新</li>
+                            <li>要防止客户端伪造数据</li>
+                        </ul>
+                    </div>
+                </div>
+                <p>自建后端的隐性成本：服务器、域名、备案、HTTPS、鉴权、扩容、值班。对教学项目和个人产品，这些成本往往高于业务本身。</p>
+                <p class="callout"><strong>uniCloud</strong> 是 DCloud 的 Serverless 后端：不用买服务器，和 uni-app x 同一套账号体系，按量计费，适合快速把项目跑通。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>uniCloud 的四个组成部分</h2>
+                <table>
+                    <thead><tr><th>能力</th><th>作用</th><th>典型场景</th></tr></thead>
+                    <tbody>
+                        <tr><td>云函数 / 云对象</td><td>在云端运行的代码</td><td>下单、报名、聚合查询</td></tr>
+                        <tr><td>云数据库</td><td>MongoDB 风格的文档库</td><td>活动、用户、订单</td></tr>
+                        <tr><td>云存储</td><td>对象存储，存文件</td><td>封面图、头像、附件</td></tr>
+                        <tr><td>前端网页托管</td><td>静态站点托管</td><td>Web 端、管理后台</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">客户端不要直接操作数据库。所有写操作走云对象，在服务端校验身份和数据；数据库 schema 权限是最后一道防线，不是唯一防线。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂 uniCloud 调用链</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/unicloud-chain.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/unicloud-chain.svg" alt="客户端通过 importObject 调用云对象，云对象访问云数据库和云存储"></a>
+                    <figcaption>客户端调云对象，云对象访问数据库和存储</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>客户端只接触云对象，数据库与存储在服务端。</li><li>云对象以管理员权限访问数据库，登录、名额和字段校验必须写在方法里。</li></ul></div>
+                <p class="warning">云对象默认以管理员权限访问数据库，登录、名额和字段校验必须写在方法里。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>服务端：写一个云对象</h2>
+                <p>目录约定：<code>uniCloud-aliyun/cloudfunctions/activity/index.obj.js</code>，文件名必须是 <code>index.obj.js</code>，导出的每个函数就是一个可被客户端调用的方法。</p>
+                <pre><code class="language-javascript">// uniCloud-aliyun/cloudfunctions/activity/index.obj.js
+const db = uniCloud.database()
+
+// 用户输入不能直接拼进正则
+const escapeReg = (input) =&gt;
+  input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&amp;')
+
+module.exports = {
+  async list(params) {
+    const page = params.page || 1
+    const size = params.size || 10
+    const where = {}
+    if (params.category) where.category = params.category
+    if (params.keyword) {
+      where.title = new RegExp(escapeReg(params.keyword), 'i')
+    }
+
+    const res = await db.collection('activity')
+      .where(where)
+      .orderBy('startAt', 'asc')
+      .skip((page - 1) * size)
+      .limit(size)
+      .get()
+
+    return {
+      list: res.data,
+      page: page,
+      hasMore: res.data.length === size
+    }
+  },
+
+  async enroll(activityId) {
+    // 写操作：在服务端校验身份与名额
+    if (!this.getUniIdToken()) {
+      throw new Error('请先登录')
+    }
+    // 写入报名记录、校验剩余名额
+  }
+}</code></pre>
+                <p class="callout">云对象跑在 Node.js 里，用的是 JavaScript，不是 UTS。读接口可以匿名；报名这类写操作必须在方法内部校验身份，不能只靠前端藏按钮。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>客户端：importObject 与泛型</h2>
+                <pre><code class="language-typescript">import { ActivityPage } from '@/types/models.uts'
+
+const activityObj = uniCloud.importObject('activity')
+
+const load = async () =&gt; {
+  try {
+    const res = await activityObj.list&lt;ActivityPage&gt;({
+      page: page.value,
+      size: 10,
+      category: activeCategory.value,
+      keyword: ''
+    })
+    list.value = page.value === 1 ? res.list : list.value.concat(res.list)
+    hasMore.value = res.hasMore
+  } catch (e) {
+    errorText.value = '加载失败，请稍后重试'
+  }
+}</code></pre>
+                <ul>
+                    <li><code>importObject(objectName)</code> 返回云端对象的调用器，方法调用返回 <code>Promise</code></li>
+                    <li>uni-app x 在编译期读取云端对象的方法列表，方法名写错会直接报错</li>
+                    <li>如果云对象代码被加密、无法解析，需要提供 <code>index.obj.d.ts</code> 声明全部方法</li>
+                    <li>泛型写在方法名后：<code>list&lt;ActivityPage&gt;(...)</code>，让返回值有类型</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>数据库：schema 定义结构与权限</h2>
+                <pre><code class="language-json">{
+  "bsonType": "object",
+  "required": ["title", "startAt", "organizer"],
+  "permission": {
+    "read": true,
+    "create": "auth.uid != null",
+    "update": "doc.organizer == auth.uid",
+    "delete": false
+  },
+  "properties": {
+    "_id": { "description": "活动 ID" },
+    "title": { "bsonType": "string", "minLength": 2 },
+    "category": { "bsonType": "string" },
+    "capacity": { "bsonType": "int", "minimum": 0 },
+    "enrolled": { "bsonType": "int", "defaultValue": 0 },
+    "organizer": {
+      "bsonType": "string",
+      "forceDefaultValue": { "$env": "uid" }
+    }
+  }
+}</code></pre>
+                <p>读权限可以放开给所有登录用户；写权限必须收敛。<code>forceDefaultValue</code> 让服务端强制写入当前用户 ID，客户端传什么都不算数。</p>
+                <p class="warning">云对象里用 <code>db.collection()</code> 访问数据时，走的是管理员权限，schema 的 permission 不生效。所以业务校验必须写在云对象里。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂 schema 的边界</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/schema-permissions.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/schema-permissions.svg" alt="clientDB 直连受 schema 权限约束，云对象以管理员权限访问数据库"></a>
+                    <figcaption>clientDB 受 schema 约束，云对象以管理员权限访问</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>两条访问路径：clientDB 直连和云对象中转。</li><li>clientDB 受 schema 约束；云对象走管理员权限，业务校验必须自己写。</li></ul></div>
+                <p class="warning">写操作走云对象；schema 只是客户端直连时最后一道防线。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>云存储：上传封面图</h2>
+                <pre><code class="language-typescript">const chooseAndUpload = async () =&gt; {
+  const res = await uni.chooseImage({ count: 1 })
+  const tempPath = res.tempFilePaths[0]
+
+  const uploaded = await uniCloud.uploadFile({
+    filePath: tempPath,
+    cloudPath: 'activity/' + Date.now() + '-' + userId + '.jpg'
+  })
+
+  cover.value = uploaded.fileID
+}</code></pre>
+                <ul>
+                    <li><code>cloudPath</code> 要保证唯一，并带业务前缀，方便清理和统计</li>
+                    <li>数据库里存 <code>fileID</code>，不要存临时 URL；展示时再换取可访问地址</li>
+                    <li>客户端校验文件类型和大小只是体验优化，服务端仍要校验</li>
+                    <li>云存储客户端 API 的平台支持以 uniCloud 文档的兼容性说明为准</li>
+                    <li>敏感文件不要放在公开读的路径下</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>迁移：只换接口层，页面不动</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>改造前</h4>
+                        <pre><code class="language-typescript">export function fetchActivities(
+  page : number,
+  size : number,
+  category : string,
+  keyword : string
+) : Promise&lt;ActivityPage&gt; {
+  return request&lt;ActivityPage&gt;(
+    '/activities?page=' + page + '&amp;size=' + size,
+    'GET',
+    null
+  )
+}</code></pre>
+                    </div>
+                    <div class="card accent">
+                        <h4>改造后</h4>
+                        <pre><code class="language-typescript">const activityObj = uniCloud.importObject('activity')
+
+export function fetchActivities(
+  page : number,
+  size : number,
+  category : string,
+  keyword : string
+) : Promise&lt;ActivityPage&gt; {
+  return activityObj.list&lt;ActivityPage&gt;({
+    page: page, size: size,
+    category: category, keyword: keyword
+  })
+}</code></pre>
+                    </div>
+                </div>
+                <p class="callout">这就是第 11 章坚持“页面不直接发请求”的回报：换后端只改 <code>api/</code>，<code>pages/</code> 一行不动。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>uni-ui x：不是旧 uni-ui 的升级</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>它是什么</h4>
+                        <ul>
+                            <li>为 uni-app x 重写的组件库</li>
+                            <li>组合式 API、性能优先</li>
+                            <li>样式通过 class / externalClass / CSS 变量定制</li>
+                            <li>每个组件单独下载插件</li>
+                        </ul>
+                    </div>
+                    <div class="card">
+                        <h4>别搞混</h4>
+                        <ul>
+                            <li>旧 uni-ui 面向 uni-app（VDOM）</li>
+                            <li>uni-app x 的 Vapor 模式不兼容旧组件实现</li>
+                            <li>不是“装一个包全都有”</li>
+                            <li>用之前先看兼容性表</li>
+                        </ul>
+                    </div>
+                </div>
+                <p>HBuilderX 5.08+ 可使用。组件装进项目后就是源码，可以按需改，但要承担升级成本。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>组件选型：先原生，后组件库</h2>
+                <table>
+                    <thead><tr><th>需求</th><th>推荐</th><th>说明</th></tr></thead>
+                    <tbody>
+                        <tr><td>自定义导航栏</td><td><code>uni-nav-bar</code></td><td>状态栏、返回、标题一次解决</td></tr>
+                        <tr><td>设置类列表</td><td><code>uni-list</code></td><td>标题、描述、右侧箭头</td></tr>
+                        <tr><td>搜索框</td><td><code>uni-search-bar</code></td><td>取消按钮、防抖要自己加</td></tr>
+                        <tr><td>分类切换</td><td><code>uni-segmented-control</code></td><td>少量互斥选项</td></tr>
+                        <tr><td>评分</td><td><code>uni-rate</code></td><td>只读或可交互</td></tr>
+                        <tr><td>数量选择</td><td><code>uni-number-box</code></td><td>报名人数、票数</td></tr>
+                        <tr><td>弹层</td><td><code>uni-popup</code></td><td>底部、居中、分享</td></tr>
+                        <tr><td>加载更多</td><td><code>uni-load-more</code></td><td>四种状态文案统一</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">组件库解决的是“长得对、交互习惯一致”，不解决业务逻辑。别为了用组件把简单页面拆得更复杂。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>实战：把详情页换成自定义导航栏</h2>
+                <pre><code class="language-json">{
+  "path": "pages/activity/detail",
+  "style": {
+    "navigationStyle": "custom"
+  }
+}</code></pre>
+                <pre><code class="language-html">&lt;template&gt;
+  &lt;view class="page"&gt;
+    &lt;uni-nav-bar
+      title="活动详情"
+      :status-bar="true"
+      :fixed="true"
+      left-icon="left"
+      @click-left="goBack"
+    /&gt;
+    &lt;scroll-view class="body" direction="vertical"&gt;
+      &lt;activity-detail :activity="activity" /&gt;
+    &lt;/scroll-view&gt;
+  &lt;/view&gt;
+&lt;/template&gt;</code></pre>
+                <ul>
+                    <li><code>navigationStyle: "custom"</code> 之后，系统导航栏消失，状态栏高度要自己处理</li>
+                    <li><code>statusBar</code> 打开后组件会自动预留状态栏高度</li>
+                    <li><code>fixed</code> 固定时，内容区要自己留出等高的上边距，或改用非 fixed</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>uni-agent：把 AI 接进开发流程</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>它能做什么</h4>
+                        <ul>
+                            <li>理解项目结构和现有代码</li>
+                            <li>查 uni-app x 知识库与插件市场</li>
+                            <li>改代码、补页面、修编译错误</li>
+                            <li>配合真机运行验证结果</li>
+                        </ul>
+                    </div>
+                    <div class="card">
+                        <h4>它不知道什么</h4>
+                        <ul>
+                            <li>你的业务规则和验收标准</li>
+                            <li>没写进项目的隐含约定</li>
+                            <li>接口字段的真实含义</li>
+                            <li>线上数据和用户反馈</li>
+                        </ul>
+                    </div>
+                </div>
+                <p>结论：<strong>AI 是执行者，不是需求方</strong>。你负责把问题描述清楚，它负责把改动落地，你负责验收。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>AI 工具链：从补全到自动化测试</h2>
+                <table>
+                    <thead><tr><th>工具</th><th>作用</th><th>使用建议</th></tr></thead>
+                    <tbody>
+                        <tr><td>uni-agent</td><td>读项目、改代码、配合真机运行</td><td>写 agents.md，拆小任务</td></tr>
+                        <tr><td>AI coding tools</td><td>外部编辑器 / CLI 接入</td><td>先让它读项目，不要直接贴需求</td></tr>
+                        <tr><td>UI MCP</td><td>让 AI 读取组件与页面结构</td><td>改 UI 前先同步结构</td></tr>
+                        <tr><td>inline completion</td><td>编辑器内联补全</td><td>只接受能解释的补全</td></tr>
+                        <tr><td>auto-test</td><td>AI 辅助生成与执行测试</td><td>生成后人工确认真机结果</td></tr>
+                        <tr><td>vibe partner / CLI</td><td>对话式开发与命令行接入</td><td>适合批量任务，不适合替代验收</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">AI 不掌握你的业务规则和验收标准。它写代码，你负责定义问题、审查 diff、真机验证。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>怎么和 AI 高效协作</h2>
+                <ol>
+                    <li><strong>写 <code>agents.md</code></strong>：技术栈、目录约定、命名规范、禁止事项、验证命令。放项目根目录，AI 每次都会读。</li>
+                    <li><strong>给上下文用 @file / 选中代码</strong>：不要贴大段无关代码，也不要只给一句“帮我修一下”。</li>
+                    <li><strong>拆成可验证的小任务</strong>：先接口、再页面、再联调，每步都能运行、能看到结果。</li>
+                    <li><strong>要求解释关键改动</strong>：为什么要加这个字段、为什么这里要判空，说不清就说明没理解。</li>
+                    <li><strong>自己跑一遍</strong>：类型检查通过不等于功能正确，真机点一遍主流程。</li>
+                    <li><strong>不喂敏感信息</strong>：密钥、token、用户数据不要出现在对话里。</li>
+                </ol>
+                <p class="callout">一个可用的 <code>agents.md</code> 片段：“页面只通过 <code>api/</code> 访问数据；所有异步请求必须有 loading 和 error 分支；提交前运行类型检查。”</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学习路线：从这门课往后走</h2>
+                <table>
+                    <thead><tr><th>阶段</th><th>重点</th><th>产出</th></tr></thead>
+                    <tbody>
+                        <tr><td>已掌握</td><td>uvue、UTS、组件、路由、数据层、发布</td><td>校园活动助手</td></tr>
+                        <tr><td>下一步 · 后端</td><td>uniCloud 云对象、schema、uni-id</td><td>真实登录与报名</td></tr>
+                        <tr><td>下一步 · 体验</td><td>uni-ui x、动画、无障碍、暗色模式</td><td>可交付的界面</td></tr>
+                        <tr><td>进阶 · 原生</td><td>UTS 插件、原生 SDK、Android/iOS 桥接</td><td>自定义能力</td></tr>
+                        <tr><td>进阶 · 多端</td><td>鸿蒙、Web、小程序差异与兼容表</td><td>一套代码多端上线</td></tr>
+                    </tbody>
+                </table>
+                <p>建议：选一个自己真的会用的小产品，从需求到上架完整走一遍。做完一个闭环，比看十篇教程有用。</p>
+            </div>
+        </section>
+
+                <section class="slide">
+            <div class="slide-content">
+                <h2>完整案例：云对象与客户端调用</h2>
+                <p class="callout"><strong>目标</strong> 客户端通过云对象分页查询活动；报名在云对象内校验登录和名额。</p>
+                <pre class="workshop"><code class="language-javascript">// uniCloud-aliyun/cloudfunctions/activity/index.obj.js
+const db = uniCloud.database()
+
+module.exports = {
+  async list(params) {
+    const page = params.page || 1
+    const size = params.size || 10
+    const res = await db.collection('activity')
+      .orderBy('startAt', 'asc')
+      .skip((page - 1) * size)
+      .limit(size)
+      .get()
+    return { list: res.data, page, hasMore: res.data.length === size }
+  },
+
+  async enroll(activityId) {
+    if (!this.getUniIdToken()) throw new Error('请先登录')
+    // 校验名额与重复报名，再写入报名记录
+  }
+}</code></pre>
+                <p class="warning"><strong>验收</strong> 客户端分页拿到活动；未登录调用 enroll 直接报错；报名成功后名额与报名记录一致。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>常见报错与修复</h2>
+                <table>
+                    <thead><tr><th>现象 / 报错</th><th>原因</th><th>修复</th></tr></thead>
+                    <tbody><tr><td><code>云对象方法不存在</code></td><td>客户端方法名与云端不一致</td><td>改名同步两端，或补 index.obj.d.ts</td></tr><tr><td><code>permission denied</code></td><td>schema 权限拦住了直连</td><td>写操作改走云对象</td></tr><tr><td><code>云对象里校验没生效</code></td><td>误以为 schema 会约束云对象</td><td>在方法内显式校验</td></tr><tr><td><code>返回字段类型不对</code></td><td>客户端泛型写了但服务端没按契约返回</td><td>统一返回结构</td></tr><tr><td><code>上传文件 404</code></td><td>cloudPath 或 fileID 处理错误</td><td>存 fileID，展示时换临时地址</td></tr></tbody>
+                </table>
+                <p class="callout">先定位第一条错误和对应文件，不要从最后一行开始猜。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测：uniCloud</h2>
+                <div class="qa"><details><summary>1. 云对象和云函数怎么选？</summary><p>按业务聚合多方法用云对象；单入口或定时任务用云函数。</p></details><details><summary>2. schema 权限能保护云对象吗？</summary><p>不能，云对象以管理员权限访问数据库，业务校验必须写在方法里。</p></details><details><summary>3. importObject 有什么编译期检查？</summary><p>方法名在编译期校验；代码无法解析时要提供 d.ts 声明。</p></details></div>
+                <p class="warning">先自己回答，再展开对照。答不出来就回到对应小节重看。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>结课：带走三个习惯</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>先跑通，再优化</h4>
+                        <p>先让主流程在真机上走通，再谈性能、动画和架构。没有跑通的优化都是猜测。</p>
+                    </div>
+                    <div class="card accent">
+                        <h4>用接口层隔离变化</h4>
+                        <p>页面不关心数据从 HTTP 还是云对象来。变化被挡在 <code>api/</code> 一层，改造成本才可控。</p>
+                    </div>
+                </div>
+                <p class="callout">第三个习惯：每学一个知识点，就把它用进项目里。课程会结束，项目会留下来。</p>
+                <p>官方文档：<code>doc.dcloud.net.cn/uni-app-x/</code>；示例工程：<code>hello-uniapp x</code>；遇到兼容性问题，先查兼容性表，再查更新日志。</p>
+                <p><strong>现在，去把你的 App 装到一台真机上。</strong></p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="uni-app x 跨平台 App 开发教程"></script>
+</body>
+</html>

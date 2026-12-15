@@ -7,6 +7,7 @@
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🗺️</text></svg>">
     <link rel="stylesheet" href="./references/style.css">
     <link rel="stylesheet" href="../../../prism/prism.css">
+    <link rel="stylesheet" href="../../minimind/tutorial/vendor/katex/katex.min.css">
 </head>
 <body>
     <main id="presentation">
@@ -169,6 +170,54 @@
             </div>
         </section>
 
+
+
+
+        <!-- ======== notes-part: part_o_advanced 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>MTP（Multi-Token Prediction）的数学形式与因果链设计</h3>
+                <h4>训练损失：在每个位置同时监督未来 $D$ 步</h4>
+                <p>$$\mathcal{L}_{\mathrm{MTP}}=\frac{\lambda}{D}\sum_{k=1}^{D}\mathcal{L}^k_{\mathrm{MTP}},\qquad \mathcal{L}^k_{\mathrm{MTP}}=-\frac{1}{T}\sum_{i=2+k}^{T+1}\log P^k_i(t_i)$$</p>
+                <h4>Meta 并行头 vs DeepSeek-V3 串联因果链</h4>
+                <p>Meta 版让 $D$ 个头从主干特征独立分叉，推理时彼此不知道对方猜了什么；DeepSeek-V3 把第 $k$ 个 MTP 模块做成串联链，同时融合上一深度特征 $\mathbf{h}^{k-1}_i$ 与第 $i+k$ 个 token 的嵌入：</p>
+                <p>$$\begin{aligned}
+                    \mathbf{h}'^{\,k}_i&=M_k\Big[\operatorname{RMSNorm}(\mathbf{h}^{k-1}_i)\,;\,\operatorname{RMSNorm}\big(\operatorname{Emb}(t_{i+k})\big)\Big]\\
+                    P^k_{i+k+1}&=\operatorname{LMHead}\big(\operatorname{TRM}_k(\mathbf{h}'^{\,k}_i)\big)
+                    \end{aligned}$$</p>
+                    <div class="intro-block">
+                        <p>这一结构与投机解码 EAGLE 天然同构：训练阶段提高监督密度与预规划能力，推理阶段直接充当无损加速的草稿模型。</p>
+                    </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>长上下文外推公式：YaRN 的分段频率缩放与温度</h3>
+                <h4>按波长比值 $r(d)=L/\lambda_d$ 分三段处理 RoPE 频率</h4>
+                <p>音视频全模态序列往往长达数万 token。YaRN 对高速旋转的高频维度保持原样（$r\ge\beta$），对几乎没转完一圈的低频维度按扩展比 $s=L'/L$ 压缩（$r\le\alpha$），中间线性过渡：</p>
+                <p>$$h(\theta_d)=\big(1-\gamma(r)\big)\frac{\theta_d}{s}+\gamma(r)\,\theta_d$$
+                    $$\operatorname{softmax}\!\left(\frac{\mathbf{q}_m^{\top}\mathbf{k}_n}{t\sqrt{|D|}}\right),\qquad \sqrt{\frac{1}{t}}=0.1\ln(s)+1$$</p>
+                    <p>在工程实现上，不必改动注意力算子，只需把 $\sqrt{1/t}$ 直接乘进 RoPE 的 <code>cos</code> 与 <code>sin</code> 表即可等价实现温度缩放。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>从 MiniMind 系列看多模态与全模态技术演进</h3>
+                <table>
+                    <thead><tr><th>技术代际</th><th>输入/输出模态</th><th>核心数学接口</th><th>代表架构</th></tr></thead>
+                    <tbody>
+                        <tr><td><strong>1. 纯文本 LLM</strong></td><td>文本 $\to$ 文本</td><td>自回归交叉熵 + Pre-Norm RMSNorm + RoPE + GQA</td><td>MiniMind / LLaMA / Qwen3</td></tr>
+                        <tr><td><strong>2. 视觉理解 VLM</strong></td><td>图文 $\to$ 文本</td><td>ViT/SigLIP 特征 $\xrightarrow{\text{MLP / PatchMerger}}$ 文本空间 + 2D-RoPE</td><td>MiniMind-V / LLaVA / Qwen-VL</td></tr>
+                        <tr><td><strong>3. 语音全模态 Omni</strong></td><td>图音文 $\to$ 文本 + 语音</td><td>Thinker-Talker 双轨融合 + TMRoPE + 多码本 MTP</td><td>MiniMind-O / Qwen2.5-Omni / GPT-4o</td></tr>
+                        <tr><td><strong>4. 统一理解生成</strong></td><td>任意模态 $\leftrightarrow$ 任意模态</td><td>离散视觉 Token（AR）或 $\mathcal{L}_{\mathrm{AR}}+\lambda\mathcal{L}_{\mathrm{Diff}}$ 混合目标</td><td>Chameleon / Janus / Transfusion</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_o_advanced 结束 ======== -->
+
         <section class="slide">
             <div class="slide-content">
                 <h3>论文清单：何时读哪篇</h3>
@@ -324,6 +373,26 @@
 
     <script src="../../../prism/prism.js"></script>
     <script src="../../../prism/prism-autoloader.min.js"></script>
+    <script src="../../minimind/tutorial/vendor/katex/katex.min.js"></script>
+    <script src="../../minimind/tutorial/vendor/katex/auto-render.min.js"></script>
+    <script>
+        // 公式渲染：$$…$$ 块级，$…$ 与 \(…\) 行内；跳过代码块
+        document.addEventListener('DOMContentLoaded', function () {
+            if (typeof renderMathInElement !== 'function') return;
+            renderMathInElement(document.body, {
+                delimiters: [
+                    { left: '$$', right: '$$', display: true },
+                    { left: '\\[', right: '\\]', display: true },
+                    { left: '$', right: '$', display: false },
+                    { left: '\\(', right: '\\)', display: false }
+                ],
+                throwOnError: false,
+                errorColor: '#C2410C',
+                strict: false,
+                ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option']
+            });
+        });
+    </script>
     <script src="./references/slide-nav.js"></script>
     <script src="./references/slide-toc.js"></script>
     <script src="../../../shared/ai-chat/js/chat-with-ai.js" data-subject="MiniMind-O 全模态大模型教程"></script>

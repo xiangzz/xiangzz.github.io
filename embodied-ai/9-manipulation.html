@@ -1,0 +1,728 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>抓取与灵巧操作</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <!-- Slide 1: Title -->
+        <section class="slide title-slide active">
+            <h1>抓取与灵巧操作</h1>
+            <p>具身智能（Embodied AI）</p>
+            <strong>操作 = 几何（在哪、怎么抓）× 动力学（力闭环）× 统计（可复现的成功率）</strong>
+        </section>
+
+        <!-- Slide 2: 操作任务分解框架 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>操作任务的分解框架</h2>
+                <div class="intro-block">
+                    <p>任何一个 pick-and-place / 装配任务，都可以拆成下面六个子问题。<strong>工程上 80% 的失败发生在“执行闭环”和“失败恢复”这两步，而论文里最常省略的也是这两步。</strong></p>
+                    <p>按节拍拆账（3C 上下料，典型量级）：单次取放 4–8 s，其中感知 0.1–0.3 s、抓取生成 0.05–0.2 s、运动 1–3 s、夹紧与放置 1–2 s、失败恢复 2–4 s。一次失败的平均代价是正常节拍的 1.5–2 倍；单次成功率 95% 时，允许 3 次重试的工位综合成功率 99.99%，但平均节拍被拉长约 5%。</p>
+                </div>
+                <pre><code class="language-text">物体在哪          怎么抓            怎么过去           抓稳了吗
+(6D 位姿估计) ──▶ (抓取位姿生成) ──▶ (运动规划+伺服) ──▶ (力闭环+滑动检测)
+   第5章              本章              OMPL/cuRobo         F/T（力/力矩）传感、电流
+                                                            │
+   失败了怎么办 ◀── 放/装/用 ◀─────────────────────────────┘
+   (恢复技能:       (接触丰富操作:
+    松开→回退→       插入、拧、翻转、装配)
+    重新感知→重试)</code></pre>
+                <table>
+                    <thead>
+                        <tr><th>子问题</th><th>核心难点</th><th>依赖章节</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>物体在哪（位姿）</td><td>遮挡、透明/反光材质、未知物体</td><td><a href="5-perception-state.html">5 · 感知与状态</a></td></tr>
+                        <tr><td>怎么抓（抓取位姿）</td><td>抓取空间是 6-DoF 连续流形，评分需要接触几何</td><td>本章</td></tr>
+                        <tr><td>怎么过去（规划）</td><td>高维位姿空间 + 碰撞约束 + 实时性</td><td><a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a></td></tr>
+                        <tr><td>抓稳了吗（力闭环）</td><td>位置误差被接触刚度放大，需要力/触觉反馈</td><td><a href="2-embodiment-hardware.html">2 · 本体与硬件</a></td></tr>
+                        <tr><td>放/装/用（接触丰富）</td><td>接触模式离散切换，纯位置控制会卡死</td><td>本章</td></tr>
+                        <tr><td>失败了怎么办（恢复）</td><td>失败检测本身就是一个感知问题</td><td><a href="13-deployment-safety.html">13 · 部署与安全</a></td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Slide: 前置知识 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学这一章之前：你需要什么</h2>
+                <div class="intro-block">
+                    <p>本章只依赖下面 4 项前置，全部在前面章节讲过；其中“摩擦锥”在本章「力闭合的数学」页会现场补一句话，不用提前学。如果 15 分钟内补不齐，先回对应章节，不要硬读。</p>
+                </div>
+                <table>
+                    <thead><tr><th>前置知识</th><th>具体到哪一步</th><th>在哪补</th><th>本章哪里会用到</th></tr></thead>
+                    <tbody>
+                        <tr><td>叉乘与力矩</td><td>给 $p=(0,0.05)$、$f=(1,0)$，能手算 $p\times f$ 的 $z$ 分量（$p_xf_y-p_yf_x$）；力旋量就是把 $f$ 与 $p\times f$ 上下拼成的 6 维向量</td><td><a href="0-preliminary.html">0 · 预备知识</a>、<a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a></td><td>式 9-1 的力旋量、推导页的 $p_i\times n_i$</td></tr>
+                        <tr><td>矩阵乘向量</td><td>能把 $3\times4$ 的 $G$ 乘 4 维 $f$，逐行写出三个分量</td><td><a href="0-preliminary.html">0 · 预备知识</a></td><td>式 9-6、推导页的 $Gf$</td></tr>
+                        <tr><td>摩擦与法向力</td><td>知道 $|f_t|\le\mu f_n$ 的含义，会由 $\mu$ 和 $f_n$ 算最大切向力</td><td>本章「力闭合的数学」页现场补（只需这一条）</td><td>式 9-8、9-9 的可行性判断</td></tr>
+                        <tr><td>关节 PD / 力矩控制</td><td>知道 $\tau=K(q_d-q)$ 像弹簧、再加 $D(\dot q_d-\dot q)$ 才有阻尼</td><td><a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a></td><td>阻抗/导纳控制页（式 3-15）</td></tr>
+                    </tbody>
+                </table>
+                <h3>热身自测（3 题，5 分钟；答不出就看对应章节）</h3>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>热身 1：力对原点的力矩</h3>
+                        <p>接触点 $p=(0,0.05)\ \text{m}$，受到沿 $x$ 方向的力 $f=(1,0)\ \text{N}$。求它对原点的力矩 $m_z$。</p>
+                        <div class="answer-section">
+                            <p>平面力矩 $m_z=p_xf_y-p_yf_x=0\times0-0.05\times1=-0.05\ \text{N·m}$。负号表示顺时针。这个数就是推导页里 $p_1\times t_1$ 的第三行。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 2：摩擦锥的边界</h3>
+                        <p>$\mu=0.5$、法向力 $f_n=12\ \text{N}$。最大允许切向力是多少？若实际 $f_t=4.5\ \text{N}$，比值多少、是否安全？</p>
+                        <div class="answer-section">
+                            <p>最大切向力 $\mu f_n=0.5\times12=6\ \text{N}$；实际比值 $|f_t|/f_n=4.5/12=0.375\le0.5$，在锥内，还余 $6-4.5=1.5\ \text{N}$。判断摩擦可行性只需要这一个比值。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 3：矩阵乘向量</h3>
+                        <p>取下面这个 $3\times4$ 矩阵 $G$（抓取矩阵：把各接触力映射成物体合力旋量的矩阵；来源见后面「抓取矩阵 G 的逐列推导」页，这里只练乘法）：$G=\begin{bmatrix}0&1&0&1\\-1&0&1&0\\0&-0.05&0&0.05\end{bmatrix}$，$f=(3,1,3,-1)^{\mathsf T}$。逐行算 $Gf$。</p>
+                        <div class="answer-section">
+                            <p>第 1 行 $0\times3+1\times1+0\times3+1\times(-1)=0$；第 2 行 $-1\times3+0\times1+1\times3+0\times(-1)=0$；第 3 行 $0\times3-0.05\times1+0\times3+0.05\times(-1)=-0.1$。所以 $Gf=(0,0,-0.1)^{\mathsf T}$，即只有 $0.1\ \text{N·m}$ 的顺时针力矩。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning"><strong>如果热身 3 题错 2 题以上</strong>：不要硬读本章，先回 <a href="0-preliminary.html">0 · 预备知识</a> 补叉乘与矩阵乘法，再回 <a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a> 补雅可比与静力传递，做完那两章的自测再回来。</p>
+            </div>
+        </section>
+
+        <!-- Slide 3: 抓取的形式化 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>抓取的形式化：坐标系、参数与质量度量</h2>
+                <figure class="concept-figure">
+                <img src="./images/9-grasp-frame.svg" alt="两指平行夹爪夹住物体：z 为接近方向，x 为两指闭合方向，w 为指间开度；两个接触点处画半透明橙色摩擦锥，两接触点连线为虚线并落在两侧锥内，表示力封闭。右上卡片列出平面四参数 x、y、θ、w 与力封闭、对跖点、Q1 度量三条质量指标；右下按输入与适用场景对比解析采样评分、图像 GQ-CNN、点云 6-DoF AnyGrasp、端到端策略四条抓取生成路线。" loading="lazy">
+                <figcaption><span class="fig-tag">图 9-1</span>左图是抓取坐标系的最小图示：z 是接近方向、x 是闭合方向、w 是指间开度；两个橙色楔形是接触点的摩擦锥，两接触点连线（虚线）落在锥内，抓取才是力封闭的。右上把 (x, y, θ, w) 与力封闭、对跖点、Q1 三条度量放在一起，右下按输入与场景对比四条生成路线。<strong>Q1 高只回答“握得住”，不回答“放得准”</strong>——抓取之后还有力闭环、运动规划与放置。</figcaption>
+                </figure>
+                <pre><code class="language-text">            z = approach（接近方向）
+            │
+            ▼
+      ┌─────●─────┐        抓取坐标系 G：
+      │    物体    │         z：指尖闭合前进的接近轴
+◀────┤            ├────▶    x：两指闭合方向（夹持轴）
+  x  └───────────┘          y = z × x
+   width w = 指间开度
+   三个执行参数：
+     approach a ── 从预抓取位姿沿 −z 平移的距离（mm）
+     depth    d ── 指尖侵入物体表面的深度
+     width    w ── 闭合前的指间开度（w 须大于物体宽度 1–3 mm）</code></pre>
+                <ul>
+                    <li><strong>平面 4 参数抓取 (x, y, θ, w)</strong>：俯视深度图场景下，抓取退化为图像平面内的中心点、旋转角与开度——这是 Dex-Net 系列的全部输出空间，训练与评测都容易得多。</li>
+                    <li><strong>力封闭（force closure）</strong>：接触摩擦锥（friction cone，允许接触力方向的锥，半角 $\alpha=\arctan\mu$）生成的接触力能抵抗<strong>任意</strong>方向的外力/力矩。充分条件（Nguyen 判据）：接触点处摩擦锥的正向张成整个力旋量空间。二指抓取要求两接触点落在彼此的摩擦锥内（对顶抓取 antipodal 是特例）。</li>
+                    <li><strong>Q1 度量（Ferrari–Canny）</strong>：把所有接触基元力旋量（primitive contact wrench）归一化后取凸包，Q1 = 原点到凸包边界的最大内接球半径。Q1 越大，抓取能抵抗的最坏外力越大；Q1 = 0 即无力封闭。</li>
+                    <li><strong>Antipodal score</strong>：评价两指连线与接触法线的夹角是否在摩擦锥半角内（典型假设 μ = 0.5，半角约 26.6°），常用 cos 加权，是图像法抓取网络最常用的标注准则。</li>
+                </ul>
+                <p><strong>把角度算出来</strong>：摩擦锥半角 $\alpha=\arctan\mu$。$\mu=0.5$ 时 $\alpha=26.6°$，$\mu=0.3$ 时 $16.7°$，$\mu=0.1$ 时只剩 $5.7°$。二指对顶抓取要求两接触点连线落在两侧锥内，所以 $\mu$ 从 0.5 降到 0.3，允许的法线偏差从 ±26.6° 缩到 ±16.7°——这就是“同一个抓取位姿，换一种材料就失败”的几何原因。Q1 与 $\varepsilon$ 的严格定义、以及二指点接触在三维空间为什么不能力闭合，见下一张幻灯片。</p>
+            </div>
+        </section>
+
+        <!-- Slide 4: 力闭合的数学 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>力闭合的数学：抓取矩阵、摩擦锥与 Q1/ε 度量</h2>
+                <p>“抓得稳”不是一句定性描述，而是一个可以在 6 维力旋量空间里验证的条件。设物体受到 $k$ 个接触点，第 $i$ 个接触点在物体坐标系中的位置为 $p_i$，接触力为 $f_i$，则该接触对物体贡献的力旋量为：</p>
+                <div class="eq-block"><span class="eq-label">式 9-1 · 单点接触的力旋量</span>
+                    $$ w_i = \begin{bmatrix} f_i \\ p_i \times f_i \end{bmatrix} \in \mathbb{R}^6 $$
+                </div>
+                <p>把所有接触力堆成向量 $f=[f_1;\dots;f_k]$，则合力旋量是 $w=Gf$，其中 $G$ 就是<strong>抓取矩阵</strong>。它的每一列可以理解为“单位接触力对物体产生的 6 维作用”：</p>
+                <div class="eq-block"><span class="eq-label">式 9-2 · 抓取矩阵的分块形式</span>
+                    $$ \begin{aligned} G_i &= \begin{bmatrix} R_i \\ [p_i]_\times R_i \end{bmatrix} \\ w &= \sum_{i=1}^{k} G_i f_i \end{aligned} $$
+                </div>
+                <p>这里 $R_i$ 把第 $i$ 个接触局部坐标系旋转到物体坐标系，$[p_i]_\times$ 是叉乘反对称矩阵。接触力不能任意取，必须落在<strong>摩擦锥</strong>内：切向分量不超过 $\mu$ 倍法向分量（$\|f_t\|\le\mu f_n$，$f_n\ge0$），$\mu$ 为摩擦系数；<strong>力闭合</strong>要求这些受限接触力的正向张成整个 $\mathbb{R}^6$：</p>
+                <div class="eq-block"><span class="eq-label">式 9-3 · 力闭合的代数判据</span>
+                    $$ \mathrm{pos}\{G_i f_i\} = \mathbb{R}^6 \;\Longleftrightarrow\; 0 \in \mathrm{int}\,\mathrm{conv}\{w_{ij}\} $$
+                </div>
+                <p>式中 $\mathrm{pos}$ 表示非负线性组合张成的锥（conic hull），$\mathrm{conv}$ 为凸包，$w_{ij}$ 是第 $i$ 个接触第 $j$ 条锥边对应的单位力旋量。直观解释：把每个摩擦锥边缘对应的“单位力旋量”画成点，如果原点落在这些点的凸包内部，那么沿任意方向施加外力，都能找到一组非负的锥内接触力与之平衡。这也给出了两个工程上必须知道的事实：</p>
+                <ul>
+                    <li><strong>二指点接触在三维空间里不可能力闭合。</strong>两个接触点的力都过接触点，对“两接触点连线”这一轴的力矩恒为零，抓取矩阵最多秩 5；真实平行夹爪靠<strong>面接触/软指垫</strong>提供绕接触法向的摩擦力矩，才把这个自由度补上。因此本章的定量分析放在平面 3 维力旋量空间 $(f_x,f_y,m_z)$ 中做，结论对指垫宽度足够的夹爪成立。</li>
+                    <li><strong>接触点越多不代表越好。</strong>$k$ 个接触、每个锥用 $m$ 条边线性化，参与凸包的点有 $km$ 个；$k=4,m=8$ 时是 32 个 6 维点。精确 Q1 要解 6 维凸包/线性规划，单次约 0.1–1 ms，面对上万候选仍然太慢，所以学习式方法改用网络直接回归分数。</li>
+                </ul>
+                <p>为了把“稳”变成一个可比较的数，Ferrari–Canny 用<strong>最大的原点内接球半径</strong>来定义 Q1。记全部基元力旋量的集合为 $\mathcal{W}=\{w_{ij}\}$，$B_r(0)$ 为以原点为心、半径 $r$ 的球：</p>
+                <div class="eq-block"><span class="eq-label">式 9-4 · Q1 度量</span>
+                    $$ Q_1 = \max\{ r : B_r(0)\subseteq \mathrm{conv}(\mathcal{W}) \} $$
+                </div>
+                <p>Q1 的量纲依赖力旋量的归一化方式，所以再除以所有基元力旋量的最大模长，得到无量纲的 $\varepsilon$：</p>
+                <div class="eq-block"><span class="eq-label">式 9-5 · 归一化质量 ε</span>
+                    $$ \varepsilon = \frac{Q_1}{\max_{ij}\|w_{ij}\|} \in (0,1] $$
+                </div>
+                <p>$\varepsilon$ 越接近 1，抓取在各方向上的“抗扰余量”越均匀；$\varepsilon\to0$ 表示某个方向一推就开。注意 Q1/ε 只回答<strong>静力平衡</strong>，不回答接触刚度、滑动、物体是否会被挤出夹爪——后者要靠摩擦锥数值检查与执行闭环。</p>
+            </div>
+        </section>
+
+        <!-- Slide: 抓取矩阵逐列推导 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>抓取矩阵 G 的逐列推导：两指、正方形、边长 0.1 m</h2>
+                <div class="intro-block">
+                    <p>上一页的式 9-2 把 $G_i$ 写成了一个分块矩阵，但没有说它从哪来。这一页只做一件事：<strong>把每个接触的法向力、切向力分别作用在接触点 $p_i$ 上，算出它们对物体的力与力矩，再按列排好</strong>。会做叉乘就能跟上。</p>
+                </div>
+                <p><strong>设定</strong>：正方形边长 $0.1\ \text{m}$，中心在原点；两指夹住上下两条边，接触点 $p_1=(0,0.05)$、$p_2=(0,-0.05)$（单位 m）。接触法向指向物体内部，$n_1=(0,-1)$、$n_2=(0,1)$；切向取 $x$ 方向，$t_1=t_2=(1,0)$。平面情形只保留力旋量的三个分量 $(f_x,f_y,m_z)$：接触力只有法向/切向两个分量，所以式 9-2 的 $6\times3$ 分块 $G_i=[R_i;\,[p_i]_\times R_i]$ 退化为 $3\times2$，$R_i$ 的两列正是 $n_i,t_i$。</p>
+                <p><strong>单列的物理含义</strong>：一个接触能施加两个方向的力，所以 $G_i$ 有两列。第 1 列表示“1 N 法向力作用在 $p_i$”，第 2 列表示“1 N 切向力作用在 $p_i$”；力是矢量，力矩是力臂叉乘力，于是：</p>
+                <div class="eq-block"><span class="eq-label">推导 · 接触子矩阵的两列</span>
+                    $$ G_i=\begin{bmatrix} n_{ix} & t_{ix}\\ n_{iy} & t_{iy}\\ (p_i\times n_i)_z & (p_i\times t_i)_z \end{bmatrix} $$
+                </div>
+                <ul>
+                    <li><strong>第 1 列</strong> $[\,n_{ix},\ n_{iy},\ (p_i\times n_i)_z\,]^{\mathsf T}$：沿接触法向的单位力，把物体“往里推”；第三行是它对原点产生的力矩。</li>
+                    <li><strong>第 2 列</strong> $[\,t_{ix},\ t_{iy},\ (p_i\times t_i)_z\,]^{\mathsf T}$：沿接触切向的单位力，即摩擦力；第三行同样是力臂 $p_i$ 产生的力矩。</li>
+                    <li><strong>没有独立的第三列</strong>：力就作用在接触点，力臂从原点量到 $p_i$，所以力矩项 $p_i\times n_i$ 已经并进每一列。注意它是<strong>绕原点</strong>的力矩，不是绕接触点的——若把参考点搬到接触点，这一项就是零，所以写力矩必须说明“对哪个点取矩”。教材里的简写 $G_i=[\,n_i,\ t_i,\ p_i\times n_i\,]$ 就是“两个力列 + 法向力的力矩项”并排写出，不是三个独立的力；只有软指垫能额外传递绕接触法向的纯力矩时，才补一列 $(0,0,1)$。</li>
+                </ul>
+                <p><strong>接触 1（上边）</strong>：$n_1=(0,-1)$，$p_1\times n_1=0\times(-1)-0.05\times0=0$；$t_1=(1,0)$，$p_1\times t_1=0\times0-0.05\times1=-0.05$。所以</p>
+                <div class="eq-block"><span class="eq-label">推导 · 接触 1</span>
+                    $$ G_1=\begin{bmatrix} 0 & 1\\ -1 & 0\\ 0 & -0.05 \end{bmatrix} $$
+                </div>
+                <p><strong>接触 2（下边）</strong>：$n_2=(0,1)$，$p_2\times n_2=0\times1-(-0.05)\times0=0$；$t_2=(1,0)$，$p_2\times t_2=0\times0-(-0.05)\times1=+0.05$。所以</p>
+                <div class="eq-block"><span class="eq-label">推导 · 接触 2</span>
+                    $$ G_2=\begin{bmatrix} 0 & 1\\ 1 & 0\\ 0 & 0.05 \end{bmatrix} $$
+                </div>
+                <p>两指拼起来，列顺序取 $(f_{n1},f_{t1},f_{n2},f_{t2})$：</p>
+                <div class="eq-block"><span class="eq-label">推导 · 拼成 G（3×4）</span>
+                    $$ G=[\,G_1\ G_2\,]=\begin{bmatrix} 0 & 1 & 0 & 1\\ -1 & 0 & 1 & 0\\ 0 & -0.05 & 0 & 0.05 \end{bmatrix} $$
+                </div>
+                <p>第 1、3 列是两指的法向力（沿 $\pm y$），第 2、4 列是切向摩擦力（沿 $x$）。力矩行的 $-0.05$ 与 $+0.05$ 不是笔误：上下两个同向切向力恰好形成一对力偶（大小相等、方向相反、作用线平行的一对力）。</p>
+                <p><strong>算一次 $Gf$</strong>：取夹紧力 $f_{n1}=f_{n2}=10\ \text{N}$、两指各提供 $f_{t1}=f_{t2}=2\ \text{N}$ 的切向摩擦，即 $f=(10,2,10,2)^{\mathsf T}$。逐行相乘：</p>
+                <div class="eq-block"><span class="eq-label">推导 · 合力旋量</span>
+                    $$ \begin{aligned} f_x&=0\times10+1\times2+0\times10+1\times2=4\ \text{N}\\ f_y&=-1\times10+0\times2+1\times10+0\times2=0\ \text{N}\\ m_z&=0\times10-0.05\times2+0\times10+0.05\times2=0\ \text{N·m} \end{aligned} $$
+                </div>
+                <p>结果 $Gf=(4,0,0)$：两指法向力大小相等、方向相反，作为<strong>内力互相抵消</strong>；剩下的 4 N 全部来自两侧摩擦，力矩也正好抵消。若法向力不等（如 10 N 与 14 N），$f_y$ 就会多出 4 N——这正是下一页式 9-7 要解的未知量。</p>
+                <p class="warning"><strong>只背这一页拼出的 $G$ 的数字没用</strong>（下一页把它记作式 9-6）：换接触点、换法向方向，$G$ 的每一行都会变。检验自己是否真懂：遮住上面的矩阵，只用 $p_i,n_i,t_i$ 重算一遍，看能否得到同样的 $G$。</p>
+            </div>
+        </section>
+
+        <!-- Slide 5: 二指力闭合算例 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>数值算例：二指夹爪能否抵抗给定外力旋量</h2>
+                <div class="intro-block">
+                    <p>设定：物体宽 100 mm，两接触点在物体坐标系中为 $p_1=(0,0.05)$、$p_2=(0,-0.05)$（单位 m），法线沿 $\pm y$、切线沿 $x$；夹爪对物体施加的总法向力上限 20 N。外力旋量 $w_{ext}=(4,-9.81,0.1)$：侧向拉 4 N、重力 9.81 N、绕 $z$ 的力矩 0.1 N·m。问 $\mu=0.3$ 时能否抓稳？最小需要多大摩擦系数？</p>
+                </div>
+                <p>取接触力分量 $f=(f_{n1},f_{t1},f_{n2},f_{t2})$，逐项写力与力矩平衡，得到平面抓取矩阵（就是上一页对边长 0.1 m 正方形按列拼出的同一个 $G$，只是把数字换成了待求的力）：</p>
+                <div class="eq-block"><span class="eq-label">式 9-6 · 平面二指抓取的 G（3×4）</span>
+                    $$ G = \begin{bmatrix} 0 & 1 & 0 & 1 \\ -1 & 0 & 1 & 0 \\ 0 & -0.05 & 0 & 0.05 \end{bmatrix} $$
+                </div>
+                <p>平衡条件是 $Gf=-w_{ext}$。前两行给出合力，第三行是绕原点的力矩；代入数值：</p>
+                <div class="eq-block"><span class="eq-label">式 9-7 · 力与力矩平衡</span>
+                    $$ \begin{aligned} f_{t1}+f_{t2} &= -4 \\ -f_{n1}+f_{n2} &= 9.81 \\ -0.05f_{t1}+0.05f_{t2} &= -0.1 \end{aligned} $$
+                </div>
+                <p>由第三行得 $f_{t2}=f_{t1}-2$，与第一行联立得 $f_{t1}=-1$ N、$f_{t2}=-3$ N；法向力只由第二行约束，二者之差固定为 $f_{n2}-f_{n1}=9.81$ N。摩擦锥要求 $|f_{ti}|\le\mu f_{ni}$，在最优（总法向力最小）处两个不等式同时取等号，即 $|f_{t1}|=\mu f_{n1}$、$|f_{t2}|=\mu f_{n2}$；两式相减得 $|f_{t2}|-|f_{t1}|=\mu(f_{n2}-f_{n1})=\mu\times9.81$，于是：</p>
+                <div class="eq-block"><span class="eq-label">式 9-8 · 最小摩擦系数</span>
+                    $$ \mu_{\min} = \frac{|f_{t2}|-|f_{t1}|}{9.81} = \frac{2}{9.81} \approx 0.204 $$
+                </div>
+                <p>代入 $\mu=0.3$：接触 1 的切向力已由平衡定出 $|f_{t1}|=1$ N，先令它饱和，$f_{n1}=1/0.3=3.33$ N，由力平衡得 $f_{n2}=3.33+9.81=13.14$ N，总法向力 $3.33+13.14\approx16.48$ N；此时接触 2 的摩擦需求为 $3/13.14=0.228<0.3$，尚有余量。若总法向力被限制在 20 N，则由 $f_{n1}+f_{n2}=20$、$f_{n2}-f_{n1}=9.81$ 解得 $f_{n1}=5.10$ N、$f_{n2}=14.91$ N，要求摩擦系数不低于 0.201。</p>
+                <p><strong>校验</strong>：合力 $f_x=-4$ N、$f_y=9.81$ N、$m_z=-0.1$ N·m，与外力的负值逐项相等；$\mu=0.3$ 时接触 1 恰好饱和（$|f_{t1}|=\mu f_{n1}=1$ N），接触 2 尚余 $0.3\times13.14-3=0.94$ N。若物体是潮湿玻璃、$\mu=0.15$，则接触 2 要求 $f_{n2}\ge20$ N，代入差值后 $f_{n1}\ge10.19$ N，总法向力至少 30.2 N，超过 20 N 上限——<strong>同样 4 N 侧向扰动，μ 从 0.3 降到 0.15 就抓不住</strong>。</p>
+                <p>上面只用了最简单的“切向力不超过 μ×法向力”。严格写，接触力必须落在二阶锥（摩擦锥）内：</p>
+                <div class="eq-block"><span class="eq-label">式 9-9 · 库仑摩擦锥</span>
+                    $$ \mathcal{F}_i = \{ f \in \mathbb{R}^3 : \|f_t\| \le \mu f_n,\ f_n \ge 0 \} $$
+                </div>
+                <p>优化与凸包计算里把锥用 $m$ 条棱锥近似：</p>
+                <div class="eq-block"><span class="eq-label">式 9-10 · 摩擦锥的多面体线性化</span>
+                    $$ \begin{aligned} d_j &= (\sin\alpha\cos\phi_j,\ \sin\alpha\sin\phi_j,\ \cos\alpha) \\ \mathcal{F} &\approx \mathrm{pos}\{d_1,\dots,d_m\},\quad \alpha=\arctan\mu \end{aligned} $$
+                </div>
+                <p>取内接棱锥时，允许的切向力被低估 $1-\cos(\pi/m)$：$m=4$ 低估 29.3%，$m=8$ 低估 7.6%，$m=16$ 降到 1.9%。所以 Q1 计算常用 $m=8$–$16$；$m$ 再大，凸包点数与计算量线性增长，收益却已小于建模误差。</p>
+                <table>
+                    <thead><tr><th>接触材料组合（干燥）</th><th>μ 典型范围</th><th>摩擦锥半角 α = arctan μ</th><th>工程含义</th></tr></thead>
+                    <tbody>
+                        <tr><td>橡胶 / 塑料</td><td>0.6–1.0</td><td>31°–45°</td><td>软指垫，容错最大</td></tr>
+                        <tr><td>硅胶指尖 / 塑料</td><td>0.5–0.8</td><td>27°–39°</td><td>常见科研夹爪配置</td></tr>
+                        <tr><td>塑料 / 塑料（PLA、ABS）</td><td>0.3–0.5</td><td>17°–27°</td><td>硬指硬物，需较大法向力</td></tr>
+                        <tr><td>金属 / 金属</td><td>0.15–0.3</td><td>9°–17°</td><td>油污时还要再降</td></tr>
+                        <tr><td>玻璃 / 橡胶（潮湿）</td><td>0.1–0.2</td><td>6°–11°</td><td>吸盘优于夹爪</td></tr>
+                        <tr><td>PTFE / 金属</td><td>0.04–0.1</td><td>2°–6°</td><td>几乎无法用平行夹爪</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>“μ 越大越好”是危险的直觉</strong>：仿真里把 μ 设成 1.0，策略会学会“轻捏就走”；真机塑料件 μ 只有 0.3，同一策略在提举阶段就会滑脱。域随机化应覆盖 $\mu\in[0.1,1.0]$，而不是只在一个乐观值附近抖动。</p>
+            </div>
+        </section>
+
+        <!-- Slide 6: 抓取生成路线对比 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>抓取生成的四条路线</h2>
+                <table>
+                    <thead>
+                        <tr><th>路线</th><th>输入</th><th>输出</th><th>速度（量级）</th><th>需要 CAD？</th><th>泛化性</th><th>代表工作</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>解析法：采样 + 质量评分</td><td>CAD 网格 / 已知点云</td><td>6-DoF 抓取 + Q1 分数</td><td>秒级/物体</td><td>是（离线）</td><td>差，仅已知物体</td><td>GraspIt!、Dexterous Grasping Library</td></tr>
+                        <tr><td>图像法：深度图 → 平面抓取</td><td>单帧深度图裁剪</td><td>(x, y, θ, w) + 成功率</td><td>0.3–0.8 s/帧（2017 GPU）</td><td>训练需要，推理不需要</td><td>中，限俯视平面抓取</td><td>Dex-Net 1.0–4.0（GQ-CNN）</td></tr>
+                        <tr><td>点云法：6-DoF 抓取生成</td><td>场景点云（RGB-D）</td><td>Top-K 个 6-DoF 抓取 + 分数</td><td>10–500 ms/场景</td><td>否</td><td>好，未见物体可抓</td><td>6-DoF GraspNet、Contact-GraspNet、AnyGrasp（100 ms 检测，&lt;200 ms 端到端）</td></tr>
+                        <tr><td>端到端策略法：RL 直接输出动作</td><td>图像 / 关节状态</td><td>关节位置或末端位姿增量</td><td>推理 ~10 ms，训练数天</td><td>否</td><td>受训练分布限制，换夹爪需重训</td><td>自监督真机抓取（如 QT-Opt 路线）、RLBench 策略</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>数据规模别记错</strong>：Dex-Net 2.0 用 670 万合成深度图-抓取对训练 GQ-CNN，单帧规划约 0.8 s，在 8 个已知物体上报告 93%；它不是“6.7k 候选”的实时检测器。AnyGrasp 才走毫秒级路线：单帧检测约 100 ms、端到端 &lt;200 ms，报告 93.3% 成功率与 900 件/小时的拣选节拍。两条路线的差别不在网络大小，而在<strong>输出空间</strong>：平面 4 参数只需分类一小簇抓取，6-DoF 要在连续流形上采样与排序。</p>
+                <p class="conclusion"><span class="highlight">2024–2026 的工业事实标准是“点云法出候选 + 碰撞过滤 + 少量真机闭环修正”。</span>端到端法在单一 SKU 高节拍场景（如垃圾分拣）有优势；解析法主要用于给学习式方法<strong>造训练标注</strong>（GraspIt! 仿真 → Dex-Net 数据集的流水线）。</p>
+            </div>
+        </section>
+
+        <!-- Slide 7: GraspNet 类方法代码骨架 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>代码骨架：点云 → 采样 → 评分 → Top-K</h2>
+                <pre><code class="language-python">import numpy as np
+
+def generate_grasps(points: np.ndarray, top_k: int = 10):
+    """6-DoF GraspNet 类流水线（伪代码）。
+    points: (N, 3) 相机坐标系下的场景点云，N ~ 5 万
+    返回:   按分数排序的 Top-K 抓取，每个含 R(3,3), t(3,), width, score
+    """
+    # 1) 表面采样 + 法线估计：抓取的 z 轴取 −法线（从外侧接近）
+    seeds  = fps_sample(points, n=1024)              # 最远点采样保证覆盖
+    normals = estimate_normals(points, seeds, k=32)  # PCA 取最小特征向量
+
+    # 2) 由 (点, 法线) 构造抓取坐标系，并绕 z 轴旋转 φ 得到候选
+    candidates = []
+    for p, n in zip(seeds, normals):
+        for phi in np.linspace(0, np.pi, 16):        # 1024 × 16 ≈ 1.6 万候选
+            g = Grasp.from_contact(p, -n, phi, width=0.08)
+            candidates.append(g)
+
+    # 3) 几何预过滤：开度、腕部碰撞、接近路径无碰撞
+    valid = [g for g in candidates
+             if g.width &gt; MIN_OBJ_WIDTH and not robot_collides(g, points)]
+
+    # 4) 评分网络：输入以抓取为中心渲染的深度裁剪（或点云特征）
+    scores = gq_network.predict(render_depth_crops(valid))  # 批量前向
+
+    # 5) 非极大值抑制（旋转阈 ~0.3 rad、平移阈 ~2 cm）后取 Top-K
+    ranked = nms(valid, scores, rot_thresh=0.3, trans_thresh=0.02)
+    return ranked[:top_k]
+
+# 评测惯例：分数是"仿真里的抓取成功率代理"，上真机前必须重新标定阈值</code></pre>
+                <p>这段伪代码的复杂度是 $O(N_{seed}N_\phi)$：1024×16≈1.6 万候选，逐个做碰撞检查在 Python 里约 0.1–1 ms/个，合计 1.6–16 s；生产实现必须把碰撞检查向量化/GPU 化，或先用包围盒粗筛。评分阶段则按 256 一批前向，把约 1.6k 个有效候选压到 7 批。第 2 步的方位角步长 $\pi/16=11.25°$ 也决定了角度分辨率：更细的步长线性增加候选数，通常先用粗步长召回、再在 Top-K 附近做局部细化。</p>
+                <p class="warning">第 3 步的<strong>碰撞检查</strong>是最容易被伪代码略过、却最耗工程时间的部分：夹爪指、腕部相机、手臂连杆都要查，密集堆叠场景下 90% 候选会被这一步删掉。</p>
+            </div>
+        </section>
+
+        <!-- Slide 8: 6-DoF 采样预算 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>6-DoF 抓取采样：1.6 万候选怎样压进 100 ms</h2>
+                <p>点云抓取生成的第一性问题是<strong>候选数量</strong>。以最远点采样 1024 个表面种子、每个种子绕接近轴 16 个方位角为例，候选数为：</p>
+                <div class="eq-block"><span class="eq-label">式 9-11 · 候选规模</span>
+                    $$ N = N_{seed}\times N_\phi = 1024\times16 = 16384 $$
+                </div>
+                <p>若对每个候选都跑一次碰撞检查和一次网络评分，16k 次是灾难。真实流水线靠三级漏斗把它压到个位数：几何预过滤（开度、接近路径、指/腕碰撞）在密集堆叠场景删掉约 90%，留下约 1.6k；评分网络按 256 一批前向，约 7 批；非极大值抑制后只留 Top-10 交给执行。总延迟可写成：</p>
+                <div class="eq-block"><span class="eq-label">式 9-12 · 单帧抓取生成的延迟分解</span>
+                    $$ T = t_{seg}+t_{samp}+\frac{N_{valid}}{B}t_{batch}+t_{nms} $$
+                </div>
+                <table>
+                    <thead><tr><th>阶段</th><th>典型耗时</th><th>本算例取值</th><th>备注</th></tr></thead>
+                    <tbody>
+                        <tr><td>点云分割 / 离群点去除</td><td>10–50 ms</td><td>30 ms</td><td>RGB-D 单帧 30 万点，体素下采样到 5 万</td></tr>
+                        <tr><td>FPS 采样 + 法线估计</td><td>3–10 ms</td><td>5 ms</td><td>1024 个种子，k=32 邻域 PCA</td></tr>
+                        <tr><td>几何预过滤</td><td>5–20 ms</td><td>8 ms</td><td>16,384 → 1,638（保留 10%）</td></tr>
+                        <tr><td>评分网络 7 批 × 8 ms</td><td>40–80 ms</td><td>56 ms</td><td>批量 256，单候选约 0.03 ms</td></tr>
+                        <tr><td>NMS + Top-K</td><td>1–5 ms</td><td>2 ms</td><td>旋转阈值 0.3 rad、平移 2 cm</td></tr>
+                        <tr><td><strong>合计</strong></td><td>60–150 ms</td><td><strong>101 ms</strong></td><td>约 10 Hz，够抓取节拍</td></tr>
+                    </tbody>
+                </table>
+                <p>把账算细一点：预过滤前若直接评分，$16384\times0.03\approx491$ ms；预过滤把它降到 49 ms，省下的 440 ms 就是“碰撞检查”这块工程代码的价值。反过来，如果评分器是每候选 1 ms 的慢模型，16k 候选需要 16 s，只能靠<strong>更狠的采样先验</strong>（只在物体表面、只沿法线、只取 top 深度层）把 N 降到几百。</p>
+                <p>已发表系统的量级可以对照（不同论文的成功率定义、物体集与硬件不同，不能直接横比）：</p>
+                <table>
+                    <thead><tr><th>系统（年份）</th><th>输入 / 输出</th><th>规模</th><th>速度</th><th>报告成功率</th></tr></thead>
+                    <tbody>
+                        <tr><td>Dex-Net 2.0 / GQ-CNN（2017）</td><td>深度图 → 平面抓取 (x,y,θ,w)</td><td>670 万合成样本训练</td><td>0.8 s/帧（GPU）</td><td>93%（8 个已知物体）</td></tr>
+                        <tr><td>6-DoF GraspNet（2019）</td><td>点云 → 6-DoF 抓取</td><td>1024 种子 × 多方位</td><td>数十 ms（GPU）</td><td>未见物体可抓，噪声鲁棒</td></tr>
+                        <tr><td>GraspNet-1Billion（2020）</td><td>点云 → 6-DoF 抓取</td><td>97k 场景、11 亿抓取标注</td><td>—（数据集）</td><td>—</td></tr>
+                        <tr><td>AnyGrasp（2023）</td><td>点云 → 稠密 6-DoF 抓取</td><td>动态场景、任意物体</td><td>100 ms 检测，&lt;200 ms 端到端</td><td>93.3%，900 件/小时（MPPH）</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>常见引用错误</strong>：GQ-CNN 的“6.7M”是 Dex-Net 2.0 的<strong>训练样本数</strong>，不是每帧候选数；它每帧只评估少量抓取，规划耗时约 0.8 s。把 6.7M 说成“6.7k 候选”既低估了数据规模，也高估了实时性。引用前先核对单位与年份。</p>
+            </div>
+        </section>
+
+        <!-- Slide 9: 抓取执行闭环 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>抓取执行闭环：从开环到视觉伺服</h2>
+                <div class="intro-block">
+                    <p><strong>开环抓取为什么在真机上失败率高？</strong>手眼标定误差（±2–5 mm）、深度噪声、目标在预抓取到闭合之间被碰动——任何一项超过夹爪余量（通常仅 2–4 mm）就失败。论文里“规划完直接执行”的开环流程，真机成功率常比仿真低 10–20 个百分点。</p>
+                    <p><strong>视觉伺服（visual servoing）</strong>：用相机图像或位姿误差直接闭环修正末端运动；误差定义在像素空间叫 IBVS（image-based visual servoing），定义在笛卡尔空间叫 PBVS（position-based visual servoing）。下表中 $s$ 为图像特征（如像素坐标）、$s^*$ 为期望特征、$L_s=\partial s/\partial v$ 为图像雅可比（特征对相机速度的敏感度）、$v$ 为相机速度旋量、$\lambda$ 为增益；PBVS 的 $T_{cur},T^*$ 为当前/期望位姿，$\log(\cdot)$ 为 $SE(3)$ 对数映射。</p>
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>方法</th><th>公式</th><th>特点</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>IBVS（基于图像）</td><td>$\dot s = L_s v$，$v = -\lambda L_s^{+}(s - s^*)$</td><td>误差定义在像素空间，对标定误差不敏感，但有图像奇异与局部极小；30–100 Hz</td></tr>
+                        <tr><td>PBVS（基于位置）</td><td>$e = T_{cur}^{-1}T^*$，$v = -\lambda\log(e)$</td><td>误差定义在笛卡尔空间，轨迹直观，但完全依赖位姿估计精度</td></tr>
+                    </tbody>
+                </table>
+                <ul>
+                    <li><strong>Pose refinement</strong>：到达预抓取点后，用腕部相机（eye-in-hand，近距分辨率高）重新估计物体位姿并修正 2–5 mm 级误差，再执行最终接近——这是工业抓取站的标配动作。</li>
+                    <li><strong>接触检测与夹紧力控制</strong>：闭合时监控电机电流 / 关节力矩突变（阈值触发即停）；力控夹爪按目标夹紧力（如 20–60 N，视物体刚度）闭环，而不是“闭到位置零点”。</li>
+                    <li><strong>滑动检测</strong>：指尖应变/触觉阵列检测到高频微振动（切向力超过 $\mu F_n$ 的前兆）→ 增大法向力 10–20%。没有滑动检测时，提举加速度必须保守限制（&lt; 0.5 g）。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 10: 运动规划 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>运动规划：采样、优化与 GPU 加速</h2>
+                <table>
+                    <thead>
+                        <tr><th>类别</th><th>代表算法</th><th>特点</th><th>求解时间量级</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td rowspan="2">采样式</td><td>RRT / RRT*</td><td>高维空间快速可行解；RRT* 渐进最优但收敛慢，路径锯齿需平滑</td><td>10–500 ms</td></tr>
+                        <tr><td>PRM</td><td>预建路线图，多查询场景（固定工位反复取放）摊销成本</td><td>建图秒级，查询 ms 级</td></tr>
+                        <tr><td>优化式</td><td>CHOMP / TrajOpt / STOMP</td><td>轨迹光滑、可直接优化代价（离障距离、能耗），但依赖初值，有局部极小</td><td>100 ms–数秒</td></tr>
+                        <tr><td>GPU 加速</td><td>cuRobo（NVIDIA）</td><td>并行碰撞检查 + 粒子/梯度混合优化，一次并行求解数千条轨迹取最优；含 IK、轨迹优化、MPC</td><td>1–10 ms（比 CPU 基线快 100× 以上）</td></tr>
+                    </tbody>
+                </table>
+                <ul>
+                    <li><strong>工具链</strong>：OMPL 是算法库（RRT/PRM/Informed 系列的标准实现）；MoveIt 2 是 ROS 2 集成框架（OMPL 插件 + 碰撞环境 + 时间参数化），并可将 cuRobo 作为规划后端；两者都工作在<strong>关节位姿空间</strong>，末端笛卡尔路径（如直线接近）需另用笛卡尔插值 + IK 逐点求解。</li>
+                    <li><strong>抓取 → 放置的连接问题</strong>：抓起物体后碰撞体变了（手臂 + 物体），转移规划（transfer planning）必须在<strong>带物体的碰撞模型</strong>下重新规划；物体还引入抓取约束——末端在接近段必须保持抓取坐标系不变，这类约束用 constrained planning（流形投影）处理。</li>
+                </ul>
+                <p>更多规划数学基础见 <a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a>，仿真环境搭建见 <a href="4-simulation-ros.html">4 · 仿真与 ROS 2</a>。</p>
+            </div>
+        </section>
+
+        <!-- Slide 11: 接触丰富操作与力控方法族 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>接触丰富操作（contact-rich）为什么难</h2>
+                <ul>
+                    <li><strong>接触模式离散切换</strong>：自由空间 → 单点接触 → 多点卡滞，动力学是混合系统（hybrid system），位置控制器无法“预知”切换时刻。</li>
+                    <li><strong>摩擦不确定</strong>：库仑摩擦系数 μ 实测范围 0.1–1.0（受润滑、材质、湿度影响），仿真默认值常常乐观 2–5 倍。</li>
+                    <li><strong>位置控制的失效模式</strong>：接触刚度 $10^6$–$10^8$ N/m，1 mm 的位置误差就是 $10^3$–$10^5$ N 的接触力——要么卡死（jamming，轴孔插入中力旋量落入摩擦锥导致越推越紧），要么撞坏工件。</li>
+                    <li><strong>典型任务</strong>：轴孔插入（peg-in-hole）、拧螺丝、开门/抽屉（铰接约束）、精密装配、物体内翻转。</li>
+                </ul>
+                <table>
+                    <thead>
+                        <tr><th>方法</th><th>原理</th><th>适用执行器 / 传感</th><th>局限</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>力位混合控制</td><td>选择矩阵 S 把任务空间分为力闭环方向与位置方向</td><td>力矩接口 + F/T 传感器</td><td>需要已知接触坐标系，接触模式变化时要切换 S</td></tr>
+                        <tr><td>阻抗控制（impedance）</td><td>输入位置偏差，输出力/力矩：让末端表现为弹簧-阻尼系统</td><td>力矩控制臂（低减速比、可反驱，如 Franka）</td><td>位置控制机器人无法直接实现</td></tr>
+                        <tr><td>导纳控制（admittance）</td><td>输入测量力，输出位置修正：$x_d \leftarrow x_d + (Ms^2+Ds+K)^{-1}F_{ext}$（$s$ 为拉普拉斯变量，$M,D,K$ 为虚拟质量/阻尼/刚度）</td><td>位置控制工业臂 + 腕部 F/T</td><td>力传感器噪声直接进入位置环，高频接触下易振荡</td></tr>
+                        <tr><td>搜索运动（search motion）</td><td>螺旋搜索、抖动（dither）：用小幅度规律运动“探”出孔位</td><td>任何臂，无需力传感</td><td>慢（秒级），仅适合小间隙装配</td></tr>
+                        <tr><td>力反馈插入</td><td>恒轴向力 + 按 F/T 读数修正径向/姿态（经典 Remote Center Compliance 思路）</td><td>F/T 传感器 + 精密装配头</td><td>需要调参，换工件要重新整定</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Slide 12: 阻抗控制律与工业现实 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>阻抗控制律与工业装配的现实数字</h2>
+                <pre><code class="language-python"># 关节空间阻抗控制（与第 3 章式 3-15 同一套符号）
+# τ = M(q)·q̈_d + C(q,q̇)·q̇ + g(q) + K·(q_d − q) + D·(q̇_d − q̇)
+def impedance_torque(q, q_dot, q_d, q_dot_d, q_ddot_d):
+    e     = q_d - q                 # 位置误差（注意方向：期望 − 实际）
+    e_dot = q_dot_d - q_dot         # 速度误差
+    tau = M(q) @ q_ddot_d + C(q, q_dot) @ q_dot + g(q) + K_mat @ e + D_mat @ e_dot
+    tau = np.clip(tau, -TORQUE_LIMIT, TORQUE_LIMIT)   # 力矩上限（硬件保护）
+    return tau
+
+# 任务空间版本：把后两项换成 Jᵀ(K_d·e_x + D_d·ė_x)，e_x = x_d − x
+#   K_mat = diag([100..400])  N·m/rad   刚度：接触方向调低（~50-100）
+#   D_mat = 2·ζ·√(K·M)，ζ ≈ 0.7        临界阻尼附近，避免接触振荡</code></pre>
+                <p>写成矩阵形式：$\tau=M\ddot q_d+C\dot q+g+K(q_d-q)+D(\dot q_d-\dot q)$；<strong>少了 $C\dot q+g$ 会重力下垂，少了速度误差项 $\dot q_d-\dot q$ 就变成只有弹簧没有阻尼</strong>。任务空间阻抗把最后两项经 $J^{\mathsf T}$ 映射过去，即第 3 章式 3-15 的 $J^{\mathsf T}(-K_d\tilde x-D_d\dot{\tilde x})$，$\tilde x=x-x_d$。导纳律则是它的对偶：输入力、输出位置修正。<strong>两者的硬件门槛不同：前者（阻抗）要求关节力矩可测/可控，后者（导纳）只要求位置接口加腕部力/力矩传感器。</strong>$K$ 的量纲是 N·m/rad、$D$ 的量纲是 N·m·s/rad（$\zeta$ 为阻尼比，无量纲）；接触方向 $K$ 调低到 50–100，自由方向可到 300–400——<strong>刚度不是越小越好</strong>：太小会抖，太大会撞。阻尼按 $D=2\zeta\sqrt{KM}$ 整定，$\zeta\approx0.7$ 时阶跃响应约 5% 超调，接触切换最平稳。</p>
+                <table>
+                    <thead>
+                        <tr><th>工业指标</th><th>典型数字</th><th>含义</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>孔轴装配间隙</td><td>0.02–0.2 mm（H7/g6 级配合）</td><td>远小于多数机器人绝对定位误差（1–3 mm）</td></tr>
+                        <tr><td>工业机器人重复精度</td><td>±0.02–0.05 mm</td><td>纯位置插入要求间隙 &gt; 3× 重复误差，即 ≥0.15 mm</td></tr>
+                        <tr><td>力控插入良率提升</td><td>~70% → 95%+（间隙 0.05 mm 场景）</td><td>力闭环把“对准误差”转化为“顺应变形”，消除卡死</td></tr>
+                        <tr><td>插入节拍</td><td>2–5 s/次（力控搜索）</td><td>专用自动化设备 &lt;1 s，这是 3C 仍用专机的原因之一</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>力控实验必须有硬件限位与力矩上限</strong>：软件 clip 之外，还要配置关节力矩窗口（如 Franka 的 reflex 阈值）、末端速度上限（&lt;250 mm/s 协作规范）与急停。阻抗刚度调错一个数量级，就是一次真实的撞机事故。</p>
+            </div>
+        </section>
+
+        <!-- Slide 13: 灵巧操作 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>灵巧操作：手内重定向与学习式灵巧手</h2>
+                <ul>
+                    <li><strong>手内重定向（in-hand reorientation）</strong>：OpenAI Dactyl 在 Shadow Hand（24 个关节，其中 20 个主动，4 个欠驱动——主动关节少于关节数）上用大规模<strong>域随机化</strong>（摩擦、质量、延迟、传感噪声全部随机）训练，累计仿真经验相当于上万年；纯本体感知（无视觉）即可盲转方块。这确立了“RL + 域随机化”在灵巧操作上的可行性。</li>
+                    <li><strong>触觉闭环</strong>：视触觉传感器（GelSight/DIGIT 类）分辨率可达 ~40 µm/像素级形变，能检测滑动与接触几何；但主流灵巧手仍以关节编码器为主，<strong>触觉覆盖稀疏</strong>（多数只有指尖数个接触开关）。</li>
+                    <li><strong>学习式灵巧操作（2022–2025 主线）</strong>：
+                        <table>
+                            <thead><tr><th>工作</th><th>做法</th></tr></thead>
+                            <tbody>
+                                <tr><td>DexPoint</td><td>真实点云 + RL 仿真训练，点云作为跨物体表征实现泛化抓取/操作</td></tr>
+                                <tr><td>AnyTeleop</td><td>跨本体遥操作：人手/VR 数据经重定向（retargeting）采集多灵巧手数据，一次采集多手复用</td></tr>
+                                <tr><td>DexMV</td><td>单段人手视频 + RL 微调，把人手演示重定向为灵巧手轨迹</td></tr>
+                                <tr><td>HumanPlus / 人手数据路线</td><td>穿戴式动捕人手与身体，重定向到人形手部做模仿学习（详见 <a href="7-imitation-learning.html">7 · 模仿学习</a>）</td></tr>
+                            </tbody>
+                        </table>
+                    </li>
+                    <li><strong>硬件约束</strong>：欠驱动（腱绳驱动，一个电机拉多指，无法独立控制每个关节）、腱绳磨损（连续高负载寿命常在千小时量级，工业夹爪则为数万小时）、腱传动回程间隙导致位置控制精度下降。Shadow Hand 单手 5–10 万美元，是二指夹爪的 50–100 倍；MTBF（平均无故障时间）差一个数量级，这是产线不用灵巧手的直接原因。</li>
+                </ul>
+                <p class="conclusion"><span class="highlight">灵巧手仍未大规模商用</span>：单手成本 1–10 万美元级、可靠性（MTBF）不及二指夹爪一个量级、20+ DoF 接触控制难度陡增。2024–2026 的现实是：人形机器人演示多用二指/欠驱动手，灵巧手集中在研究与数据手套遥操作场景。</p>
+            </div>
+        </section>
+
+        <!-- Slide 14: 灵巧手 DoF 与替代方案 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>灵巧手自由度、欠驱动与夹爪之外的替代方案</h2>
+                <p>灵巧手的“自由度”要分三层看：<strong>关节数</strong>（能动的转动副）、<strong>主动自由度</strong>（有独立电机的关节）、<strong>任务自由度</strong>（指尖能独立实现的运动维数）。人手的 21–27 个关节由约 20 块肌肉驱动，本身就是高度欠驱动的；机器手照搬关节数，不等于获得同样的操作能力。</p>
+                <table>
+                    <thead><tr><th>末端执行器</th><th>关节数</th><th>主动 DoF</th><th>主动/关节</th><th>价格量级</th><th>典型用途</th></tr></thead>
+                    <tbody>
+                        <tr><td>二指电动夹爪</td><td>1</td><td>1</td><td>1.0</td><td>¥0.3–2 万</td><td>pick-and-place、产线上下料</td></tr>
+                        <tr><td>三指夹爪</td><td>3</td><td>3</td><td>1.0</td><td>¥2–5 万</td><td>异形件、近似对心抓取</td></tr>
+                        <tr><td>欠驱动五指手（如 Inspire 类）</td><td>12</td><td>6</td><td>0.5</td><td>¥2–8 万</td><td>人形机器人演示、遥操作</td></tr>
+                        <tr><td>Allegro Hand</td><td>16</td><td>16</td><td>1.0</td><td>1–2 万美元</td><td>手内重定向研究</td></tr>
+                        <tr><td>Shadow Hand</td><td>24</td><td>20</td><td>0.83</td><td>5–10 万美元</td><td>Dactyl 类灵巧操作研究</td></tr>
+                    </tbody>
+                </table>
+                <p>欠驱动的本质是“电机数少于关节数”，用矩阵写就是：</p>
+                <div class="eq-block"><span class="eq-label">式 9-13 · 欠驱动手的驱动映射</span>
+                    $$ \tau = S^{\top}\tau_a,\qquad S\in\mathbb{R}^{m\times n},\quad m \lt n $$
+                </div>
+                <p>其中 $n$ 是关节数、$m$ 是电机数，$S$ 的零空间维数 $n-m$ 就是“电机无法独立控制”的方向。腱绳、连杆、差动机构把多个关节耦合起来：好处是自适应包络物体、成本与重量低；代价是<strong>指尖位置不能独立规划</strong>，抓取力分配依赖于物体几何，控制上必须把 $S$ 与接触约束一起解。</p>
+                <p>并非所有任务都需要五指。选型先看物体与节拍，而不是看演示视频：</p>
+                <table>
+                    <thead><tr><th>方式</th><th>适用物体</th><th>单次节拍</th><th>典型载荷</th><th>主要局限</th></tr></thead>
+                    <tbody>
+                        <tr><td>二指夹爪</td><td>有平行面、刚性件</td><td>4–8 s</td><td>1–10 kg</td><td>薄片、软物、易碎件难</td></tr>
+                        <tr><td>真空吸盘</td><td>平整、非多孔、非透明</td><td>2–4 s</td><td>0.5–20 kg</td><td>粗糙面漏气，透明/多孔件失效</td></tr>
+                        <tr><td>磁力吸盘</td><td>铁磁材料</td><td>1–3 s</td><td>5–50 kg</td><td>只限钢/铁，需克服剩磁与分离力</td></tr>
+                        <tr><td>软体 / Fin Ray</td><td>果蔬、包装、易碎件</td><td>3–6 s</td><td>&lt;1 kg</td><td>定位精度低，寿命受材料疲劳限制</td></tr>
+                        <tr><td>灵巧手</td><td>工具使用、手内重定向</td><td>5–15 s</td><td>0.5–5 kg</td><td>成本高、可靠性低、控制复杂</td></tr>
+                    </tbody>
+                </table>
+                <p>真空吸盘的载荷可以直接算。直径 $D$ 的吸盘在压差 $\Delta p$ 下能提供的理论吸力为：</p>
+                <div class="eq-block"><span class="eq-label">式 9-14 · 真空吸盘的理论吸力</span>
+                    $$ F = \Delta p\,A = \Delta p\cdot\frac{\pi D^2}{4} $$
+                </div>
+                <p><strong>算例</strong>：$D=30$ mm、$\Delta p=60$ kPa（约 −0.6 bar），则 $A=7.07\times10^{-4}$ m²，$F=42.4$ N；取安全系数 2，竖直提举质量上限 $m=42.4/(2\times9.81)\approx2.16$ kg。若工件表面粗糙导致有效压差只剩 30 kPa，载荷立刻减半——所以吸盘选型表上的“理论吸力”必须再乘 0.5–0.7 的工况系数。</p>
+                <p class="conclusion"><span class="highlight">选型顺序是：先问物体（材质、表面、重量、节拍），再问需不需要灵巧。</span>90% 的工业抓取用二指夹爪或吸盘解决；灵巧手的价值在“工具使用、手内调整、非结构化物体”，而不是“看起来像人手”。</p>
+            </div>
+        </section>
+
+        <!-- Slide 15: 长程任务 TAMP -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>长程任务：TAMP、技能库与失败恢复</h2>
+                <ul>
+                    <li><strong>TAMP（任务与运动规划，Task And Motion Planning）</strong>：符号层（PDDL，规划领域定义语言，描述前置条件与效果）与几何层（运动可行性）联合搜索。代表：PDDLStream 把流的生成器嵌入 PDDL 规划；纯符号解出的计划在几何上常常不可行（物体够不到、放置会碰撞），联合搜索才能剪掉。</li>
+                    <li><strong>行为树（Behavior Tree）</strong>：ROS 2 / Nav2 与多数工业执行器的标准组织方式。Sequence（全成才成）、Fallback（一成即成）、并行节点组合技能，比有限状态机更易复用与调试。</li>
+                    <li><strong>技能库 + 高层调度</strong>：底层技能（grasp/place/insert/pour）参数化封装，高层用规则或 <strong>LLM/VLM 做任务分解</strong>。SayCan 范式：LLM 给每个候选技能打“语言相关性”分，价值函数给“当前可行性”分，两者相乘选下一步——LLM 不需要懂物理，可行性由机器人自己投票。</li>
+                    <li><strong>失败恢复（recovery skill）</strong>：标准三步——松开夹爪 → 回退到安全位形 → 重新感知后再规划；恢复逻辑必须写进每个技能的异常分支，而不是靠人盯着。</li>
+                </ul>
+                <pre><code class="language-text">Root [Sequence] "整理桌面"
+ ├─ [Sequence] "把杯子放上置物架"
+ │   ├─ Perceive(cup)                ─失败─▶ Recovery(回退+重新感知)
+ │   ├─ PlanGrasp(cup)
+ │   ├─ ExecuteGrasp                 ─失败─▶ Fallback[松开→回退→重试×3]
+ │   └─ ExecutePlace(shelf)
+ ├─ [Sequence] "笔放回笔筒"
+ │   └─ …（同构，复用技能库）
+ └─ [Fallback] "无法归类物体"
+     ├─ Detect(unknown_object)
+     └─ AskHuman(该物体放哪里)</code></pre>
+            </div>
+        </section>
+
+        <!-- Slide 16: 仿真与基准 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>操作仿真与基准对比（2024–2026 常用）</h2>
+                <table>
+                    <thead>
+                        <tr><th>基准</th><th>任务类型</th><th>本体</th><th>观测</th><th>GPU 并行</th><th>评测指标</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>ManiSkill3</td><td>操作全家桶：抓取、铰接物体、装配、软体</td><td>Franka、Fetch、UR、灵巧手等</td><td>状态 / 点云 / RGB-D</td><td>是（渲染+物理全 GPU）</td><td>成功率、SPL（按路径长度加权的成功率）、部分分</td></tr>
+                        <tr><td>RLBench</td><td>100+ 桌面任务，语言标注</td><td>Franka + 二指夹爪</td><td>多视角 RGB-D + 关键帧</td><td>否（CPU）</td><td>任务成功率</td></tr>
+                        <tr><td>LIBERO</td><td>终身/多任务学习（130 任务，4 套件）</td><td>Franka</td><td>RGB + 语言指令</td><td>否</td><td>成功率、跨任务迁移</td></tr>
+                        <tr><td>RoboCasa</td><td>厨房级场景，100 任务 + 大规模生成数据</td><td>移动操作平台（Franka + 底盘）</td><td>RGB-D + 语言</td><td>部分</td><td>成功率、活动完成率</td></tr>
+                        <tr><td>FurnitureBench</td><td>家具装配（长程、双臂协同）</td><td>Franka / 双臂平台</td><td>RGB-D + 状态</td><td>否</td><td>装配完成率、阶段进度</td></tr>
+                        <tr><td>BEHAVIOR-1K</td><td>1000 项日常家务活动</td><td>移动双臂 / 人形（OmniGibson）</td><td>RGB-D + 语言 + 状态</td><td>否</td><td>活动成功、状态满足度</td></tr>
+                        <tr><td>Adroit / DexArt</td><td>灵巧手重定向 / 铰接物体操作</td><td>Shadow、Allegro 等灵巧手</td><td>状态 / 点云</td><td>是（GPU 仿真）</td><td>目标姿态误差、成功率</td></tr>
+                    </tbody>
+                </table>
+                <p>基准只解决“可比”，不解决“可用”——真实工位的物体分布、光照与节拍要求，见 <a href="11-data-teleoperation.html">11 · 数据与遥操作</a>。</p>
+            </div>
+        </section>
+
+        <!-- Slide 17: 评测与工业指标 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>评测方法与工业指标：怎样算“能抓”</h2>
+                <ul>
+                    <li><strong>统计规范</strong>：每次报告成功率必须附试验次数。学术惯例 <strong>n ≥ 50</strong>、物体<strong>随机摆放</strong>（位置 + 朝向随机化）；n = 10 的“90% 成功率”置信区间宽到没有意义（Wilson 区间约 [59%, 98%]）。</li>
+                    <li><strong>Bin picking 工业指标</strong>：节拍（cycle time，吸盘式分拣 2–4 s/件，夹爪式 4–8 s/件）与<strong>拣选成功率</strong>。商用系统要求单次抓取成功率 ≥99%（含重试后 ≥99.9%），达不到就需要人工兜底工位。</li>
+                    <li><strong>硬骨头物体</strong>：
+                        <table>
+                            <thead><tr><th>类型</th><th>难点</th><th>现有对策</th></tr></thead>
+                            <tbody>
+                                <tr><td>透明（玻璃杯）</td><td>深度图折射失效，位姿几乎测不准</td><td>偏振/光度立体、学出来的深度补全、吸盘代替夹爪</td></tr>
+                                <tr><td>反光（金属件）</td><td>深度噪声大、点云飞点</td><td>多帧融合、喷显像剂（离线）、基于 RGB 的位姿</td></tr>
+                                <tr><td>柔性（线缆、织物）</td><td>状态空间无穷维，抓取后形变</td><td>形变建模、RL 线缆操作、专用夹具</td></tr>
+                                <tr><td>密集堆叠</td><td>互相遮挡 + 抓取一个会扰动其余</td><td>顺序推理（先抓最上层）、失败后重感知</td></tr>
+                            </tbody>
+                        </table>
+                    </li>
+                </ul>
+                <p><strong>重试的账</strong>：单次成功率 $p$、最多 $n$ 次尝试，综合成功率 $1-(1-p)^n$。$p=0.9,n=3$ 得 99.9%；$p=0.8,n=3$ 只有 99.2%，且 20% 的物体会占用 3 倍节拍。若只允许 2 次尝试，单次必须 96.8% 才能到 99.9%——这就是产线把“单次成功率 ≥99%”写进验收指标的原因。</p>
+                <p class="warning"><strong>抓取成功率的三大注水点</strong>：① 物体位姿已知（直接给了 ground truth）；② 固定光照 + 固定相机（分布外一测就崩）；③ 失败不重试、不统计（只报最好的一批）。审稿或面试时先问这三件事。</p>
+            </div>
+        </section>
+
+        <!-- Slide 18: 位姿误差敏感性 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="位姿误差敏感性">抓取成功率对位姿误差有多敏感？</h2>
+                <p>抓取失败往往不是“算法不会抓”，而是<strong>误差预算</strong>超了。对开度 $w$ 的平行夹爪，平移误差 $e$ 与朝向误差 $\theta$ 会合成为指尖相对物体的等效错位：</p>
+                <div class="eq-block"><span class="eq-label">式 9-15 · 等效错位</span>
+                    $$ \delta = \|e_{xy}\| + \frac{w}{2}|\sin\theta| $$
+                </div>
+                <p>第二项来自“绕物体中心转 $\theta$ 后，边缘点横向移动 $w\theta/2$”。$w=60$ mm、$\theta=2°$ 时它就贡献 $30\times0.035=1.05$ mm，与 1 mm 的平移误差同量级——<strong>角度误差常被低估</strong>。</p>
+                <p>把成功/失败看作“等效错位是否落在指垫有效宽度内”，用正态 probit 模型描述（$\delta_{max}$ 为指垫能吸收的最大错位，$\sigma$ 为接触与感知的综合随机性，$\Phi$ 为标准正态累积分布函数）：</p>
+                <div class="eq-block"><span class="eq-label">式 9-16 · 成功率的 probit 近似</span>
+                    $$ P_{succ} = \Phi\!\left(\frac{\delta_{max}-\delta}{\sigma}\right) $$
+                </div>
+                <p>取 $\delta_{max}=5$ mm、$\sigma=2$ mm（典型平行夹爪 + 2 mm 级感知），得到下表。它不是某个产品的实测曲线，而是用来做<strong>误差预算</strong>的教学模型：</p>
+                <table>
+                    <thead><tr><th>平移误差 e</th><th>角度误差 θ</th><th>等效错位 δ</th><th>预测成功率</th></tr></thead>
+                    <tbody>
+                        <tr><td>0 mm</td><td>0°</td><td>0 mm</td><td>99.4%</td></tr>
+                        <tr><td>1 mm</td><td>0°</td><td>1.0 mm</td><td>97.7%</td></tr>
+                        <tr><td>2 mm</td><td>0°</td><td>2.0 mm</td><td>93.3%</td></tr>
+                        <tr><td>2 mm</td><td>2°</td><td>3.05 mm</td><td>83.5%</td></tr>
+                        <tr><td>3 mm</td><td>2°</td><td>4.05 mm</td><td>68.2%</td></tr>
+                        <tr><td>5 mm</td><td>0°</td><td>5.0 mm</td><td>50.0%</td></tr>
+                        <tr><td>5 mm</td><td>2°</td><td>6.05 mm</td><td>30.0%</td></tr>
+                        <tr><td>8 mm</td><td>0°</td><td>8.0 mm</td><td>6.7%</td></tr>
+                        <tr><td>10 mm</td><td>0°</td><td>10.0 mm</td><td>0.6%</td></tr>
+                    </tbody>
+                </table>
+                <p>这张表最有用的读法是<strong>“5 mm 悬崖”</strong>：误差从 2 mm 涨到 5 mm，成功率从 93% 掉到 50%；再涨到 8 mm 就只剩个位数。开环系统的误差预算通常正好落在这个悬崖附近：</p>
+                <table>
+                    <thead><tr><th>误差源</th><th>典型量级</th><th>是否随距离/温度漂移</th><th>对策</th></tr></thead>
+                    <tbody>
+                        <tr><td>手眼标定残差</td><td>2–5 mm</td><td>是（碰撞后突变）</td><td>定期标定、eye-in-hand 近距重估</td></tr>
+                        <tr><td>物体 6D 位姿估计</td><td>2–10 mm</td><td>是（遮挡、反光）</td><td>多视角、ICP 精配准、抓前重拍</td></tr>
+                        <tr><td>机器人绝对定位</td><td>1–3 mm</td><td>是（温漂、负载）</td><td>激光跟踪仪标定、关节温补</td></tr>
+                        <tr><td>深度噪声（1 m）</td><td>1–5 mm</td><td>是（材质、光照）</td><td>多帧融合、结构光/ToF 互补</td></tr>
+                        <tr><td><strong>RSS（均方根合成）合计</strong></td><td><strong>3.2–12.6 mm</strong></td><td>—</td><td>必须把闭环精度压到 &lt;2 mm</td></tr>
+                    </tbody>
+                </table>
+                <p>按独立误差的均方根合成：下限 $\sqrt{2^2+2^2+1^2+1^2}=3.2$ mm，上限 $\sqrt{5^2+10^2+3^2+5^2}=12.6$ mm。也就是说，<strong>纯开环的误差预算很容易落到 5 mm 悬崖附近</strong>；工业站之所以看起来“很准”，是因为在预抓取点用腕部相机把 3–12 mm 压到 1–2 mm，再用柔顺/力控吸收残余。这解释了本章反复强调的顺序：先闭环，再谈抓取算法。</p>
+                <p class="warning"><strong>只报“平均成功率”会掩盖悬崖</strong>：同一系统在 1 mm 误差下 98%、在 5 mm 下 50%，平均值取决于测试集的误差分布。论文应同时报告位姿误差分布或标注协议；工程验收应报告“最差 10% 工况”的成功率，而不是最好那批。</p>
+            </div>
+        </section>
+
+        <!-- Slide: 自检清单 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。带“算”的条目请真的在纸上写一遍数字。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>写出单点接触的力旋量 $w_i=[f_i;\ p_i\times f_i]$，并解释第二项的力臂从哪量到哪</td><td>式 9-1</td><td>回“力闭合的数学”页，先用手算一个 $p\times f$</td></tr>
+                        <tr><td>☐</td><td>对给定的 $p_i,n_i,t_i$ 逐列拼出 $G_i$，并说出每一列是法向力、切向力还是力矩</td><td>“抓取矩阵 G 的逐列推导”页</td><td>重读该页“单列的物理含义”三条</td></tr>
+                        <tr><td>☐</td><td>算：边长 0.1 m 正方形、$p_{1,2}=(0,\pm0.05)$ 的 $3\times4$ 抓取矩阵，并写对第三行</td><td>推导页、式 9-6</td><td>遮住答案，只用 $p_i\times n_i$ 重算一遍</td></tr>
+                        <tr><td>☐</td><td>算：给定 $f=(f_{n1},f_{t1},f_{n2},f_{t2})$ 求 $Gf$ 的三个分量，并说明法向力何时互相抵消</td><td>推导页“算一次 $Gf$”</td><td>逐行乘一遍，检查法向力是否成对出现</td></tr>
+                        <tr><td>☐</td><td>判断：给定 $\mu$ 与一组 $(f_n,f_t)$，用 $|f_t|/f_n$ 判断是否在摩擦锥内，并算余量</td><td>式 9-9</td><td>回“力闭合的数学”页末尾的摩擦锥定义</td></tr>
+                        <tr><td>☐</td><td>解释为什么二指点接触在三维空间不能力闭合，以及本章为什么把分析降到平面 3 维力旋量</td><td>式 9-3 下方第一条</td><td>重读“两接触点连线那一轴力矩恒为零”的论证</td></tr>
+                        <tr><td>☐</td><td>算：$\mu=0.3$ 时由力平衡求两指法向力，并判断 20 N 上限是否够</td><td>式 9-7、9-8</td><td>按“先令接触 1 饱和”的顺序重算</td></tr>
+                        <tr><td>☐</td><td>说出阻抗与导纳各自的输入/输出，以及各自需要什么硬件接口</td><td>阻抗控制律页、接触丰富操作页</td><td>重读“前者要求力矩可测/可控，后者只要位置接口 + 腕部 F/T”一句</td></tr>
+                        <tr><td>☐</td><td>解释轴孔插入为什么“越推越紧”，并给出两条对策</td><td>接触丰富操作页</td><td>把摩擦锥与自锁联系起来重讲一遍</td></tr>
+                        <tr><td>☐</td><td>把开环误差预算（3.2–12.6 mm）与“5 mm 悬崖”连起来，说明为什么必须先闭环</td><td>式 9-15、9-16 所在页</td><td>重读误差预算表与成功率表</td></tr>
+                        <tr><td>☐</td><td>说出抓取成功率报告的三个注水点，并用 $1-(1-p)^n$ 算重试后的综合成功率</td><td>评测与工业指标页</td><td>重算 $p=0.9,n=3$ 与 $p=0.8,n=3$</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 5 道题；做错 2 道以上，回到清单中对应的那条重读。</p>
+            </div>
+        </section>
+
+        <!-- Slide 19: 自测与结论 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自测</h2>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：99% 的成功率为什么搬不到你的工位？</h3>
+                        <p>论文报告 99% 抓取成功率。列出至少三条会让它在你工位上失效的原因，并说明报告里还应附什么统计信息。</p>
+                        <div class="answer-section">
+                            <p>论文的 99% 通常建立在：已知/受控物体分布、固定光照与相机标定、单一夹爪与物体类型、失败可重试不计入。换工位后标定漂移、新 SKU、反光/柔性物体会把成功率打到 70% 以下；还要看试验次数 $n$ 与随机化协议（物体位姿是否随机、是否 report 最差工况）。只报平均成功率会掩盖“5 mm 悬崖”。</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 2：阻抗与导纳，各需要什么硬件？</h3>
+                        <p>从输入/输出关系出发，说明阻抗控制和导纳控制分别适合什么执行器，并指出哪一种只要求位置接口加腕部力/力矩传感器。</p>
+                        <div class="answer-section">
+                            <p>阻抗控制“输入位置偏差、输出力”，需要<strong>力矩控制接口</strong>（低减速比、可反驱的臂，如 Franka），且关节力矩可测/可控；导纳控制“输入测量力、输出位置修正”，适合<strong>高刚度位置控制工业臂</strong>加腕部 F/T 传感器，只要求位置接口。二者是同一弹簧-阻尼目标的两个实现方向：力矩接口做前者，位置接口做后者。</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 3：轴孔插入为什么“越推越紧”？</h3>
+                        <p>用摩擦锥解释 jamming 的机理，并给出两条工程对策。</p>
+                        <div class="answer-section">
+                            <p>纯位置控制下，对准误差迫使轴与孔单边接触；推力越大，接触法向力越大，摩擦阻力 $f_t\le\mu f_n$ 也同步增大，力旋量落入接触点摩擦锥的组合内形成自锁——推得越用力，卡得越死（jamming）。对策：① 降低接触方向刚度（阻抗/柔顺控制），让位置误差转成可控的接触力；② 用搜索运动（螺旋、抖动）改变接触几何，把单边接触“探”成可进入的姿态。</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 4：这两组接触力在摩擦锥内吗？</h3>
+                        <p>取 $\mu=0.5$。接触 A：$f_n=12\ \text{N}$、$f_t=4.5\ \text{N}$；接触 B：$f_n=8\ \text{N}$、$f_t=4.4\ \text{N}$。分别算 $|f_t|/f_n$，判断是否可行，并给出余量或缺口。</p>
+                        <div class="answer-section">
+                            <p>接触 A：$4.5/12=0.375\le0.5$，在锥内；最大切向力 $\mu f_n=6\ \text{N}$，余量 $6-4.5=1.5\ \text{N}$。<br>
+                            接触 B：$4.4/8=0.55\gt0.5$，<strong>超出摩擦锥</strong>；要满足 $4.4\le0.5f_n$ 需 $f_n\ge8.8\ \text{N}$，法向力还差 $0.8\ \text{N}$（或把 $f_t$ 降到 $4\ \text{N}$）。注意判断只需比值，不需要知道物体多重。</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 5：换一个尺寸，重写 G 并求合力</h3>
+                        <p>正方形边长改为 $0.08\ \text{m}$，接触点 $p_1=(0,0.04)$、$p_2=(0,-0.04)$，法向与切向同推导页。① 写出 $3\times4$ 的 $G$；② 取 $f=(8,1,8,1)^{\mathsf T}$，求 $Gf$；③ 说明为什么 $f_y$ 为 0。</p>
+                        <div class="answer-section">
+                            <p>① 力矩行只剩力臂 $0.04$：$G=\begin{bmatrix}0&1&0&1\\-1&0&1&0\\0&-0.04&0&0.04\end{bmatrix}$。<br>
+                            ② $f_x=0\times8+1\times1+0\times8+1\times1=2\ \text{N}$；$f_y=-8+8=0$；$m_z=-0.04\times1+0.04\times1=0$，所以 $Gf=(2,0,0)$。<br>
+                            ③ 两指法向力都是 8 N、方向相反（$n_1=(0,-1)$、$n_2=(0,1)$），作为内力抵消；合力只剩两侧摩擦 $1+1=2\ \text{N}$。这也说明夹紧力本身不产生净外力，只有摩擦在抵抗外载。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="conclusion"><span class="highlight">操作能力的成熟度 = 抓取生成的泛化性 × 执行闭环的鲁棒性 × 失败恢复的完备性 × 评测的可信度。</span>只报开环抓取成功率的工作，无论数字多高都还没有跨过工程门槛。学习式方法（RL / 模仿 / VLA，见 <a href="6-reinforcement-learning.html">6 · 强化学习</a>、<a href="7-imitation-learning.html">7 · 模仿学习</a>、<a href="8-vla-models.html">8 · VLA</a>）正在替换本章的每一个模块，但替换的前提是你先理解这些模块在解决什么问题。</p>
+            </div>
+        </section>
+
+        <!-- UI Elements -->
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

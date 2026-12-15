@@ -7,6 +7,7 @@
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📖</text></svg>">
     <link rel="stylesheet" href="./references/style.css">
     <link rel="stylesheet" href="../../../prism/prism.css">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
     <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
     <script>mermaid.initialize({ startOnLoad: true, theme: 'neutral' });</script>
 </head>
@@ -85,6 +86,115 @@
                 </div>
             </div>
         </section>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+        <!-- ======== notes-part: part_rl_basics 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>RL 在优化什么</h3>
+                <h4>目标函数</h4>
+                <p>强化学习的目标，是找到一组参数 $\theta$，让模型生成的回答获得的期望回报最大：</p>
+                <p>$$J(\theta)=\mathbb{E}_{\tau\sim\pi_\theta}\big[R(\tau)\big]$$</p>
+                <p>$\tau$ 是一条完整的轨迹（一个 Prompt 加上模型生成的回答），$R(\tau)$ 是它的得分，$\pi_\theta$ 是参数为 $\theta$ 的策略。</p>
+                <h4>难点：不能直接求导</h4>
+                <p>SFT 的数据集固定，直接对 $\log\pi_\theta(y_t\mid y_{&lt;t})$ 求导就行。RL 不一样：<strong>数据是模型自己生成的，期望下面的分布本身就含有 $\theta$</strong>。参数一变，生成的分布就跟着变。</p>
+                <div class="intro-block">
+                    <p>所以不能直接对 $J(\theta)$ 求导，必须想办法把梯度“挪”到期望里面去。下一页就做这件事。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>策略梯度：把梯度挪进期望</h3>
+                <h4>第一步：对数导数恒等式</h4>
+                <p>用 $\nabla_\theta p=p\,\nabla_\theta\log p$ 改写：</p>
+                <p>$$\nabla_{\theta}J(\theta)=\mathbb{E}_{\tau\sim\pi_{\theta}}\big[R(\tau)\,\nabla_{\theta}\log\pi_{\theta}(\tau)\big]$$</p>
+                <h4>第二步：展开整条轨迹的概率</h4>
+                <p>$$\pi_{\theta}(\tau)=\rho(s_0)\prod_{t}\pi_{\theta}(a_t\mid s_t)\,p(s_{t+1}\mid s_t,a_t)$$</p>
+                <p>$\rho(s_0)$ 是初始状态分布，$p$ 是环境转移，这两项都和 $\theta$ 无关。取对数再求导，它们全部消掉：</p>
+                <p>$$\nabla_{\theta}\log\pi_{\theta}(\tau)=\sum_{t}\nabla_{\theta}\log\pi_{\theta}(a_t\mid s_t)$$</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>策略梯度：结果与含义</h3>
+                <h4>第三步：利用因果性</h4>
+                <p>第 $t$ 个 token 之前的奖励和 $a_t$ 无关，对梯度的贡献期望为零。所以 $R(\tau)$ 可以换成从 $t$ 起的回报 $G_t$：</p>
+                <p>$$\nabla_{\theta}J(\theta)=\mathbb{E}\Big[\sum_{t}G_t\,\nabla_{\theta}\log\pi_{\theta}(a_t\mid s_t)\Big]$$</p>
+                <p>这就是 REINFORCE 算法。在 LLM 里，$a_t$ 是第 $t$ 个 token，$s_t$ 是 Prompt 加上前面已生成的 token。</p>
+                <div class="intro-block">
+                    <p><strong>这个式子在说什么：</strong>某个 token 后面跟着的回报越高，它的对数概率就被推得越高，力度和回报成正比。</p>
+                </div>
+                <h4>它和 SFT 是同一个东西</h4>
+                <p>把 $G_t$ 换成常数 1，这个梯度就和 SFT 一模一样。所以 SFT 可以看成“所有 token 的回报都相同”的特例。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>基线：减掉平均值，梯度不变</h3>
+                <h4>问题</h4>
+                <p>如果所有回答的得分都是正的，那每个 token 的概率都会被往上推，只是幅度不同。训练因此很不稳定。</p>
+                <h4>做法</h4>
+                <p>减去一个只依赖状态、不依赖动作的量 $b(s)$，叫作基线（baseline）：</p>
+                <p>$$\nabla_{\theta}J(\theta)=\mathbb{E}\Big[\sum_{t}\big(G_t-b(s_t)\big)\nabla_{\theta}\log\pi_{\theta}(a_t\mid s_t)\Big]$$</p>
+                <h4>为什么可以这样减</h4>
+                <p>减掉的那一项期望为 0：</p>
+                <p>$$b(s)\sum_{a}\pi_{\theta}(a\mid s)\frac{\nabla_{\theta}\pi_{\theta}(a\mid s)}{\pi_{\theta}(a\mid s)}=b(s)\nabla_{\theta}\sum_{a}\pi_{\theta}(a\mid s)=b(s)\nabla_{\theta}1=0$$</p>
+                <p>关键在倒数第二步：所有动作的概率加起来恒等于 1，对 $\theta$ 求导必然是 0。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>基线：这就是 GRPO 的理论基础</h3>
+                <h4>结论</h4>
+                <p>只要 $b$ 不依赖动作，减掉基线不改变梯度的期望，却能降低方差。</p>
+                <div class="intro-block">
+                    <p><strong>GRPO 用的正是这条性质。</strong>同一道题生成 $G$ 个回答，用它们的平均得分当基线：比平均高的回答被加强，比平均低的被削弱。不需要再训练一个模型来预测“平均分”。</p>
+                </div>
+                <h4>优势函数</h4>
+                <p>减掉基线之后剩下的量叫作优势（Advantage）：</p>
+                <p>$$A(s,a)=Q(s,a)-V(s)$$</p>
+                <p>它衡量“这个动作比平均水平好多少”，也就是教程前面「优势函数」那一页讲的 +20 分。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>为什么 LLM 不用基于价值的方法</h3>
+                <p>传统强化学习里，Q-learning 这类方法要先估计每个动作的得分，再选得分最高的：</p>
+                <p>$$Q(s_t,a_t)\leftarrow Q(s_t,a_t)+\alpha\big[r_t+\gamma\max_{a'}Q(s_{t+1},a')-Q(s_t,a_t)\big]$$</p>
+                <p>但这个思路搬到 LLM 上行不通：</p>
+                <table>
+                    <thead><tr><th>问题</th><th>说明</th></tr></thead>
+                    <tbody>
+                        <tr><td>$\max_{a'}$ 无法枚举</td><td>词表有几万到十几万个 token，每更新一次都要给整个词表打分</td></tr>
+                        <tr><td>状态几乎不重复</td><td>状态是 Prompt 加生成前缀，同一个前缀基本只出现一次</td></tr>
+                        <tr><td>要的是分布不是动作</td><td>采样需要概率分布，温度、top-p 都建立在分布之上</td></tr>
+                    </tbody>
+                </table>
+                <div class="intro-block">
+                    <p><strong>所以 LLM 走基于策略的路线。</strong>模型最后一层的 softmax 本身就是 $\pi_\theta(a\mid s)$；策略梯度只用实际采样到的那个 token 的对数概率，生成时已经算过了。</p>
+                </div>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_rl_basics 结束 ======== -->
 
         <!-- ==================== 策略 Policy ==================== -->
         <section class="slide">
@@ -369,6 +479,116 @@ rewards += reward_model_scores  # 直接加到总奖励上</code></pre>
             </div>
         </section>
 
+
+
+
+
+
+
+
+
+
+
+
+
+        <!-- ======== notes-part: part_grpo 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>GRPO 的目标函数</h3>
+                <p>对每个问题 $q$，从旧策略 $\pi_{\theta_{\text{old}}}$ 采样一组 $G$ 个回答 $\{o_1,\dots,o_G\}$，然后最大化：</p>
+                <p>$$\begin{aligned}\mathcal{J}_{GRPO}(\theta)=\mathbb{E}\Bigg[\frac{1}{G}\sum_{i=1}^{G}\frac{1}{|o_i|}\sum_{t=1}^{|o_i|}\Big(&\min\big(r_{i,t}(\theta)\hat{A}_{i,t},\ \mathrm{clip}(r_{i,t}(\theta),1-\varepsilon,1+\varepsilon)\hat{A}_{i,t}\big)\\&-\beta\,\mathbb{D}_{KL}[\pi_\theta\,\|\,\pi_{\text{ref}}]\Big)\Bigg]\end{aligned}$$</p>
+                <p>这个式子看起来很长，其实只有三个部分：</p>
+                <table>
+                    <thead><tr><th>部分</th><th>定义</th><th>作用</th></tr></thead>
+                    <tbody>
+                        <tr><td>$r_{i,t}(\theta)$</td><td>$\dfrac{\pi_\theta(o_{i,t}\mid q,o_{i,&lt;t})}{\pi_{\theta_{\text{old}}}(o_{i,t}\mid q,o_{i,&lt;t})}$</td><td>新旧策略在同一个 token 上的概率比</td></tr>
+                        <tr><td>$\hat{A}_{i,t}$</td><td>组内相对优势，见下页</td><td>这个回答比同组平均好多少</td></tr>
+                        <tr><td>$\mathbb{D}_{KL}$</td><td>当前策略与参考策略的 KL 散度</td><td>防止偏离参考模型太远</td></tr>
+                    </tbody>
+                </table>
+                <div class="intro-block">
+                    <p>和 PPO 的目标函数对比，你会发现形式几乎一样。区别只在两处：<strong>优势怎么算</strong>（下一页），以及 <strong>KL 放在哪里</strong>（直接加在 loss 里）。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>GRPO 的优势：组内标准化</h3>
+                <h4>公式</h4>
+                <p>同一道题的 $G$ 个回答各有一个得分 $\{r_1,\dots,r_G\}$。第 $i$ 个回答的优势是：</p>
+                <p>$$\hat{A}_{i,t}=\frac{r_i-\operatorname{mean}(\{r_1,\dots,r_G\})}{\operatorname{std}(\{r_1,\dots,r_G\})}$$</p>
+                <p>下标 $t$ 说明：同一条回答里的所有 token 共用同一个优势值。</p>
+                <h4>它就是上一节的「基线」</h4>
+                <p>回到「基线」那一页的结论：减去一个不依赖动作的量，梯度的期望不变。这里减掉的 $\operatorname{mean}$ 正是基线，只不过它不是某个模型预测出来的，而是<strong>用同一道题的其他回答算出来的</strong>。</p>
+                <h4>和 MiniMind 代码的对应</h4>
+                <pre><code class="language-python"># train_grpo.py：与教程「优势函数」一页相同的代码
+grouped_rewards = rewards.view(-1, args.num_generations)  # [B, G]
+mean_r = grouped_rewards.mean(dim=1).repeat_interleave(args.num_generations)
+std_r = grouped_rewards.std(dim=1, unbiased=False).repeat_interleave(args.num_generations)
+advantages = (rewards - mean_r) / (std_r + 1e-4)  # 组内标准化
+# 计算损失时，一条回答内的所有 token 共用同一个优势
+per_token_loss1 = ratio * advantages.unsqueeze(1)</code></pre>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>基线还可以怎么取</h3>
+                <p>GRPO 不是唯一的选择。「减去一个基线」这个思路，基线取什么，就得到不同的算法：</p>
+                <table>
+                    <thead><tr><th>算法</th><th>基线</th><th>优势</th></tr></thead>
+                    <tbody>
+                        <tr><td>ReMax</td><td>同一道题贪心解码的得分</td><td>$\hat{A}_{i,t}=R_i-R_{\text{greedy}}$</td></tr>
+                        <tr><td>RLOO</td><td>同组其他 $G-1$ 个回答的平均</td><td>$\hat{A}_{i,t}=R_i-\frac{1}{G-1}\sum_{j\neq i}R_j$</td></tr>
+                        <tr><td>GRPO</td><td>同组全部 $G$ 个回答的平均</td><td>$\hat{A}_{i,t}=\frac{R_i-\operatorname{mean}(\{R_j\})}{\operatorname{std}(\{R_j\})}$</td></tr>
+                    </tbody>
+                </table>
+                <div class="intro-block">
+                    <p><strong>RLOO 为什么要“去掉自己”：</strong>算第 $i$ 个回答的基线时，如果把它自己的得分也算进去，基线就和这个回答相关了，不再满足“基线不依赖动作”的条件。留一法（leave-one-out）保证基线里不含自己，所以是无偏的。</p>
+                    <p><strong>GRPO 为什么“除以标准差”：</strong>让简单题和难题的优势处在同一个尺度上。代价是分母依赖分子，估计变成有偏的。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>KL 惩罚：三个单样本估计量</h3>
+                <h4>问题</h4>
+                <p>我们想约束的是当前策略和参考策略之间的 KL 散度：</p>
+                <p>$$\text{KL}(\pi_\theta\,\|\,\pi_{\text{ref}})=\mathbb{E}_{y\sim\pi_\theta}\left[\log\frac{\pi_\theta(y\mid x)}{\pi_{\text{ref}}(y\mid x)}\right]$$</p>
+                <p>这是对整个分布求期望，要遍历所有可能的回答 $y$，算不出来。实际手里只有采样到的那一条。</p>
+                <h4>解法：用一条样本估计</h4>
+                <p>记 $\rho=\log\dfrac{\pi_\theta(y\mid x)}{\pi_{\text{ref}}(y\mid x)}$，John Schulman 给出三个估计量：</p>
+                <table>
+                    <thead><tr><th>估计量</th><th>公式</th><th>值无偏</th><th>特点</th></tr></thead>
+                    <tbody>
+                        <tr><td>$k_1$</td><td>$\rho$</td><td>是</td><td>方差大，分布偏离时对数增长</td></tr>
+                        <tr><td>$k_2$</td><td>$\frac{1}{2}\rho^2$</td><td>否</td><td>方差小，但值有偏</td></tr>
+                        <tr><td>$k_3$</td><td>$e^{-\rho}-1+\rho$</td><td>是</td><td>参考模型附近方差小，GRPO 用这个</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>KL 惩罚：对应到代码</h3>
+                <p>令 $a=\log\pi_{\text{ref}}-\log\pi_\theta=-\rho$，那么 $k_3=e^{a}-a-1$。教程「KL 散度惩罚」那一页的公式 <code>exp(Δ) - Δ - 1</code> 就是它，其中 $\Delta=a$：</p>
+                <pre><code class="language-python"># train_grpo.py：per-token KL 散度（与教程「KL 散度惩罚」一页相同）
+kl_div = ref_per_token_logps - per_token_logps     # 这就是 Δ = a = -ρ
+per_token_kl = torch.exp(kl_div) - kl_div - 1      # k3 估计量，恒 ≥ 0</code></pre>
+                <h4>为什么 $k_3$ 总是非负的</h4>
+                <p>$e^{a}\ge 1+a$ 对任意 $a$ 成立（指数函数在 $a=0$ 处的切线下方），所以 $e^{a}-a-1\ge 0$。两个策略完全相同时 $a=0$，估计量为 0；偏离越远，它增长得越快。</p>
+                <h4>KL 放在哪里</h4>
+                <div class="intro-block">
+                    <p><strong>GRPO 把 KL 直接加在 loss 里</strong>（KL in loss），优势 $\hat{A}$ 里不含 KL，是纯粹的“质量信号”。</p>
+                    <p><strong>PPO 和 RLOO 把 KL 从奖励里减掉</strong>（KL in reward），KL 会进入优势的计算。</p>
+                </div>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_grpo 结束 ======== -->
+
         <!-- ==================== GRPO 核心思想 ==================== -->
         <section class="slide">
             <div class="slide-content">
@@ -493,6 +713,122 @@ loss = (policy_loss + aux_loss) / args.accumulation_steps</code></pre>
             </div>
         </section>
 
+
+
+
+
+
+
+
+
+        <!-- ======== notes-part: part_after_grpo 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>GRPO 有哪三个毛病</h3>
+                <p>前面推完了 GRPO 的公式。它比 PPO 省了一个 Critic，但也带来了三个新问题。2025 年的很多工作都在修这三个问题：</p>
+                <h4>毛病一：熵坍塌</h4>
+                <p>训练开始没多久，策略的熵就急剧下降、趋近于零。模型对自己的回答过于自信，再也生成不出多样化的回答，陷入局部最优。</p>
+                <h4>毛病二：梯度消失</h4>
+                <p>一组 $G$ 个回答里，如果<strong>全对或者全错</strong>，那么所有奖励都相等：</p>
+                <p>$$\hat{A}_{i,t}=\frac{r_i-\operatorname{mean}(\{r_j\})}{\operatorname{std}(\{r_j\})}=0$$</p>
+                <p>优势全是 0，这一组样本的梯度也是 0。全对的题太简单，全错的题太难，两种情况都在白白消耗生成成本。</p>
+                <h4>毛病三：截断样本带来噪声</h4>
+                <p>回答太长会被截断，截断的回答通常拿不到奖励。于是一个本来正确的推理过程，只因为写得长就被扣分，给训练引入了噪声。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>DAPO：针对这些毛病做了四个改动</h3>
+                <p>$$\begin{aligned}\mathcal{J}_{\mathrm{DAPO}}(\theta)=\mathbb{E}\Bigg[\frac{1}{\sum_{i=1}^{G}|o_i|}\sum_{i=1}^{G}\;&\sum_{t=1}^{|o_i|}\min\big(r_{i,t}\hat{A}_{i,t},\\&\mathrm{clip}(r_{i,t},1-\varepsilon_{\text{low}},1+\varepsilon_{\text{high}})\hat{A}_{i,t}\big)\Bigg]\end{aligned}$$</p>
+                <p>$$\text{s.t.}\quad 0&lt;\big|\{o_i\mid \text{is\_equivalent}(a,o_i)\}\big|&lt;G$$</p>
+                <table>
+                    <thead><tr><th>改动</th><th>在公式里的体现</th><th>针对的问题</th></tr></thead>
+                    <tbody>
+                        <tr><td>Clip-Higher</td><td>上下界不对称：$\varepsilon_{\text{low}}&lt;\varepsilon_{\text{high}}$</td><td>熵坍塌</td></tr>
+                        <tr><td>动态采样</td><td>约束条件：全对或全错的组直接丢弃，重新采样</td><td>梯度消失</td></tr>
+                        <tr><td>过长奖励塑造</td><td>不在公式里，改的是奖励函数</td><td>截断噪声</td></tr>
+                        <tr><td>Token 级损失</td><td>分母从 $\frac{1}{|o_i|}$ 改成 $\frac{1}{\sum_i|o_i|}$</td><td>另一个问题：长回答里每个 token 的权重被 $\frac{1}{|o_i|}$ 稀释</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>Clip-Higher 为什么能缓解熵坍塌</h3>
+                <p>回到 PPO 截断目标的规则：当优势为正、比值超过 $1+\varepsilon$ 时，梯度变成 0。</p>
+                <p>把这个规则和“概率比”的定义放在一起看。比值是 $r_{i,t}=\pi_\theta/\pi_{\theta_{\text{old}}}$，裁剪限制的是概率<strong>变化的倍数</strong>，最多只能变成原来的 $1+\varepsilon$ 倍：</p>
+                <table>
+                    <thead><tr><th>token 原本的概率</th><th>一次更新后最多涨到（$\varepsilon=0.2$）</th></tr></thead>
+                    <tbody>
+                        <tr><td>0.5（常用词）</td><td>0.6</td></tr>
+                        <tr><td>0.01（罕见的“分叉点”词）</td><td>0.012</td></tr>
+                    </tbody>
+                </table>
+                <p>常用词本来就常用，涨 20% 已经足够。但一个概率只有 0.01 的词，要想成为模型愿意选择的选项，可能需要翻好几倍。固定 20% 的上限让它<strong>每次最多只能涨这么一点</strong>，探索空间被卡死。低概率 token 涨不上去，分布只会越来越尖，这就是熵坍塌。</p>
+                <div class="intro-block">
+                    <p>Clip-Higher 把上界单独放宽（$\varepsilon_{\text{high}}&gt;\varepsilon_{\text{low}}$），给低概率 token 留出上涨的空间，同时保留下界来限制概率下降的幅度。MiniMind 的 CISPO 更进一步，下界干脆不裁。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>Dr.GRPO 与 GSPO：修两处偏差</h3>
+                <h4>Dr.GRPO：去掉两个除法</h4>
+                <p>$$\hat{A}_{i,t}=R_i-\operatorname{mean}(\{R_j\}_{j=1}^{G})$$</p>
+                <p>GRPO 的优势除了 $\operatorname{std}$，损失又除了 $|o_i|$，这两处除法各带来一个偏差：</p>
+                <ul>
+                    <li><strong>响应长度偏差</strong>，来自除以 $|o_i|$：回答越长，每个 token 分到的梯度越小。于是正确回答里偏好短的，错误回答里偏好长的。</li>
+                    <li><strong>问题难度偏差</strong>，来自除以 $\operatorname{std}$：奖励几乎全是 0 或全是 1 的题，标准差很小，优势反而被放得很大。太简单和太难的题被过度加权。</li>
+                </ul>
+                <p>Dr.GRPO 把这两个除法都去掉。后续的 GPG 认为“直接去掉标准差”太草率，改进了优势的缩放方式。</p>
+                <h4>GSPO：比值改成序列级</h4>
+                <p>$$s_i(\theta)=\Big(\frac{\pi_\theta(y_i\mid x)}{\pi_{\theta_{\text{old}}}(y_i\mid x)}\Big)^{\frac{1}{|y_i|}}=\exp\Big(\frac{1}{|y_i|}\sum_{t=1}^{|y_i|}\log\frac{\pi_\theta(y_{i,t}\mid x,y_{i,&lt;t})}{\pi_{\theta_{\text{old}}}(y_{i,t}\mid x,y_{i,&lt;t})}\Big)$$</p>
+                <p>GRPO 的比值是 token 级的，奖励却是序列级的，两者粒度不对齐。GSPO 改用整条回答的几何平均概率比，再做长度归一化。在 MoE 模型上尤其重要：新旧策略可能激活不同的专家，token 级的比值噪声很大。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>CISPO 的公式：裁权重，不裁梯度</h3>
+                <h4>问题</h4>
+                <p>PPO 和 GRPO 一旦裁剪，梯度就变成 0。但有一类 token 特别怕这个：</p>
+                <div class="intro-block">
+                    <p><em>However</em>、<em>Wait</em>、<em>Recheck</em> 这类词是推理路径上的<strong>“分叉点”</strong>。它们在基座模型里概率很低，所以一旦被采样到，比值 $r_{i,t}$ 就会很大。第一次更新后它们就被裁掉了，<strong>之后再也无法贡献梯度</strong>。</p>
+                </div>
+                <h4>CISPO 的做法</h4>
+                <p>把裁剪从“策略更新”挪到“重要性采样权重”上，并且对权重停止梯度：</p>
+                <p>$$\hat{r}_{i,t}(\theta)=\mathrm{clip}(r_{i,t}(\theta),1-\varepsilon_{\text{low}},1+\varepsilon_{\text{high}})$$</p>
+                <p>$$J_{\text{CISPO}}(\theta)=\mathbb{E}\Bigg[\frac{1}{\sum_i|o_i|}\sum_{i,t}\mathrm{sg}\big(\hat{r}_{i,t}(\theta)\big)\,\hat{A}_{i,t}\,\log\pi_\theta(o_{i,t}\mid q,o_{i,&lt;t})\Bigg]$$</p>
+                <p>$\mathrm{sg}(\cdot)$ 表示停止梯度（stop gradient）。被裁剪的只是乘在前面的<strong>系数</strong>，后面 $\log\pi_\theta$ 的梯度始终保留。CISPO 来自 MiniMax-M1。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>CISPO：对应到代码</h3>
+                <p>对照 MiniMind 的 CISPO 分支，公式和代码逐项对应：</p>
+                <pre><code class="language-python"># train_grpo.py（与教程「GRPO 损失函数」一页相同）
+if args.loss_type == "cispo":  # 默认：CISPO
+clamped_ratio = torch.clamp(ratio, max=args.epsilon_high).detach()
+per_token_loss = -(clamped_ratio * advantages.unsqueeze(1) * per_token_logps)</code></pre>
+                <table>
+                    <thead><tr><th>公式</th><th>代码</th></tr></thead>
+                    <tbody>
+                        <tr><td>$\hat{r}_{i,t}$</td><td><code>torch.clamp(ratio, max=…)</code></td></tr>
+                        <tr><td>$\mathrm{sg}(\cdot)$</td><td><code>.detach()</code></td></tr>
+                        <tr><td>$\hat{A}_{i,t}$</td><td><code>advantages.unsqueeze(1)</code></td></tr>
+                        <tr><td>$\log\pi_\theta(o_{i,t}\mid\cdot)$</td><td><code>per_token_logps</code></td></tr>
+                        <tr><td>$\frac{1}{\sum_i\lvert o_i\rvert}$</td><td>按有效 token 求平均</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>MiniMind 只裁上界。</strong>MiniMax-M1 原版上下界都裁，MiniMind 把下界放开，允许策略更大胆地向好的方向更新。详见下一页。</p>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_after_grpo 结束 ======== -->
+
         <!-- ==================== CISPO 变体详解 ==================== -->
         <section class="slide">
             <div class="slide-content">
@@ -572,6 +908,145 @@ completion_mask = (torch.arange(...) &lt;= eos_idx.unsqueeze(1)) & completion_pa
                 </div>
             </div>
         </section>
+
+
+
+
+
+
+
+
+
+
+
+        <!-- ======== notes-part: part_ppo 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>PPO 的出发点：旧数据怎么重复用</h3>
+                <h4>问题</h4>
+                <p>策略梯度是 on-policy 的：梯度里的期望要求样本来自<strong>当前</strong>的 $\pi_\theta$。参数一更新，已经采样出来的数据就过期了。</p>
+                <p>但对大模型来说，生成一批 rollout 的成本远高于一次反向传播。一批数据只用一次就扔掉，太浪费。</p>
+                <h4>重要性采样</h4>
+                <p>用旧策略的样本来估计新策略下的期望，只需要乘上一个修正系数：</p>
+                <p>$$\mathbb{E}_{a\sim\pi_{\theta}}\big[f(a)\big]=\mathbb{E}_{a\sim\pi_{\theta_{\text{old}}}}\Big[\frac{\pi_{\theta}(a\mid s)}{\pi_{\theta_{\text{old}}}(a\mid s)}\,f(a)\Big]$$</p>
+                <p>等号左边是“新策略下的平均”，右边是“旧策略采样、再按概率比修正”。两边期望相同，所以旧数据可以继续用。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>代到策略梯度里：ratio 的来历</h3>
+                <p>把重要性采样里的 $f(a)$ 换成策略梯度的被积项，就得到代理目标（surrogate objective）：</p>
+                <p>$$L^{CPI}(\theta)=\hat{\mathbb{E}}_t\big[r_t(\theta)\,\hat{A}_t\big],\qquad r_t(\theta)=\frac{\pi_{\theta}(a_t\mid s_t)}{\pi_{\theta_{\text{old}}}(a_t\mid s_t)}$$</p>
+                <p>$r_t(\theta)$ 是新旧策略在同一个 token 上的概率比：</p>
+                <ul>
+                    <li>采样那一刻 $\theta=\theta_{\text{old}}$，$r_t=1$。</li>
+                    <li>之后每更新一次，$r_t$ 就离 1 远一点。它衡量的是<strong>策略在这个 token 上变了多少</strong>。</li>
+                </ul>
+                <div class="intro-block">
+                    <p>这就是教程代码里 <code>ratio = torch.exp(new_logp - old_logp)</code> 的来历：概率比取对数就是对数概率之差，再取指数还原。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>PPO 的截断目标</h3>
+                <h4>问题</h4>
+                <p>重要性采样有个前提：新旧策略不能差太远，否则修正系数的方差会迅速放大。TRPO 的做法是加一个带约束的优化，求解很复杂。</p>
+                <h4>PPO 的做法：直接裁剪</h4>
+                <p>$$L^{CLIP}(\theta)=\hat{\mathbb{E}}_t\Big[\min\big(r_t(\theta)\hat{A}_t,\ \mathrm{clip}(r_t(\theta),1-\varepsilon,1+\varepsilon)\hat{A}_t\big)\Big]$$</p>
+                <p>$\mathrm{clip}(\cdot,1-\varepsilon,1+\varepsilon)$ 把比值强行限制在 $[1-\varepsilon,\,1+\varepsilon]$ 里，$\varepsilon$ 是裁剪幅度。取 $\min$ 的效果是给目标取一个<strong>悲观下界</strong>。</p>
+                <h4>什么时候梯度变成 0</h4>
+                <table>
+                    <thead><tr><th>优势</th><th>比值 $r_t$</th><th>梯度</th><th>含义</th></tr></thead>
+                    <tbody>
+                        <tr><td>$\hat{A}_t&gt;0$</td><td>$r_t&gt;1+\varepsilon$</td><td>0</td><td>好动作的概率已经提得够多，不再继续鼓励</td></tr>
+                        <tr><td>$\hat{A}_t&lt;0$</td><td>$r_t&lt;1-\varepsilon$</td><td>0</td><td>坏动作的概率已经压得够低，不再继续惩罚</td></tr>
+                        <tr><td>任意</td><td>$1-\varepsilon\le r_t\le 1+\varepsilon$</td><td>正常</td><td>裁剪不起作用，就是普通的策略梯度</td></tr>
+                    </tbody>
+                </table>
+                <p>注意：只有“更新让目标变好、而且已经越界”时才切断梯度。如果好动作的概率反而被压低了（$\hat{A}_t&gt;0$ 但 $r_t&lt;1-\varepsilon$），梯度仍然保留，把概率拉回来。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>截断目标：对应到代码</h3>
+                <p>教程「PPO 两个损失」那一页的策略损失，就是上面的 $L^{CLIP}$ 取负号：</p>
+                <pre><code class="language-python"># train_ppo.py（与教程「PPO 两个损失」一页相同）
+ratio = torch.exp(new_logp - old_logp)             # r_t(θ) = exp(new_logp - old_logp)
+clipped = torch.clamp(ratio, 1 - 0.2, 1 + 0.2)     # clip(r_t, 1-ε, 1+ε)
+# 取 max 确保损失为正
+policy_loss = torch.max(-advantages * ratio, -advantages * clipped)</code></pre>
+                <div class="intro-block">
+                    <p><strong>min 和 max 是同一件事。</strong>公式里对“目标”取 $\min$，代码里对“损失”取 $\max$。损失是目标取负号，所以 $\min(a,b)=-\max(-a,-b)$，两者完全对应。</p>
+                    <p><strong>ratio 为什么能写成 exp。</strong>$r_t=\dfrac{\pi_\theta}{\pi_{\theta_{\text{old}}}}$，取对数就是 $\log\pi_\theta-\log\pi_{\theta_{\text{old}}}$，也就是 new_logp 减 old_logp，再取指数还原。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>GAE：优势到底怎么估计</h3>
+                <p>教程「GAE 直觉理解」那一页给了一个数值例子，这一页补上它背后的公式。GAE 把不同步长的 TD 误差 $\delta$ 按 $\lambda$ 指数加权求和：</p>
+                <p>$$\hat{A}_t^{GAE(\gamma,\lambda)}=\sum_{l=0}^{\infty}(\gamma\lambda)^{l}\,\delta_{t+l},\qquad \delta_{t+l}=r_{t+l}+\gamma V(s_{t+l+1})-V(s_{t+l})$$</p>
+                <p>其中：</p>
+                <ul>
+                    <li>$\delta_t=r_t+\gamma V(s_{t+1})-V(s_t)$ 是 TD 误差：<strong>真实拿到的一步奖励</strong>，加上 Critic 对下一步的估计，减去 Critic 对当前这一步的估计。</li>
+                    <li>$\lambda\in[0,1]$ 控制权重衰减的快慢。</li>
+                </ul>
+                <table>
+                    <thead><tr><th>$\lambda$ 取值</th><th>$\hat{A}_t$ 变成</th><th>含义</th></tr></thead>
+                    <tbody>
+                        <tr><td>$\lambda=0$</td><td>$\delta_t$</td><td>只用一步真实奖励，方差小但有偏</td></tr>
+                        <tr><td>$\lambda\to 1$</td><td>$\sum_l\gamma^l r_{t+l}-V(s_t)$</td><td>用整条真实回报，无偏但方差大</td></tr>
+                        <tr><td>$\lambda=0.95$</td><td>—</td><td>MiniMind 的默认值，取两者的折中</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>GAE：对应到代码</h3>
+                <p>公式里的无穷求和，实现时改写成从后往前的递推：$\hat{A}_t=\delta_t+\gamma\lambda\,\hat{A}_{t+1}$。一遍循环就够了。</p>
+                <pre><code class="language-python"># train_ppo.py（与教程「GAE 代码实现」一页相同）
+lastgaelam = torch.zeros(B, device=args.device)      # Â_{t+1}，初始为 0
+advs_rev = []
+for t in reversed(range(gen_len)):                   # 从最后一个 token 往前算
+nv = old_resp_values[:, t + 1] if t < gen_len - 1 else 0.0    # V(s_{t+1})
+delta = token_rewards[:, t] + args.gamma * nv - old_resp_values[:, t]   # δ_t
+lastgaelam = delta + args.gamma * args.lam * lastgaelam                # Â_t = δ_t + γλ·Â_{t+1}
+advs_rev.append(lastgaelam)
+advantages = torch.stack(advs_rev[::-1], dim=1)      # 反转回正序
+returns = advantages + old_resp_values               # V_t^targ = Â_t + V(s_t)</code></pre>
+                <div class="intro-block">
+                    <p>最后一行值得注意：Critic 的训练目标 <code>returns</code> 是<strong>优势加回价值</strong>。因为 $\hat{A}_t$ 是“实际回报减去预测”，把它加回预测，就得到对实际回报的估计。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>PPO 的完整损失</h3>
+                <p>把策略项、价值项、熵项合在一起：</p>
+                <p>$$L_t^{CLIP+VF+S}(\theta)=\hat{\mathbb{E}}_t\big[L_t^{CLIP}(\theta)-c_1 L_t^{VF}(\theta)+c_2 S[\pi_{\theta}](s_t)\big]$$</p>
+                <table>
+                    <thead><tr><th>公式里的项</th><th>MiniMind 里对应</th></tr></thead>
+                    <tbody>
+                        <tr><td>$L^{CLIP}$ 截断策略目标</td><td><code>policy_loss</code> 里的裁剪部分</td></tr>
+                        <tr><td>$L^{VF}=\big(V_\theta(s_t)-V_t^{\text{targ}}\big)^2$，$V_t^{\text{targ}}$ 就是 <code>returns</code></td><td><code>value_loss</code></td></tr>
+                        <tr><td>$c_1$ 价值损失的权重</td><td><code>args.vf_coef</code></td></tr>
+                        <tr><td>$c_2 S[\pi_\theta]$ 熵项，鼓励探索</td><td>公式里有，MiniMind 的损失里没有这一项</td></tr>
+                    </tbody>
+                </table>
+                <div class="intro-block">
+                    <p><strong>MiniMind 比 PPO 论文多两项：</strong><code>policy_loss</code> 里还加了 <code>kl_coef * kl_penalty</code>（对参考模型的 KL 惩罚）；总损失里还有 <code>aux_loss</code>（MoE 的负载均衡损失，见「模型架构」一章）。</p>
+                </div>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_ppo 结束 ======== -->
 
         <!-- ==================== Critic 模型 ==================== -->
         <section class="slide">
@@ -1395,6 +1870,26 @@ Critic Loss: 12.3456, Avg Response Len: 5.00</code></pre>
 
     <script src="../../../prism/prism.js"></script>
     <script src="../../../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script>
+        // 公式渲染：$$…$$ 块级，$…$ 与 \(…\) 行内；跳过代码块
+        document.addEventListener('DOMContentLoaded', function () {
+            if (typeof renderMathInElement !== 'function') return;
+            renderMathInElement(document.body, {
+                delimiters: [
+                    { left: '$$', right: '$$', display: true },
+                    { left: '\\[', right: '\\]', display: true },
+                    { left: '$', right: '$', display: false },
+                    { left: '\\(', right: '\\)', display: false }
+                ],
+                throwOnError: false,
+                errorColor: '#C2410C',
+                strict: false,
+                ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option']
+            });
+        });
+    </script>
     <script src="./references/slide-nav.js"></script>
     <script src="./references/slide-toc.js"></script>
     <script src="../../../shared/ai-chat/js/chat-with-ai.js" data-subject="MiniMind 大语言模型从零训练教程"></script>

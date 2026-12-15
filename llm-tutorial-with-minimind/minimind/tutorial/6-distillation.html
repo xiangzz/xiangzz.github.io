@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="../../../prism/prism.css">
     <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
     <script>mermaid.initialize({ startOnLoad: true, theme: 'neutral' });</script>
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
 </head>
 <body>
     <main id="presentation">
@@ -407,6 +408,45 @@ loss = (alpha * ce_loss + (1 - alpha) * distill_loss) / args.accumulation_steps<
                 </table>
             </div>
         </section>
+
+
+
+
+        <!-- ======== notes-part: part_distill_math 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>严格推导：为什么 KL 蒸馏损失必须乘以 T²</h3>
+                <h4>第一步：对学生 logits 求导</h4>
+                <p>记教师与学生在高温 $T$ 下的输出概率分别为 $p_i=\frac{e^{v_i/T}}{\sum_j e^{v_j/T}}$、$q_i=\frac{e^{z_i/T}}{\sum_j e^{z_j/T}}$，则交叉熵/KL 损失 $\mathcal{L}_{\text{KD}}=-\sum_i p_i\log q_i$ 对学生 logit $z_i$ 的导数为：</p>
+                <p>$$\frac{\partial\mathcal{L}_{\text{KD}}}{\partial z_i}=\frac{1}{T}\,(q_i-p_i)$$</p>
+                <h4>第二步：高温泰勒展开（$T\gg |z_i|,|v_i|$）</h4>
+                <p>当 $T$ 远大于 logits 幅度时，利用 $e^x\approx 1+x$ 并在词表大小 $|V|$ 上假设 logits 零均值（$\sum_j z_j=\sum_j v_j=0$）：</p>
+                <p>$$q_i\approx\frac{1+z_i/T}{|V|+\sum_j z_j/T}=\frac{1}{|V|}+\frac{z_i}{|V|\,T},\qquad p_i\approx\frac{1}{|V|}+\frac{v_i}{|V|\,T}$$</p>
+                <p>代入导数表达式，直接出现一个 $\frac{1}{T^2}$ 因子：</p>
+                <p>$$\frac{\partial\mathcal{L}_{\text{KD}}}{\partial z_i}\approx\frac{1}{|V|\,T^2}\,(z_i-v_i)$$</p>
+                <p>所以必须把 <code>kl</code> 乘以 <code>temperature ** 2</code>，才能让软标签梯度和硬标签交叉熵维持同一量级。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>离线蒸馏的天花板：曝光偏差（Exposure Bias）</h3>
+                <h4>为什么教程里的离线 KL 蒸馏只学得像“做题”，不像“自己写”</h4>
+                <p>在 <code>train_distillation.py</code> 里，输入序列 $(x,y^*)$ 固定来自数据集（Teacher Forcing）：</p>
+                <p>$$\mathcal{L}_{\text{offline}}(\theta)=\mathbb{E}_{(x,y^*)\sim\mathcal{D}}\!\left[\sum_{t=1}^{|y^*|}D_{\mathrm{KL}}\!\big(\pi_T(\cdot\mid x,y^*_{&lt;t})\,\|\,\pi_\theta(\cdot\mid x,y^*_{&lt;t})\big)\right]$$</p>
+                <table>
+                    <thead><tr><th>阶段</th><th>模型看到的上文前缀</th><th>问题</th></tr></thead>
+                    <tbody>
+                        <tr><td><strong>训练阶段（Off-Policy）</strong></td><td>数据集标准前缀 $y^*_{&lt;t}$</td><td>学生总是在“标准轨道”上对齐教师分布</td></tr>
+                        <tr><td><strong>推理阶段（On-Policy）</strong></td><td>学生自己生成的 $\hat{y}_{&lt;t}$</td><td>一旦某步选错词，后续上文偏离训练集，误差雪球式放大</td></tr>
+                    </tbody>
+                </table>
+                <div class="intro-block">
+                    <p><strong>解法引出</strong>：要想消除训练与推理的分布错位，必须让学生在<strong>自己 rollout 出的轨迹</strong>上向教师学习——这就是下一节的 <strong>On-Policy Distillation（OPD）</strong>。</p>
+                </div>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_distill_math 结束 ======== -->
 
         <!-- ==================== 预判式解惑：为什么需要两个损失 ==================== -->
         <section class="slide">
@@ -933,6 +973,86 @@ learning_rate: 0.00000450, epoch_time: 3.200min</code></pre>
             </div>
         </section>
 
+
+
+
+        <!-- ======== notes-part: part_opd 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>On-Policy Distillation（OPD）：结合 RL 与蒸馏的优点</h3>
+                <h4>三种后训练范式的互补关系</h4>
+                <table>
+                    <thead><tr><th>范式</th><th>采样方式</th><th>监督信号密度</th><th>核心痛点</th></tr></thead>
+                    <tbody>
+                        <tr><td><strong>SFT / 离线蒸馏</strong></td><td>Off-Policy（固定数据集）</td><td>高（每个 token 都有监督）</td><td>训推分布不一致（曝光偏差）</td></tr>
+                        <tr><td><strong>RL（GRPO / PPO）</strong></td><td>On-Policy（自己 rollout）</td><td>极低（整条轨迹只有 1 个奖励）</td><td>信噪比低、样本效率低</td></tr>
+                        <tr><td><strong>OPD（在线蒸馏）</strong></td><td><strong>On-Policy（学生自己生成）</strong></td><td><strong>高（教师逐 token 给 logits）</strong></td><td>要求教师与学生词表对齐</td></tr>
+                    </tbody>
+                </table>
+                <h4>OPD 三步闭环</h4>
+                <ol>
+                    <li>让学生模型 $\pi_\theta$ 对输入 $x$ 自行采样生成完整轨迹 $y\sim\pi_\theta(\cdot\mid x)$（On-Policy）。</li>
+                    <li>把 $(x,y)$ 送给冻结的教师模型 $\pi_T$ 前向一次，算出每个位置的对数概率分布。</li>
+                    <li>在学生自己走出的每一步 $t$ 上最小化与教师分布的 KL 散度，直接把 RL 框架里的标量奖励替换为 token 级密集监督。</li>
+                </ol>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>OPD 的两种 KL：Forward KL 与 Reverse KL</h3>
+                <h4>1. 采样版 Reverse KL（Thinking Machines / MiniLLM）</h4>
+                <p>$$\mathcal{L}_{\text{OPD}}^{\text{rev}}(\theta)=\mathbb{E}_{y\sim\pi_\theta(\cdot\mid x)}\!\left[\sum_{t=1}^{|y|}\log\frac{\pi_\theta(y_t\mid x,y_{&lt;t})}{\pi_T(y_t\mid x,y_{&lt;t})}\right]$$</p>
+                <h4>2. 全词表 Forward KL（方差更低）</h4>
+                <p>$$\mathcal{L}_{\text{OPD}}^{\text{fwd}}(\theta)=\mathbb{E}_{y\sim\pi_\theta(\cdot\mid x)}\!\left[\sum_{t=1}^{|y|}\sum_{v\in\mathcal{V}}\pi_T(v\mid x,y_{&lt;t})\log\frac{\pi_T(v\mid x,y_{&lt;t})}{\pi_\theta(v\mid x,y_{&lt;t})}\right]$$</p>
+                <table>
+                    <thead><tr><th>方向</th><th>特性</th><th>小模型学大模型时的表现</th></tr></thead>
+                    <tbody>
+                        <tr><td><strong>Forward KL（$\pi_T\|\pi_\theta$）</strong></td><td>Mean-seeking（覆盖教师全分布）</td><td>容量不够时易“摊大饼”，把概率分到低质量尾部词</td></tr>
+                        <tr><td><strong>Reverse KL（$\pi_\theta\|\pi_T$）</strong></td><td>Mode-seeking（锁死教师主峰）</td><td>聚焦教师高质量主模式，避免拟合长尾噪声；全词表计算时方差低于单 token 采样</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>Top-K OPD：如何在截断词表上无偏逼近全词表 KL</h3>
+                <h4>难题：大词表（如 $|\mathcal{V}|=128\text{K}$）传完整 logits 显存与通信都吃不消</h4>
+                <p>记加权分布为 $w$、对比分布为 $u$，选定大小 $K$ 的截断集合 $S\subset\mathcal{V}$，令 $W_S=\sum_{v\in S}w(v)$、$U_S=\sum_{v\in S}u(v)$。按 $\{S,\bar{S}\}$ 分解可得严格恒等式：</p>
+                <p>$$\begin{aligned}
+                    \mathrm{KL}(w\|u)&=\underbrace{W_S\log\frac{W_S}{U_S}+(1-W_S)\log\frac{1-W_S}{1-U_S}}_{\text{(a) 支撑集质量 KL}}\\
+                    &\quad+\underbrace{W_S\,\mathrm{KL}_S(\bar{w}\|\bar{u})}_{\text{(b) 支撑内形状 KL}}+\underbrace{(1-W_S)\,\mathrm{KL}_{\bar{S}}(\tilde{w}\|\tilde{u})}_{\text{(c) 尾部形状 KL}}
+                    \end{aligned}$$</p>
+                    <table>
+                        <thead><tr><th>截断策略</th><th>实际优化项</th><th>安全性结论</th></tr></thead>
+                        <tbody>
+                            <tr><td><code>naive</code>（直接丢弃 $S$ 外）</td><td>未归一化求和 $\sum_{v\in S}w\log\frac{w}{u}$</td><td>残差可负，当 $S$ 不是加权分布 $w$ 的 Top-K 时易失真</td></tr>
+                            <tr><td><code>re-norm</code>（支撑内重归一化）</td><td>仅优化 (b) 形状 KL</td><td>常配合 Student Top-K + Reverse KL 剔除无效尾部质量</td></tr>
+                            <tr><td><code>bucket</code>（尾部聚合为一个桶）</td><td>同时优化 (a) + (b)</td><td>额外仅 $+1$ 维开销即可堵住尾部概率逃逸，任意方向安全</td></tr>
+                        </tbody>
+                    </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>On-Policy Self-Distillation：自己教自己</h3>
+                <h4>传统 OPD 的两个硬伤</h4>
+                <ol>
+                    <li><strong>词表错位</strong>：跨系列大模型做软蒸馏要求词表完全一致，否则 token 概率无法逐位对齐。</li>
+                    <li><strong>教师天花板</strong>：学生最多追平教师，难以超越静态教师的上限。</li>
+                </ol>
+                <h4>解法：用同一套参数 $\theta$ 同时扮演教师与学生</h4>
+                <p>把专家参考答案或特权推理线索 $c$ 放进教师提示词里，学生只看原始问题 $x$：</p>
+                <p>$$\pi_T(\cdot\mid x,c)\triangleq p_\theta(\cdot\mid x,c),\qquad \pi_S(\cdot\mid x)\triangleq p_\theta(\cdot\mid x)$$</p>
+                <div class="intro-block">
+                    <p><strong>为什么有效</strong>：同一个模型在“开卷（看到参考答案 $c$）”时生成的分布 $\pi_T$ 质量远高于闭卷分布 $\pi_S$；用它来监督自己 rollout 的闭卷轨迹，天然词表一致、风格一致，在数学推理上样本效率可数倍高于 GRPO。</p>
+                </div>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_opd 结束 ======== -->
+
         <!-- ==================== 练习 ==================== -->
         <section class="slide">
             <div class="slide-content">
@@ -1203,6 +1323,26 @@ must match the size of tensor b (32005)</code></pre>
     </div>
     <script src="../../../prism/prism.js"></script>
     <script src="../../../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script>
+        // 公式渲染：$$…$$ 块级，$…$ 与 \(…\) 行内；跳过代码块
+        document.addEventListener('DOMContentLoaded', function () {
+            if (typeof renderMathInElement !== 'function') return;
+            renderMathInElement(document.body, {
+                delimiters: [
+                    { left: '$$', right: '$$', display: true },
+                    { left: '\\[', right: '\\]', display: true },
+                    { left: '$', right: '$', display: false },
+                    { left: '\\(', right: '\\)', display: false }
+                ],
+                throwOnError: false,
+                errorColor: '#C2410C',
+                strict: false,
+                ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option']
+            });
+        });
+    </script>
     <script src="./references/slide-nav.js"></script>
     <script src="./references/slide-toc.js"></script>
     <script src="../../../shared/ai-chat/js/chat-with-ai.js" data-subject="MiniMind 大语言模型从零训练教程"></script>

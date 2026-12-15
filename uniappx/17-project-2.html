@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>综合项目（二）：联调与发布 · uni-app x 跨平台 App 开发</title>
+    <link rel="icon" href="./icons/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="./css/theme.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+<section class="slide title-slide active">
+            <span class="eyebrow">CHAPTER 17 · PROJECT 02</span>
+            <h1>综合项目（二）：联调与发布</h1>
+            <p>详情 · 报名 · 收藏 · 搜索 · 登录态 · 异常处理 · 发布检查</p>
+            <strong>把一条业务链路真正跑通</strong>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>详情页：先排信息层级</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>用户最关心</h4>
+                        <ul>
+                            <li>活动名称、时间、地点</li>
+                            <li>还能不能报名、剩多少名额</li>
+                            <li>主办方是谁、活动内容是什么</li>
+                        </ul>
+                    </div>
+                    <div class="card accent">
+                        <h4>页面顺序</h4>
+                        <ol>
+                            <li>封面图</li>
+                            <li>标题 + 关键信息</li>
+                            <li>名额与状态</li>
+                            <li>活动说明</li>
+                            <li>底部固定操作栏</li>
+                        </ol>
+                    </div>
+                </div>
+                <p class="warning">不要把“报名”按钮埋在长文末尾。核心动作固定在底部安全区上方，滚动多远都够得着。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>详情页：拿参数、取数据、兜错误</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  import { Activity } from '@/types/models.uts'
+  import { fetchActivityDetail } from '@/api/activity.uts'
+
+  const activity = ref&lt;Activity | null&gt;(null)
+  const loading = ref(true)
+  const errorText = ref('')
+  let activityId = ''
+
+  const load = async () =&gt; {
+    loading.value = true
+    errorText.value = ''
+    try {
+      activity.value = await fetchActivityDetail(activityId)
+    } catch (e) {
+      errorText.value = '活动不存在或已下线'
+    } finally {
+      loading.value = false
+    }
+  }
+
+  onLoad((options : OnLoadOptions) =&gt; {
+    activityId = options['id'] ?? ''
+    if (activityId == '') {
+      errorText.value = '缺少活动参数'
+      loading.value = false
+      return
+    }
+    load()
+  })
+&lt;/script&gt;</code></pre>
+                <p>URL 参数一律按字符串处理；不要让页面在没有 id 的情况下继续发请求。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>报名按钮是一个状态机</h2>
+                <table>
+                    <thead><tr><th>条件</th><th>按钮文案</th><th>可点击</th></tr></thead>
+                    <tbody>
+                        <tr><td>详情未加载</td><td>加载中</td><td>否</td></tr>
+                        <tr><td>已报名</td><td>已报名</td><td>否（或进入取消流程）</td></tr>
+                        <tr><td>活动已结束</td><td>已结束</td><td>否</td></tr>
+                        <tr><td>名额已满</td><td>名额已满</td><td>否</td></tr>
+                        <tr><td>可报名</td><td>立即报名</td><td>是</td></tr>
+                    </tbody>
+                </table>
+                <pre><code class="language-typescript">const enrollText = computed(() : string =&gt; {
+  const a = activity.value
+  if (a == null) return '加载中'
+  if (a.enrolledByMe) return '已报名'
+  if (a.status == 'ended') return '已结束'
+  if (a.enrolled &gt;= a.capacity) return '名额已满'
+  return '立即报名'
+})
+
+const canEnroll = computed(() : boolean =&gt; {
+  const a = activity.value
+  return a != null &amp;&amp; enrollText.value == '立即报名'
+})</code></pre>
+                <p class="callout">在 <code>Activity</code> 上补一个 <code>enrolledByMe : boolean</code> 字段，由详情接口返回。不要靠“用户这次点过”来猜是否已报名。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂报名按钮状态</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/enroll-state.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/enroll-state.svg" alt="根据活动状态、名额和是否已报名，决定按钮显示已结束、名额已满、已报名还是立即报名"></a>
+                    <figcaption>按终态优先的顺序判断按钮该显示什么</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>从上到下判断条件，先处理终态。</li><li>只有“否则”才显示立即报名；提交中要禁用按钮。</li></ul></div>
+                <p class="callout">按顺序判断：已结束 → 名额满 → 已报名 → 可报名。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>报名：确认、提交、更新</h2>
+                <pre><code class="language-typescript">const enrolling = ref(false)
+
+const doEnroll = async () =&gt; {
+  const a = activity.value
+  if (a == null || !canEnroll.value || enrolling.value) return
+  enrolling.value = true
+  try {
+    await enrollActivity(a.id)
+    a.enrolledByMe = true
+    a.enrolled = a.enrolled + 1
+    uni.showToast({ title: '报名成功', icon: 'success' })
+  } catch (e) {
+    uni.showToast({ title: '报名失败，请稍后重试', icon: 'none' })
+  } finally {
+    enrolling.value = false
+  }
+}
+
+const onEnroll = () =&gt; {
+  const a = activity.value
+  if (a == null) return
+  if (!ensureLogin()) return
+  uni.showModal({
+    title: '确认报名',
+    content: a.title + '\n' + a.startAt,
+    success: (res) =&gt; {
+      if (res.confirm) doEnroll()
+    }
+  })
+}</code></pre>
+                <p class="warning">防止重复提交：请求期间禁用按钮，服务端仍要保证幂等。客户端状态只是体验，不是并发安全的保证。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>收藏：本地优先，立即可见</h2>
+                <pre><code class="language-typescript">// store/favorites.uts
+import { ref } from 'vue'
+import { Activity } from '@/types/models.uts'
+import { readCache, writeCache } from '@/utils/cache.uts'
+
+const KEY = 'app:favorites'
+const items = ref&lt;Activity[]&gt;(readCache&lt;Activity[]&gt;(KEY) ?? [])
+
+export function useFavorites() {
+  const isFavorite = (id : string) : boolean =&gt; {
+    return items.value.some((item) =&gt; item.id == id)
+  }
+
+  const toggle = (activity : Activity) : boolean =&gt; {
+    if (isFavorite(activity.id)) {
+      items.value = items.value.filter((item) =&gt; item.id != activity.id)
+      writeCache(KEY, items.value)
+      return false
+    }
+    items.value = [activity, ...items.value]
+    writeCache(KEY, items.value)
+    return true
+  }
+
+  return { items, isFavorite, toggle }
+}</code></pre>
+                <p>收藏先写内存与本地缓存，点击立即生效；等后端支持同步时，再加“失败回滚 + 重试队列”。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>搜索：防抖、历史、清空</h2>
+                <pre><code class="language-typescript">import { readCache, writeCache } from '@/utils/cache.uts'
+
+const keyword = ref('')
+const results = ref&lt;Activity[]&gt;([])
+const searching = ref(false)
+const history = ref&lt;string[]&gt;(readCache&lt;string[]&gt;('app:search-history') ?? [])
+let timer = 0
+
+watch(keyword, (value : string) =&gt; {
+  clearTimeout(timer)
+  if (value.trim() == '') {
+    results.value = []
+    return
+  }
+  timer = setTimeout(() =&gt; { doSearch(value) }, 300)
+})
+
+const doSearch = async (value : string) =&gt; {
+  searching.value = true
+  try {
+    const res = await fetchActivities(1, 20, '全部', value)
+    results.value = res.list
+    saveHistory(value)
+  } catch (e) {
+    uni.showToast({ title: '搜索失败', icon: 'none' })
+  } finally {
+    searching.value = false
+  }
+}
+
+const saveHistory = (value : string) =&gt; {
+  const rest = history.value.filter((item) =&gt; item != value)
+  history.value = [value, ...rest].slice(0, 10)
+  writeCache('app:search-history', history.value)
+}
+
+onUnload(() =&gt; { clearTimeout(timer) })</code></pre>
+                <p>历史记录去重、限制 10 条、最新的放最前；“清空历史”要同步清理本地缓存。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>“我的”：登录前后两种形态</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>未登录</h4>
+                        <ul>
+                            <li>头像占位 + “登录后同步收藏与报名”</li>
+                            <li>主按钮“去登录”</li>
+                            <li>仍可查看隐私政策、关于</li>
+                        </ul>
+                    </div>
+                    <div class="card accent">
+                        <h4>已登录</h4>
+                        <ul>
+                            <li>昵称、头像、学校 / 院系</li>
+                            <li>我的报名、我的收藏、设置</li>
+                            <li>退出登录（二次确认）</li>
+                        </ul>
+                    </div>
+                </div>
+                <pre><code class="language-html">&lt;view v-if="isLoggedIn" class="user"&gt;
+  &lt;text class="name"&gt;{{ user?.nickname }}&lt;/text&gt;
+  &lt;text class="sub"&gt;{{ user?.school }}&lt;/text&gt;
+&lt;/view&gt;
+&lt;view v-else class="user" @click="goLogin"&gt;
+  &lt;text class="name"&gt;未登录&lt;/text&gt;
+  &lt;text class="sub"&gt;登录后同步收藏与报名&lt;/text&gt;
+&lt;/view&gt;</code></pre>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>登录态：一个 token，三处配合</h2>
+                <div class="grid-3">
+                    <div class="card">
+                        <h4>存储</h4>
+                        <p><code>store/session.uts</code> 统一读写 token，页面不直接碰 Storage。</p>
+                    </div>
+                    <div class="card accent">
+                        <h4>请求</h4>
+                        <p><code>request.uts</code> 自动带 <code>Authorization</code>；收到 401 清 token 并回登录页。</p>
+                    </div>
+                    <div class="card green">
+                        <h4>路由</h4>
+                        <p><code>ensureLogin()</code> 在收藏、报名、我的报名前调用，未登录给出明确引导。</p>
+                    </div>
+                </div>
+                <pre><code class="language-typescript">// store/session.uts
+import { ref, computed } from 'vue'
+
+const KEY = 'app:token'
+export const token = ref&lt;string&gt;(uni.getStorageSync(KEY) as string)
+export const isLoggedIn = computed(() : boolean =&gt; token.value != '')
+
+export function setToken(value : string) : void {
+  token.value = value
+  uni.setStorageSync(KEY, value)
+}
+
+export function clearToken() : void {
+  token.value = ''
+  uni.removeStorageSync(KEY)
+}</code></pre>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>401 与登录过期：只提示一次</h2>
+                <pre><code class="language-typescript">// api/request.uts（节选）
+let redirecting = false
+
+if (res.statusCode == 401) {
+  clearToken()
+  if (!redirecting) {
+    redirecting = true
+    uni.showToast({ title: '登录已过期，请重新登录', icon: 'none' })
+    uni.reLaunch({
+      url: '/pages/login/login',
+      complete: () =&gt; { redirecting = false }
+    })
+  }
+  reject(new Error('登录已过期'))
+  return
+}</code></pre>
+                <ul>
+                    <li>并发请求同时 401 时，会触发多次跳转。用一个模块级标志位合并。</li>
+                    <li>登录页成功后 <code>navigateBack</code> 回原页面；如果原页面已销毁，则回首页。</li>
+                    <li>不要在 401 时反复弹 Modal，用户会以为应用坏了。</li>
+                </ul>
+                <p class="warning">token 存本地不等于安全。正式项目应使用短有效期 token + 刷新机制，敏感操作服务端二次校验。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>我的报名：列表与状态</h2>
+                <pre><code class="language-html">&lt;list-view class="list"&gt;
+  &lt;list-item v-for="item in list" :key="item.id"&gt;
+    &lt;view class="row" @click="openDetail(item.id)"&gt;
+      &lt;text class="title"&gt;{{ item.title }}&lt;/text&gt;
+      &lt;text class="meta"&gt;{{ item.startAt }} · {{ item.location }}&lt;/text&gt;
+      &lt;text class="status"&gt;{{ item.status == 'ended' ? '已结束' : '报名成功' }}&lt;/text&gt;
+    &lt;/view&gt;
+  &lt;/list-item&gt;
+&lt;/list-view&gt;</code></pre>
+                <ul>
+                    <li>空状态：“还没有报名任何活动”，按钮跳首页。</li>
+                    <li>按开始时间倒序；已结束的活动不要隐藏，用户可能需要回看。</li>
+                    <li>取消报名是危险操作，必须二次确认，并说明名额会释放。</li>
+                </ul>
+                <p class="callout">“我的报名”不是把首页列表再写一遍，而是另一个接口、另一种排序、另一套空状态。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>异常与离线：别让用户猜</h2>
+                <table>
+                    <thead><tr><th>场景</th><th>界面</th><th>动作</th></tr></thead>
+                    <tbody>
+                        <tr><td>首次进入无网络</td><td>整页错误 + 插画</td><td>“重试” + “查看缓存”</td></tr>
+                        <tr><td>有缓存但刷新失败</td><td>保留列表 + 顶部提示条</td><td>“网络不佳，显示上次内容”</td></tr>
+                        <tr><td>分页失败</td><td>列表底部提示</td><td>“点击重试”，不清空已加载项</td></tr>
+                        <tr><td>报名失败</td><td>Toast / Modal</td><td>说明原因，保留按钮可重试</td></tr>
+                        <tr><td>401</td><td>跳登录</td><td>登录后回到原页面</td></tr>
+                    </tbody>
+                </table>
+                <p>错误文案分两类：<strong>网络问题</strong>（检查网络后重试）与<strong>业务问题</strong>（名额已满、活动结束）。不要把后端错误码直接甩给用户。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>多端验证清单</h2>
+                <table>
+                    <thead><tr><th>维度</th><th>要验证什么</th></tr></thead>
+                    <tbody>
+                        <tr><td>Android</td><td>返回键、权限拒绝、低端机滚动、深色模式</td></tr>
+                        <tr><td>iOS</td><td>安全区、键盘顶起、侧滑返回、刘海屏布局</td></tr>
+                        <tr><td>HarmonyOS</td><td>签名、API 版本、返回手势、字体缩放</td></tr>
+                        <tr><td>Web</td><td>路由刷新、CORS、浏览器返回、窄屏布局</td></tr>
+                        <tr><td>微信小程序</td><td>合法域名、分包体积、<code>virtualHost</code> 样式差异</td></tr>
+                        <tr><td>通用</td><td>弱网、断网、重复点击、登录过期、空数据</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">“我在浏览器里试过了”不等于跨端完成。至少要在目标平台各跑一遍真机，并记录系统版本与机型。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>发布前最后一轮检查</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>性能</h4>
+                        <ul>
+                            <li>首页首屏不串行等待多个请求</li>
+                            <li>列表使用 list-view，卡片内节点精简</li>
+                            <li>图片有明确尺寸，列表图不过大</li>
+                            <li>页面卸载后无定时器、Socket、监听残留</li>
+                        </ul>
+                    </div>
+                    <div class="card accent">
+                        <h4>合规与发布</h4>
+                        <ul>
+                            <li>启动隐私弹窗、隐私政策 URL 可访问</li>
+                            <li>权限用途描述与实际调用一致</li>
+                            <li>版本号递增，正式证书打包</li>
+                            <li>准备测试账号、截图、版本说明与回滚包</li>
+                        </ul>
+                    </div>
+                </div>
+                <p class="callout">发布前把“首次安装 → 同意隐私 → 浏览 → 登录 → 收藏 → 报名 → 退出 → 重进”完整走一遍，比单独测每个页面更容易发现问题。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>项目交付与评分</h2>
+                <table>
+                    <thead><tr><th>维度</th><th>权重</th><th>看什么</th></tr></thead>
+                    <tbody>
+                        <tr><td>功能闭环</td><td>40%</td><td>浏览、搜索、详情、收藏、报名、我的报名全部可用</td></tr>
+                        <tr><td>状态与异常</td><td>20%</td><td>加载、空、错误、离线、登录过期都有处理</td></tr>
+                        <tr><td>架构与代码</td><td>20%</td><td>页面薄、数据层清晰、组件边界合理、无复制粘贴</td></tr>
+                        <tr><td>性能与体验</td><td>10%</td><td>长列表流畅、首屏不白屏、交互有反馈</td></tr>
+                        <tr><td>发布准备</td><td>10%</td><td>包可安装、隐私合规、材料齐全</td></tr>
+                    </tbody>
+                </table>
+                <p>演示时按“用户路径”走，不要按文件目录讲。先让评委看到一条完整链路，再解释你如何分层与处理异常。</p>
+            </div>
+        </section>
+
+                <section class="slide">
+            <div class="slide-content">
+                <h2>完整案例：报名与收藏闭环</h2>
+                <p class="callout"><strong>目标</strong> 报名按钮按状态变化；收藏本地立即可见；401 只跳一次登录。</p>
+                <pre class="workshop"><code class="language-typescript">const enrollText = computed(() : string =&gt; {
+  const a = activity.value
+  if (a == null) return '加载中'
+  if (a.enrolledByMe) return '已报名'
+  if (a.status == 'ended') return '已结束'
+  if (a.enrolled &gt;= a.capacity) return '名额已满'
+  return '立即报名'
+})
+const canEnroll = computed(() : boolean =&gt; enrollText.value == '立即报名')
+
+const enrolling = ref(false)
+const doEnroll = async () =&gt; {
+  const a = activity.value
+  if (a == null || !canEnroll.value || enrolling.value) return
+  enrolling.value = true
+  try {
+    await enrollActivity(a.id)
+    a.enrolledByMe = true
+    a.enrolled = a.enrolled + 1
+    uni.showToast({ title: '报名成功', icon: 'success' })
+  } catch (e) {
+    uni.showToast({ title: '报名失败，请重试', icon: 'none' })
+  } finally {
+    enrolling.value = false
+  }
+}
+
+// 收藏：先写本地，再尝试同步
+const toggleFavorite = (item : Activity) =&gt; {
+  useFavorites().toggle(item)
+  writeFavorites(useFavorites().items.value)
+}</code></pre>
+                <p class="warning"><strong>验收</strong> 已结束/名额满/已报名时按钮禁用；提交中防重复；成功后数字即时更新；收藏返回列表仍保持；401 只跳一次。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>常见报错与修复</h2>
+                <table>
+                    <thead><tr><th>现象 / 报错</th><th>原因</th><th>修复</th></tr></thead>
+                    <tbody><tr><td><code>报名按钮可重复点击</code></td><td>没有提交中状态</td><td>enrolling 为 true 时直接 return</td></tr><tr><td><code>报名成功但数字没变</code></td><td>只改了服务端数据</td><td>本地同步 enrolledByMe 与 enrolled</td></tr><tr><td><code>收藏刷新后丢失</code></td><td>只存内存没写缓存</td><td>写入 Storage 并启动时恢复</td></tr><tr><td><code>401 连续弹多次</code></td><td>每个请求各自跳转</td><td>请求层统一处理 + 标志位</td></tr><tr><td><code>详情缺少 id 也发请求</code></td><td>没有校验 URL 参数</td><td>onLoad 判空并显示错误态</td></tr></tbody>
+                </table>
+                <p class="callout">先定位第一条错误和对应文件，不要从最后一行开始猜。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测：业务闭环</h2>
+                <div class="qa"><details><summary>1. 报名按钮为什么要用 computed？</summary><p>把状态判断集中在一处，模板只读文案和可点击状态。</p></details><details><summary>2. 收藏为什么先写本地？</summary><p>未登录也能用，交互立即反馈；登录后再同步服务端。</p></details><details><summary>3. 401 怎么避免重复跳转？</summary><p>请求层加 redirecting 标志，跳转完成后复位。</p></details></div>
+                <p class="warning">先自己回答，再展开对照。答不出来就回到对应小节重看。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>课程回顾：从页面到产品</h2>
+                <div class="grid-3">
+                    <div class="card">
+                        <h4>语言与框架</h4>
+                        <p>Vue 组合式 API、uvue、ucss、UTS 类型系统与原生调用。</p>
+                    </div>
+                    <div class="card accent">
+                        <h4>工程能力</h4>
+                        <p>路由、组件、状态、网络、存储、调试、性能、打包与合规。</p>
+                    </div>
+                    <div class="card green">
+                        <h4>交付意识</h4>
+                        <p>需求拆解、状态设计、跨端验证、可回滚发布。</p>
+                    </div>
+                </div>
+                <p class="conclusion">下一章补上最后一块拼图：用 <strong>uniCloud</strong> 快速搭后端，用 <strong>uni-ui x</strong> 提升界面质量，用 <strong>AI</strong> 加速开发，并规划你的下一步。</p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="uni-app x 跨平台 App 开发教程"></script>
+</body>
+</html>

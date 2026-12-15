@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="../../../prism/prism.css">
     <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
     <script>mermaid.initialize({ startOnLoad: true, theme: 'neutral' });</script>
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
 </head>
 <body>
     <main id="presentation">
@@ -669,6 +670,86 @@ if saved_ws != current_ws:
             </div>
         </section>
 
+
+
+
+        <!-- ======== notes-part: part_engineering 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>训练显存精确拆解：为什么混合精度要 16M 字节</h3>
+                <h4>Model States（静态显存，只与参数量 $M$ 有关）</h4>
+                <p>以 BF16/FP16 + AdamW 混合精度训练 $M$ 个参数为例（例如 MiniMind $64\text{M}$）：</p>
+                <table>
+                    <thead><tr><th>组成部分</th><th>数据类型</th><th>每参数字节</th><th>64M 模型占用</th></tr></thead>
+                    <tbody>
+                        <tr><td>前向/反向模型权重</td><td>BF16 / FP16</td><td>$2\text{ B}$</td><td>$128\text{ MB}$</td></tr>
+                        <tr><td>梯度张量（Gradients）</td><td>BF16 / FP16</td><td>$2\text{ B}$</td><td>$128\text{ MB}$</td></tr>
+                        <tr><td>AdamW 主权重副本（Master Weights）</td><td>FP32</td><td>$4\text{ B}$</td><td>$256\text{ MB}$</td></tr>
+                        <tr><td>AdamW 一阶矩 $m_t$ + 二阶矩 $v_t$</td><td>FP32 + FP32</td><td>$4+4=8\text{ B}$</td><td>$512\text{ MB}$</td></tr>
+                        <tr class="highlight"><td><strong>静态总计（Model States）</strong></td><td>—</td><td><strong>$16\text{ B/参数}$</strong></td><td><strong>$1024\text{ MB}$（约 $1\text{ GB}$）</strong></td></tr>
+                    </tbody>
+                </table>
+                <div class="intro-block">
+                    <p><strong>动态显存（Activations）</strong>随 <code>batch_size × seq_len × layers</code> 线性暴涨。开启梯度检查点（Gradient Checkpointing / Re-materialization）只存部分层激活、反向时重算，可把激活显存从 $O(L)$ 压到 $O(\sqrt{L})$。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>训练计算量估算：C ≈ 6ND 是怎么推出来的</h3>
+                <h4>单步一个 token 经过线性层 $Y=XW$ 的乘加次数</h4>
+                <p>一个 $m\times n$ 的权重矩阵（参数量 $N_w=mn$）处理 $1$ 个 token（向量长 $m$）做一次矩阵向量乘，包含 $mn$ 次乘法和 $mn$ 次加法，共 $2N_w$ FLOPs：</p>
+                <p>$$\begin{aligned}
+                    \text{前向传播 }Y=XW:&\quad 2N\text{ FLOPs/token}\\
+                    \text{反向对激活求导 }\nabla_X= \nabla_Y W^{\top}:&\quad 2N\text{ FLOPs/token}\\
+                    \text{反向对权重求导 }\nabla_W= X^{\top}\nabla_Y:&\quad 2N\text{ FLOPs/token}
+                    \end{aligned}\quad\Longrightarrow\quad C_{\text{total}}\approx 6ND$$</p>
+                    <h4>算力预算反推训练时间</h4>
+                    <p>$$T_{\text{train}}\approx\frac{6\,N\,D}{n_{\text{GPU}}\times \text{Peak\_FLOPS}\times \text{MFU}}$$</p>
+                    <p>其中 $\text{MFU}$（Model FLOPs Utilization，通常 $0.3\sim 0.55$）衡量实际硬件算力利用率；开启激活重算相当于再多做一次前向，系数从 $6$ 变成约 $8$。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>突破单卡显存墙：Ring All-Reduce 与 ZeRO</h3>
+                <h4>DDP 背后的 Ring All-Reduce 通信量</h4>
+                <p>教程里的 DDP 并不需要中心参数服务器。$N_d$ 张卡连成环，把总梯度量 $\Psi$ 通过 <strong>Reduce-Scatter + All-Gather</strong> 两阶段同步平均，单卡总通信量与卡数几乎无关：</p>
+                <p>$$\text{单卡通信量}=\frac{2(N_d-1)}{N_d}\,\Psi\approx 2\Psi$$</p>
+                <h4>ZeRO（Zero Redundancy Optimizer）：把 $16M$ 静态显存切分给 $N_d$ 张卡</h4>
+                <table>
+                    <thead><tr><th>ZeRO 阶段</th><th>切分内容</th><th>单卡静态显存</th><th>通信量（相对 DDP）</th></tr></thead>
+                    <tbody>
+                        <tr><td>普通 DDP</td><td>不切分（每卡存完整副本）</td><td>$16M$</td><td>$2\Psi$（All-Reduce）</td></tr>
+                        <tr><td><strong>ZeRO-1</strong></td><td>切分优化器状态（$12M$）</td><td>$4M + \frac{12M}{N_d}$</td><td>$2\Psi$（几乎无额外通信）</td></tr>
+                        <tr><td><strong>ZeRO-2</strong></td><td>切分优化器 + 梯度（$14M$）</td><td>$2M + \frac{14M}{N_d}$</td><td>$2\Psi$（同 DDP）</td></tr>
+                        <tr><td><strong>ZeRO-3 / FSDP</strong></td><td>优化器 + 梯度 + 参数全切（$16M$）</td><td>$\frac{16M}{N_d}$</td><td>$3\Psi$（前向/反向各 All-Gather 一次参数）</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>超越 DDP：DP / PP / TP / SP / CP / EP 全景速查</h3>
+                <table>
+                    <thead><tr><th>并行方式</th><th>切分维度</th><th>解决什么瓶颈</th><th>典型通信与适用硬件</th></tr></thead>
+                    <tbody>
+                        <tr><td><strong>DP / ZeRO</strong></td><td>样本（Batch）</td><td>提高吞吐 / 消除优化器冗余显存</td><td>All-Reduce 或 Reduce-Scatter + All-Gather（跨机可用）</td></tr>
+                        <tr><td><strong>PP（流水线并行）</strong></td><td>网络层（Layers）</td><td>单卡放不下整模型；用 micro-batch 减少气泡</td><td>节点间点对点 P2P 传激活（通信量小，适合跨机）</td></tr>
+                        <tr><td><strong>TP（张量并行）</strong></td><td>单层矩阵列/行切分</td><td>单层权重就塞不下（Megatron 列切+行切）</td><td>每层前向/反向各 2 次 All-Reduce（需机内 NVLink）</td></tr>
+                        <tr><td><strong>SP / CP（序列并行）</strong></td><td>序列长度（Seq Len）</td><td>超长上下文激活显存爆炸（Ring-Attention / Ulysses）</td><td>P2P 环形传 KV 或 All-to-All 换头维</td></tr>
+                        <tr><td><strong>EP（专家并行）</strong></td><td>MoE 专家（Experts）</td><td>稀疏 MoE 专家参数多、单卡放不下</td><td>All-to-All 令牌路由分发</td></tr>
+                    </tbody>
+                </table>
+                <div class="intro-block">
+                    <p><strong>选型口诀</strong>：单机多卡装得下用 DDP/ZeRO-2；装不下优先机内 TP + 跨机 PP（即 3D 并行）；长上下文加 CP，MoE 加 EP。</p>
+                </div>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_engineering 结束 ======== -->
+
         <!-- ===== 常见错误诊断 ===== -->
         <section class="slide">
             <div class="slide-content">
@@ -786,6 +867,26 @@ if saved_ws != current_ws:
 
     <script src="../../../prism/prism.js"></script>
     <script src="../../../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script>
+        // 公式渲染：$$…$$ 块级，$…$ 与 \(…\) 行内；跳过代码块
+        document.addEventListener('DOMContentLoaded', function () {
+            if (typeof renderMathInElement !== 'function') return;
+            renderMathInElement(document.body, {
+                delimiters: [
+                    { left: '$$', right: '$$', display: true },
+                    { left: '\\[', right: '\\]', display: true },
+                    { left: '$', right: '$', display: false },
+                    { left: '\\(', right: '\\)', display: false }
+                ],
+                throwOnError: false,
+                errorColor: '#C2410C',
+                strict: false,
+                ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option']
+            });
+        });
+    </script>
     <script src="./references/slide-nav.js"></script>
     <script src="./references/slide-toc.js"></script>
     <script src="../../../shared/ai-chat/js/chat-with-ai.js" data-subject="MiniMind 大语言模型从零训练教程"></script>

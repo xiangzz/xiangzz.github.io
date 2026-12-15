@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S10 · 空间变换与刚体动力学</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>S10 · 空间变换与刚体动力学</h1>
+            <p>具身智能（Embodied AI）· 32 讲</p>
+            <strong>先把旋转与齐次变换讲透，再推到 M、C、g</strong>
+            <p class="annotation" style="margin-top:18px;font-size:.92em;"><a href="./sessions.html">← 32 讲目录</a>　·　<a href="./s09-trajectory.html">← S09</a>　·　<a href="./s11-joint-control.html">S11 →</a></p>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲目标与路线</h2>
+                <div style="display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:1 1 380px;">
+                        <p style="margin:0 0 14px 0;color:#4B5563;"><strong>为什么现在学：</strong>先把旋转与齐次变换讲透，再推到 M、C、g</p>
+                        <h3>学完你能</h3>
+                        <ul>
+                        <li>写出刚体动力学方程</li>
+                        <li>说清 RNEA 的递推顺序</li>
+                        <li>解释计算力矩控制为什么能线性化</li>
+                        </ul>
+                        <p class="annotation">前置：第 6、9 讲　·　配套：第 3 章算例</p>
+                    </div>
+                    <div style="flex:1 1 300px;">
+                        <h3>本讲路线</h3>
+                        <ol style="margin:0;padding-left:1.2em;line-height:1.95;color:#4B5563;">
+                            <li>旋转的四种表示：没有免费的午餐</li>
+                            <li>神经网络该输出哪种旋转：6D 连续表示</li>
+                            <li>齐次变换 SE(3) 与坐标系链</li>
+                            <li>刚体动力学方程与递推算法</li>
+                            <li>计算力矩控制：用模型把非线性系统“拉直”</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>旋转的四种表示：没有免费的午餐</h2>
+                <table>
+                    <thead>
+                        <tr><th>表示</th><th style="white-space:nowrap">参数量</th><th>约束</th><th>奇异性</th><th>复合与插值</th><th>典型用途</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>旋转矩阵 $R\in SO(3)$</td><td>9</td>
+                            <td>$R^{\mathsf T}R=I$，$\det R=+1$（6 个约束，实自由度 3）。这里 $SO(3)$ 就是“全体满足这两条的 3×3 矩阵”构成的集合</td>
+                            <td>无</td><td>乘法即复合 $R_{12}=R_1R_2$</td><td>计算主力：变换点、雅可比</td>
+                        </tr>
+                        <tr>
+                            <td>欧拉角（roll-pitch-yaw）</td><td>3</td><td>无</td>
+                            <td><strong>万向锁（gimbal lock）</strong>：ZYX 约定下 pitch $=\pm90^\circ$ 时丢失一个自由度</td>
+                            <td>插值不平滑，且有 $\pm180^\circ$ 绕回问题</td><td>人类可读、URDF 的 rpy 标签</td>
+                        </tr>
+                        <tr>
+                            <td>轴角 / 旋转向量 $\theta\hat u$</td><td>3</td><td>无（$\theta=0$ 时轴向不唯一，属可去奇点）</td>
+                            <td>轻微</td>
+                            <td>指数映射（Rodrigues）：$R=e^{[\hat u]\theta}$，见式 3-1</td>
+                            <td>李代数 $so(3)$，优化与流形上的学习</td>
+                        </tr>
+                        <tr>
+                            <td>四元数 $q=(w,x,y,z)$</td><td>4</td><td>$\|q\|=1$（单位四元数：$w=\cos\frac{\theta}{2}$，$(x,y,z)=\sin\frac{\theta}{2}\hat u$）</td>
+                            <td>无奇异，但<strong>双覆盖</strong>：$q$ 与 $-q$ 表示同一旋转</td>
+                            <td>slerp 沿大圆等角速度插值，见式 3-1</td>
+                            <td>姿态存储、TF、SLAM</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">式 3-1 · 指数映射与球面插值</span>
+                    $$ e^{[\hat u]\theta}=I+\sin\theta\,[\hat u]+\left(1-\cos\theta\right)[\hat u]^{2},\qquad
+                    \operatorname{slerp}(q_0,q_1;t)=\frac{\sin\big((1-t)\Omega\big)\,q_0+\sin(t\Omega)\,q_1}{\sin\Omega},\quad \cos\Omega=q_0\cdot q_1 $$
+                </div>
+                <p>其中矩阵指数按级数定义 $e^{[a]\theta}=\sum_{k\ge0}\frac{\theta^{k}}{k!}[a]^{k}$；把 $[a]=[\hat u]$ 的 $[\hat u]^{3}=-[\hat u]$ 代进去，奇次项合成 $\sin\theta$、偶次项合成 $1-\cos\theta$，就得到式 3-1 的闭式。$[\hat u]$ 是单位轴 $\hat u$ 的反对称矩阵（$[\hat u]\,x=\hat u\times x$）。slerp 里若 $q_0\cdot q_1<0$ 必须先取 $-q_1$，否则插值会绕远路（走过 $2\pi-\Omega$ 的长弧）。</p>
+                <p class="warning">两个高频事故：① <strong>四元数顺序</strong>——ROS/tf2 与 Eigen 用 $(x,y,z,w)$，SciPy 默认 $(x,y,z,w)$，而很多论文与 MuJoCo 用 $(w,x,y,z)$，接错顺序姿态直接乱转；② <strong>度与弧度</strong>——URDF 与多数库全用弧度，只有欧拉角展示层才用度。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="旋转表示选型">神经网络该输出哪种旋转：6D 连续表示</h2>
+                <figure class="concept-figure">
+                <img src="./images/3-rotation-representations.svg" alt="旋转四种表示的四象限对比：旋转矩阵为三乘三数字网格，9 个参数、6 个约束、无奇异；欧拉角画两个相交的万向环，红点标注万向锁，3 个参数但插值不平滑；四元数画球面与对径点 q 和负 q，4 个参数、单位约束、双覆盖；6D 表示由三乘二矩阵经箭头与 Gram-Schmidt 得到三乘三正交矩阵，是推荐给网络的表示。底部结论指出 SO(3) 不存在从三维或四维出发的连续满射。" loading="lazy">
+                <figcaption>
+                <span class="fig-tag">图 3-1</span>
+                四象限并排比较参数量、约束、奇异性与插值：矩阵无奇异但冗余，欧拉角直观却有万向锁，四元数紧凑却双覆盖，6D 用冗余换连续。读图时注意右上角的红点——<strong>万向锁不是实现 bug，而是 3 参数表示的拓扑必然</strong>；左下角的 q 与 −q 则是四元数双覆盖的直接图示。
+                对应本章结论：网络回归姿态默认输出 6D，再由 Gram-Schmidt 转矩阵，3 维欧拉角只留作人类可读的展示层。
+                </figcaption>
+                </figure>
+                <p><strong>Zhou et al., CVPR 2019《On the Continuity of Rotation Representations in Neural Networks》</strong>的结论：不存在从 ℝ³ 或 ℝ⁴ 到 SO(3) 的连续满射。</p>
+                <ul>
+                    <li><strong>为什么 3 维不行</strong>：SO(3) 拓扑上同胚于 RP³（实射影空间；同胚 = 存在连续的双向一一映射），与三维球体不同胚；欧拉角表示必然在万向锁附近跳变，网络在跳变点附近被迫拟合一个不连续函数，训练 loss 震荡。</li>
+                    <li><strong>为什么 4 维（四元数）也不行</strong>：双覆盖意味着 q 与 −q 是同一个旋转，但作为回归目标它们是相距最远的两点；样本落在两半球的边界上时，任何连续网络输出都会突变。</li>
+                    <li><strong>6D 表示连续</strong>：让网络输出 6 个数（视为 3×2 矩阵的前两列 a₁, a₂），用 Gram-Schmidt 正交化（逐个减去在已正交向量上的投影、再单位化）补出第三列，得到连续的满射映射（满射 = 每个旋转都对应至少一组 6 个数）f: ℝ⁶ → SO(3)。</li>
+                </ul>
+                <pre><code class="language-python">import torch
+import torch.nn.functional as F
+
+def rot6d_to_matrix(r6d: torch.Tensor) -&gt; torch.Tensor:
+    """(..., 6) -&gt; (..., 3, 3)，Zhou et al. 2019 的 Gram-Schmidt 正交化。
+    整个映射对 r6d 连续且处处可微（a1、a2 不共线时），可放进反向传播。"""
+    a1, a2 = r6d[..., :3], r6d[..., 3:]
+    b1 = F.normalize(a1, dim=-1)                          # 第一列单位化
+    b2 = a2 - (b1 * a2).sum(-1, keepdim=True) * b1        # 减去在 b1 上的投影
+    b2 = F.normalize(b2, dim=-1)
+    b3 = torch.cross(b1, b2, dim=-1)                      # 右手系叉积补第三列
+    return torch.stack([b1, b2, b3], dim=-2)              # 按列拼成 R
+
+# 用法：策略/位姿回归网络最后一层输出 6 维，loss 里再转矩阵或四元数比较</code></pre>
+                <p>工程惯例：<strong>网络输出 6D，内部计算转矩阵，日志与人机界面转四元数/欧拉角</strong>。位姿估计管线见 <a href="5-perception-state.html">5 · 感知与状态估计</a>。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>齐次变换 SE(3) 与坐标系链</h2>
+                <p>刚体位姿 = 旋转 + 平移。把旋转与平移装进 $4\times4$ 矩阵，复合就变成矩阵乘法，这就是李群 $SE(3)$（李群 = 对乘法与求逆都封闭的矩阵集合，这里只需把它当成 $4\times4$ 矩阵的乘法群）：</p>
+                <div class="eq-block"><span class="eq-label">式 3-2 · 齐次变换</span>
+                    $$ {}^{a}T_{b}=\begin{bmatrix} {}^{a}R_{b} & {}^{a}p_{b}\\ \mathbf{0}^{\mathsf T} & 1 \end{bmatrix}\in SE(3),\qquad
+                    {}^{a}p={}^{a}T_{b}\,{}^{b}p\ \ \big(p\ \text{取齐次坐标}\ [x\ y\ z\ 1]^{\mathsf T}\big) $$
+                </div>
+                <p>记号 ${}^{a}T_{b}$ 读作“$b$ 系相对 $a$ 系的位姿”。复合与求逆都有闭式，<strong>求逆不需要数值分解</strong>：</p>
+                <div class="eq-block"><span class="eq-label">式 3-3 · 复合与逆</span>
+                    $$ {}^{a}T_{c}={}^{a}T_{b}\,{}^{b}T_{c},\qquad
+                    T^{-1}=\begin{bmatrix} R^{\mathsf T} & -R^{\mathsf T}p\\ \mathbf{0}^{\mathsf T} & 1 \end{bmatrix} $$
+                </div>
+                <pre><code class="language-text">TF 树（机器人系统里的坐标链）：
+  map → odom → base_link → shoulder → elbow → wrist → tool → 物体
+  任何两系之间的变换 = 沿树上路径的 T 连乘；这就是 ROS tf2 的核心
+  注意方向：^aT_b 的逆是 ^bT_a，别把上下标写反——这是 TF 报错第一大来源</code></pre>
+                <pre><code class="language-python">import numpy as np
+
+def planar_fk(q, l):
+    """三关节平面臂正运动学：q = (q1,q2,q3) 弧度，l = (l1,l2,l3) 米。
+    每节：先绕 z 转 qi，再沿本节 x 轴平移 li —— 2D 齐次矩阵用 3x3。
+    返回基座系下末端位姿 T (3x3)。"""
+    T = np.eye(3)
+    for qi, li in zip(q, l):
+        c, s = np.cos(qi), np.sin(qi)
+        T_i = np.array([[c, -s, li * c],
+                        [s,  c, li * s],
+                        [0,  0, 1.0]])
+        T = T @ T_i          # 右乘：沿运动链向外复合
+    return T
+
+T = planar_fk(np.deg2rad([30, 45, -30]), [0.4, 0.3, 0.2])
+print(T[:2, 2])              # 末端位置 (x, y)
+print(np.rad2deg(np.arctan2(T[1, 0], T[0, 0])))   # 末端朝向角；arctan2(y,x) 给四象限反正切，不丢象限</code></pre>
+                <p class="warning"><strong>左手系 vs 右手系</strong>：机器人学几乎全用右手系，但图形学（Unity、DirectX）常用左手系；叉积方向、旋转正方向、四元数乘法顺序都会因此翻转。跨工具链导数据前先做一个“转 90° 看方向”的冒烟测试。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>刚体动力学方程与递推算法</h2>
+                <p><strong>关节空间标准形式</strong>（$F_{\text{ext}}$ 为环境作用于末端的 wrench）：</p>
+                <div class="eq-block"><span class="eq-label">式 3-12 · 刚体动力学方程</span>
+                    $$ M(q)\,\ddot q+C(q,\dot q)\,\dot q+g(q)+J^{\mathsf T}(q)\,F_{\text{ext}}=\tau $$
+                </div>
+                <ul>
+                    <li>$M(q)\in\mathbb{R}^{n\times n}$ <strong>质量矩阵</strong>：对称正定，单位 $\text{kg}\cdot\text{m}^{2}$；动能 $T=\tfrac12\dot q^{\mathsf T}M(q)\dot q>0$。</li>
+                    <li>$C(q,\dot q)\dot q$ <strong>科氏/离心项</strong>：单位 $\text{N}\cdot\text{m}$；满足 $\dot M-2C$ 斜对称，保证系统无源（passivity，即系统不主动往外界注入能量）——李雅普诺夫稳定性证明的关键。</li>
+                    <li>$g(q)=\partial P/\partial q$ <strong>重力项</strong>，$P$ 为势能，单位 $\text{N}\cdot\text{m}$；$J^{\mathsf T}F_{\text{ext}}$ 为外力经力雅可比映射到关节的等效力矩，同样 $\text{N}\cdot\text{m}$。于是式 3-12 每一项都是力矩，$\tau$ 也以 $\text{N}\cdot\text{m}$ 计。</li>
+                </ul>
+                <table>
+                    <thead>
+                        <tr><th>问题</th><th>已知 → 求解</th><th>算法与复杂度</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>逆动力学 ID</td><td>$q,\dot q,\ddot q\rightarrow\tau$</td><td><strong>RNEA 递归牛顿-欧拉</strong>：向外递推各连杆速度/加速度（含重力），向内递推力/力矩；$O(n)$，实时控制主力</td></tr>
+                        <tr><td>正动力学 FD</td><td>$q,\dot q,\tau\rightarrow\ddot q$</td><td><strong>ABA 铰接体算法</strong>：$O(n)$，仿真器每步调用</td></tr>
+                        <tr><td>质量矩阵</td><td>$q\rightarrow M(q)$</td><td><strong>CRBA 复合刚体惯性</strong>：$O(n^2)$；或用 $n$ 次 RNEA（令 $\dot q=0$，逐列置 $\ddot q=e_i$）</td></tr>
+                        <tr><td>符号推导</td><td>参数 $\rightarrow$ 方程</td><td>拉格朗日法 $\dfrac{d}{dt}\dfrac{\partial L}{\partial\dot q_i}-\dfrac{\partial L}{\partial q_i}=\tau_i$：适合推导与理解，不适合实时（表达式随 $n$ 爆炸）</td></tr>
+                    </tbody>
+                </table>
+                <pre><code class="language-python">import pinocchio as pin
+import numpy as np
+
+model = pin.buildModelFromUrdf("franka.urdf"); data = model.createData()
+q, v = pin.neutral(model), np.zeros(model.nv)
+tau = np.zeros(model.nv)
+
+tau_id  = pin.rnea(model, data, q, v, np.zeros(model.nv))   # 逆动力学 O(n)
+g_q     = pin.rnea(model, data, q, np.zeros(model.nv), np.zeros(model.nv))  # rnea(q,0,0) = g(q)
+M       = pin.crba(model, data, q)                          # 只填上三角
+M       = np.triu(M) + np.triu(M, 1).T                      # 补全为对称阵
+qdd     = pin.aba(model, data, q, v, tau)                   # 正动力学 O(n)
+
+# 重力补偿控制律：τ = g(q)（+ 任务力矩）。机械臂“漂浮模式”即此，遥操作拖动示教的基础</code></pre>
+                <p class="warning"><strong>URDF 惯量单位是 kg·m²</strong>，且惯量张量定义在<strong>惯量主轴坐标系</strong>还是连杆系要与格式约定一致；惯量填错一个数量级，仿真的动力学就和真机完全两回事。质量属性核算见 <a href="2-embodiment-hardware.html">2 · 本体与硬件</a>。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>计算力矩控制：用模型把非线性系统“拉直”</h2>
+                <p>有了式 3-12，就可以做<strong>反馈线性化</strong>：用模型抵消非线性项，再对误差装一个线性 PD（比例-微分反馈：$K_p e+K_v\dot e$）。设 $e=q_d-q$，取</p>
+                <div class="eq-block"><span class="eq-label">式 3-13 · 计算力矩（computed torque）</span>
+                    $$ \tau=M(q)\big(\ddot q_d+K_v\dot e+K_p e\big)+C(q,\dot q)\dot q+g(q) $$
+                </div>
+                <p>代入式 3-12（自由空间，$F_{\text{ext}}=0$，即 $M\ddot q+C\dot q+g=\tau$），非线性项逐项抵消，剩下一个<strong>解耦的线性误差系统</strong>：</p>
+                <div class="eq-block"><span class="eq-label">误差动力学</span>
+                    $$ \ddot e+K_v\dot e+K_p e=0\ \ \Longleftrightarrow\ \ s^{2}+2\zeta\omega_n s+\omega_n^{2}=0,\quad K_p=\omega_n^{2},\ K_v=2\zeta\omega_n $$
+                </div>
+                <ul>
+                    <li><strong>整定</strong>：机械臂常取 $\omega_n=2\pi\times(10\text{–}20)\ \text{Hz}$、$\zeta=1$；$\omega_n$ 再高会激励未建模的柔性模态与减速器谐振。</li>
+                    <li><strong>离散与延迟</strong>：实际回路有 1–2 个控制周期的延迟，$\omega_n\Delta t$ 必须远小于 1，否则离散化后相位裕度耗尽。</li>
+                    <li><strong>模型误差</strong>：$M,C,g$ 有 10%–20% 误差时，误差动力学变成 $\ddot e+K_v\dot e+K_p e=M^{-1}\Delta$，只能保证<strong>有界</strong>而不是收敛到零。鲁棒控制与自适应控制就是处理这个 $\Delta$。</li>
+                    <li><strong>与学习的关系</strong>：神经网络策略输出关节目标/力矩时，底层通常仍是这一层（或 PD + 重力补偿）；<strong>策略学的是“给什么参考”，伺服环保证“跟得住”</strong>。</li>
+                </ul>
+                <pre><code class="language-python">def computed_torque(model, data, q, v, q_d, v_d, a_d, Kp, Kv):
+    """计算力矩控制：模型项前馈 + PD 反馈线性化。Kp/Kv 为对角增益向量。"""
+    e, de = q_d - q, v_d - v
+    a_ref = a_d + Kv * de + Kp * e
+    return pin.rnea(model, data, q, v, a_ref)   # 一次性得到 M·a_ref + C·v + g</code></pre>
+                <p class="warning">注意 <code>pin.rnea(q, v, a_ref)</code> 已经包含 $M\ddot q+C\dot q+g$ 三项，不需要再单独算 $M$——这是实现上最常见的重复计算错误。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页或式号重读。12 条覆盖正运动学、DH/PoE、雅可比、奇异与动力学五条主线。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>用一句话说清为什么网络回归姿态默认输出 6D，而不是欧拉角或四元数</td><td>「旋转的四种表示」「神经网络该输出哪种旋转」；式 3-1</td><td>重读 6D 页三条“为什么 3/4 维不行”，并手写一遍 Gram-Schmidt</td></tr>
+                        <tr><td>☐</td><td>写出齐次变换的复合与逆，并说明 ${}^{a}T_{b}$ 的上下标方向</td><td>式 3-2、3-3</td><td>用“map→base→tool”链手算一次 $T^{-1}T=I$</td></tr>
+                        <tr><td>☐</td><td>给一个 2 连杆臂列出 FK 公式，并用两组关节角手算出末端坐标</td><td>「齐次变换 SE(3) 与坐标系链」「数值算例」；式 3-10</td><td>先算 $q=0$ 的特例，再代一般角，检查 $q=0$ 时 $x=l_1+l_2$</td></tr>
+                        <tr><td>☐</td><td>说出 DH 与 PoE 各自的参数、FK 公式与适用场景</td><td>「运动学建模两流派」；式 3-4</td><td>用一张纸各写一个 2 关节的 FK，比较哪个需要建中间坐标系</td></tr>
+                        <tr><td>☐</td><td>写出 SE(3) 指数映射，并在“绕 $z$ 轴转 $90^\circ$、轴过原点”的例子上手算</td><td>「运动学建模两流派」中的“前置 · SE(3) 指数映射”</td><td>把 $\omega=(0,0,1)$、$v=0$、$\theta=\pi/2$ 代进 $e^{[\omega]\theta}$</td></tr>
+                        <tr><td>☐</td><td>从 FK 求导推出 2 连杆雅可比，并解释每一列的物理意义</td><td>式 3-8、3-10</td><td>先对 $x,y$ 分别求 $\partial/\partial q_1$，再排成矩阵；对照“关节 $i$ 单位速度产生的末端 twist”</td></tr>
+                        <tr><td>☐</td><td>判断一个位形是否奇异，并说出奇异的三个物理后果</td><td>「雅可比矩阵」；式 3-9</td><td>算 $\det J=l_1l_2\sin q_2$，令其为零；复述“不可达 / 关节飞车 / 出力为零”</td></tr>
+                        <tr><td>☐</td><td>用 DLS 公式算奇异方向的逆解增益，并解释 $\lambda$ 过大、过小分别会怎样</td><td>式 3-5、3-11</td><td>把 $\sigma_2=0.222,\lambda=0.1$ 代入 $g_2=\sigma_2/(\sigma_2^2+\lambda^2)$ 手算 3.75</td></tr>
+                        <tr><td>☐</td><td>说出解析 IK 的 Pieper 判据，并判断一个机构该用解析还是数值 IK</td><td>「逆运动学 IK」</td><td>先问“三相邻轴是否交于一点或平行”，再问“有没有冗余/避障/限位约束”</td></tr>
+                        <tr><td>☐</td><td>写出刚体动力学方程，并说出 $M$、$C\dot q$、$g$、$J^{\mathsf T}F$ 各是什么、单位是什么</td><td>式 3-12</td><td>逐项念出“惯性 / 科氏离心 / 重力 / 外力等效力矩”，单位统一为 N·m</td></tr>
+                        <tr><td>☐</td><td>说出 RNEA、ABA、CRBA 各解什么问题、复杂度各是多少</td><td>「刚体动力学方程与递推算法」表</td><td>记“ID 反推力矩、FD 正推加速度、CRBA 只算 M”，$O(n)$ 与 $O(n^2)$ 对号入座</td></tr>
+                        <tr><td>☐</td><td>写出计算力矩控制律，并解释模型误差为何只剩“有界误差”</td><td>式 3-13 及其后的误差动力学</td><td>把 $10\%$ 的 $\Delta M$ 代进 $\ddot e+K_v\dot e+K_pe=M^{-1}\Delta$ 看右端不为零</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 5 道题；做错 2 道以上，回到清单里对应的两条重读。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>自测题与本章结论</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：手推 2 连杆雅可比</h3>
+                        <p>平面 2R 臂，$l_1=0.6\ \text{m}$、$l_2=0.4\ \text{m}$，$q_1=0^\circ,\ q_2=90^\circ$（$q_2$ 为相对角）。从 $x=l_1\cos q_1+l_2\cos(q_1+q_2)$、$y=l_1\sin q_1+l_2\sin(q_1+q_2)$ 出发求 $J(q)$，算出 $\det J$，并用 $l_1l_2\sin q_2$ 校验。</p>
+                        <div class="answer-section">
+                            <p>① 对 $q_1$ 求偏导（两项都要用链式法则）：$\partial x/\partial q_1=-l_1\sin q_1-l_2\sin(q_1+q_2)$，$\partial y/\partial q_1=l_1\cos q_1+l_2\cos(q_1+q_2)$。</p>
+                            <p>② 对 $q_2$ 求偏导（第一项与 $q_2$ 无关，导数为 0）：$\partial x/\partial q_2=-l_2\sin(q_1+q_2)$，$\partial y/\partial q_2=l_2\cos(q_1+q_2)$。</p>
+                            <p>③ 按“行是输出、列是输入”排成 $J=\begin{bmatrix}-l_1\sin q_1-l_2\sin(q_1+q_2)&-l_2\sin(q_1+q_2)\\ l_1\cos q_1+l_2\cos(q_1+q_2)&l_2\cos(q_1+q_2)\end{bmatrix}$。</p>
+                            <p>④ 代入 $\sin0=0,\cos0=1,\sin90^\circ=1,\cos90^\circ=0$：$J=\begin{bmatrix}-0.4&-0.4\\0.6&0\end{bmatrix}$。第 1 列 $(-0.4,0.6)$ 是“只动 $q_1$ 时，两节连杆各自绕基座转动的速度之和”；第 2 列 $(-0.4,0)$ 是“只动 $q_2$ 时，第二节连杆的切向速度”。</p>
+                            <p>⑤ $\det J=(-0.4)(0)-(-0.4)(0.6)=0.24$；校验 $l_1l_2\sin q_2=0.6\times0.4\times1=0.24$ ✓。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：条件数与奇异位形</h3>
+                        <p>沿用问题 1 的 $J$。求 $JJ^{\mathsf T}$ 的特征值、奇异值与条件数 $\kappa$；再说明 $q_2\to0$ 时 $\kappa$ 如何变化，以及该奇异位形下末端不能运动的方向。</p>
+                        <div class="answer-section">
+                            <p>① $JJ^{\mathsf T}=\begin{bmatrix}0.32&-0.24\\-0.24&0.36\end{bmatrix}$（$J$ 的两行分别与自身、与另一行点乘）。</p>
+                            <p>② $\operatorname{tr}=0.32+0.36=0.68$，$\det=0.32\times0.36-0.24^2=0.1152-0.0576=0.0576$。</p>
+                            <p>③ 特征值 $\lambda=\dfrac{0.68\pm\sqrt{0.68^2-4\times0.0576}}{2}=\dfrac{0.68\pm0.4817}{2}$，得 $0.5808$ 与 $0.0992$。</p>
+                            <p>④ 奇异值 $\sigma_i=\sqrt{\lambda_i}$：$\sigma_1=0.762$、$\sigma_2=0.315$；$\kappa=\sigma_1/\sigma_2=2.42$。校验 $\sigma_1\sigma_2=0.240\approx\det J$ ✓。</p>
+                            <p>⑤ $q_2\to0$ 时 $\det J=l_1l_2\sin q_2\to0$，故 $\sigma_2\to0$、$\kappa\to\infty$：两列趋于成比例，臂伸直。此时末端沿<strong>臂杆方向</strong>（单位向量 $(\cos q_1,\sin q_1)$）的速度为零，$J^{\mathsf T}$ 作用在该方向上得到零关节力矩——推不动也测不到力。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3：该用解析 IK 还是数值 IK</h3>
+                        <p>分别判断并写出一句判据：(a) UR5 类 6R 臂，腕部三轴交于一点，目标在工作空间内，控制周期 1 ms，需要全部解；(b) 7-DoF 冗余臂，末端 6D 位姿 + 避障 + 关节限位，100 Hz；(c) 6R 臂，腕部三轴既不交于一点也不平行。</p>
+                        <div class="answer-section">
+                            <p>(a) <strong>解析 IK</strong>：满足 Pieper 判据（三相邻关节轴交于一点），位置与姿态解耦，闭式给出最多 8 组解，微秒到毫秒级，1 ms 周期来得及。</p>
+                            <p>(b) <strong>数值 IK</strong>：$n=7&gt;m=6$ 有冗余，且避障/限位是不等式约束，没有闭式解；用阻尼最小二乘或 SQP（TRAC-IK、Pink、cuRobo），100 Hz 下 10 ms 预算足够。</p>
+                            <p>(c) <strong>数值 IK</strong>：不满足 Pieper（既不交于一点也不平行），一般无闭式解；用 DLS + 多初值，并检查收敛标志。</p>
+                            <p>判据一句话：<strong>先看几何是否满足 Pieper，再看有没有冗余或不等式约束</strong>；任一为“是”，就准备数值解。解析解的“快”只在满足判据时成立。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 4：三个概念判断</h3>
+                        <p>1) 四元数插值为什么要用 slerp，而不是线性插值后归一化（nlerp）？<br>
+                           2) DLS 的阻尼系数 λ 过大、过小分别有什么问题？<br>
+                           3) 为什么 Ṁ − 2C 斜对称这一性质如此重要？</p>
+                        <div class="answer-section">
+                            <p>1) 线性插值后归一化（nlerp）角速度不均匀：两端快、中间慢，且插值路径不是大圆最短弧；slerp 沿测地线（球面大圆）以恒定角速度旋转。夹角很小时 nlerp 是 slerp 的廉价近似（误差 O(θ³)），但大角度必须 slerp。两者都要先检查 q₀·q₁ 符号，为负时取 −q₁（双覆盖）。</p>
+                            <p>2) λ 过小：接近伪逆，奇异附近 ‖Δq‖ ∝ 1/σ_min 爆炸，关节飞车；λ 过大：Δq ≈ (1/λ²)Jᵀe，步长过小收敛慢，且到达目标前就有稳态误差（阻尼偏置）。工程上按可操作度自适应：w 小时增大 λ。</p>
+                            <p>3) 它给出系统的<strong>无源性（passivity）</strong>：d/dt(½q̇ᵀMq̇) = q̇ᵀτ − q̇ᵀg，科氏项不做功。自适应控制、PD+重力补偿的全局稳定性证明全靠构造 V = ½q̇ᵀMq̇ + 误差项后利用 q̇ᵀ(Ṁ−2C)q̇ = 0 消去危险项。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5：工程排错——FK 差 0.35 m</h3>
+                        <p>新接一台 6 轴臂，同一组关节角下你自写的 FK 与 Pinocchio 的末端位置相差 $0.35\ \text{m}$（不是 $10^{-9}$）。按优先级写出前三个检查项与验证动作，并说明所有关节置零时两边读数应满足什么关系。</p>
+                        <div class="answer-section">
+                            <p>① <strong>角度单位</strong>：URDF/Pinocchio 全用弧度，把度直接喂给 $\cos/\sin$ 会产生米级偏差。验证：全部关节置零，两边位置应一致到 $10^{-9}$；再只把 $q_1$ 设 $0.1\ \text{rad}$，末端位移应约为 $0.1\times$ 力臂。</p>
+                            <p>② <strong>DH 约定与关节零位</strong>：标准 DH 与改进 DH 的 $A_i$ 不同，URDF 的 origin rpy 还含 $\theta_{\text{offset}}$ 与关节正方向。验证：打印每个连杆的 ${}^{i-1}T_i$，与 URDF 的 origin 逐项对照；检查 $q=0$ 时各关节轴方向是否与 URDF 的 axis 一致。</p>
+                            <p>③ <strong>末端坐标系定义</strong>：flange、tool0、TCP 之间差一个固定变换，夹爪长度恰好可能是 $0.35\ \text{m}$。验证：打印 Pinocchio 的 frame id 与 URDF 中 <code>ee_link</code> 的 placement，比较平移；若差值不随 $q$ 变，基本可锁定为固定偏移。</p>
+                            <p>零位关系：若末端 frame 与零位约定一致，$q=0$ 时两边位置差应为 $10^{-9}$ 量级；若差一个常数且不随位形变化，优先怀疑第 ③ 项，而不是雅可比或动力学。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="conclusion"><span class="highlight">本章四个必须内化的心智模型：</span>① 旋转是 SO(3) 上的对象，表示选择取决于用途——计算用矩阵、存储用四元数、<strong>网络输出用 6D</strong>；② 一切几何沿坐标系链复合，FK/雅可比/TF 都是同一棵树的读法；③ τ = Mq̈ + Cq̇ + g + JᵀF 是控制与仿真的共同语言，RNEA/CRBA 让它实时可算；④ 接触与摩擦决定任务上限——看不懂摩擦锥与接触求解器，就看不懂仿真与真机的差距。下一章 <a href="4-simulation-ros.html">4 · 仿真与机器人系统</a> 把这些方程放进大规模并行环境。</p>
+            </div>
+        </section>
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

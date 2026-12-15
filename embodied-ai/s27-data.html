@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S27 · 数据采集与遥操作</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>S27 · 数据采集与遥操作</h1>
+            <p>具身智能（Embodied AI）· 32 讲</p>
+            <strong>数据是瓶颈，质量比数量更贵</strong>
+            <p class="annotation" style="margin-top:18px;font-size:.92em;"><a href="./sessions.html">← 32 讲目录</a>　·　<a href="./s26-state-estimation.html">← S26</a>　·　<a href="./s28-ros2.html">S28 →</a></p>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲目标与路线</h2>
+                <div style="display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:1 1 380px;">
+                        <p style="margin:0 0 14px 0;color:#4B5563;"><strong>为什么现在学：</strong>数据是瓶颈，质量比数量更贵</p>
+                        <h3>学完你能</h3>
+                        <ul>
+                        <li>比较七种采集范式</li>
+                        <li>解释主从映射与 IK 重定向</li>
+                        <li>用 Wilson 区间判断数据够不够</li>
+                        </ul>
+                        <p class="annotation">前置：第 14 讲　·　配套：第 11 章数据实验</p>
+                    </div>
+                    <div style="flex:1 1 300px;">
+                        <h3>本讲路线</h3>
+                        <ol style="margin:0;padding-left:1.2em;line-height:1.95;color:#4B5563;">
+                            <li>图表：数据金字塔与混合配比</li>
+                            <li>七种采集范式对比（本章核心）</li>
+                            <li>遥操作映射：主手位姿如何变成从手位姿</li>
+                            <li>逆运动学（IK）重定向：从人手到灵巧手</li>
+                            <li>时间同步与空间标定：数据的隐形地基</li>
+                            <li>数据格式与工具链：LeRobot / HDF…</li>
+                            <li>成功率、置信区间与需要多少条数据</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>图表：数据金字塔与混合配比</h2>
+                <figure class="concept-figure">
+                <img src="./images/11-data-pyramid.svg" alt="具身智能数据金字塔：顶层是互联网图文与人类视频，数量约 10 的 13 次方图文、10 的 5 次方小时视频，无动作标签、成本近零；第二层是仿真合成，10 的 6 到 8 次方帧，有精确动作与真值但有 sim-to-real 差距；第三层是真机遥操作，10 的 5 到 6 次方 episodes，含 Open X-Embodiment 约 100 万条、DROID 约 7.6 万条、AgiBot World 百万级，单条成本最高；底层是真机自主 rollout 加人工干预，量级最大但质量最杂，需要失败检测与重标注。左侧标注向上规模增大成本降低、向下动作标签质量提高。" loading="lazy">
+                <figcaption><span class="fig-tag">图 11-1</span>四层数据不是替代关系而是信号互补：顶层给语义，仿真给真值，遥操作给部署分布，自主 rollout 给纠错样本。工程上要按任务设计配比（如 60% 真机 / 30% 仿真 / 10% 标注质检），而不是只堆一层。</figcaption>
+                </figure>
+                <p>把配比写成可核算的式子：若目标 10 万条真机、单工位 864 条/天（$3600\times8\times0.6/20$，见吞吐页式 11-10），满打满算需要 $100000/864\approx116$ 天；把 30% 的需求换成仿真预训练 + 少量真机微调，真机需求降到 7 万条，单工位约 $70000/864\approx81$ 天。配比不是拍脑袋，而是<strong>用下游成功率换采集天数</strong>。</p>
+                <p class="conclusion"><span class="highlight">先问「这层能提供什么信号」，再问「要采多少」。</span>下一节比较七种采集范式，本质是在同一张金字塔上选择不同的「造数据」工具。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>七种采集范式对比（本章核心）</h2>
+                <table>
+                    <thead>
+                        <tr><th>范式</th><th>单条数据成本</th><th>动作标签质量</th><th>可采任务类型</th><th>部署观测一致性风险</th><th>可扩展性</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>主从臂遥操作<br>（ALOHA：低成本双臂主从平台 / GELLO / Leader-Follower）</td><td>中：2–5 min/episode + 约 2–3 万美元工作站</td><td>高：关节级、50 Hz、含夹爪开合</td><td>双臂精细、接触丰富任务（插接、布料、倒水）</td><td>低：采集与部署用同一套相机</td><td>中：受操作员与工位数限制</td></tr>
+                        <tr><td>VR 手柄与头显<br>（Open-TeleVision / Vision Pro / AnyTeleop）</td><td>中：设备便宜，但需重定向（retargeting）工程</td><td>中-高：末端位姿级，手指映射有误差</td><td>移动操作、全身任务、远程采集</td><td>中：第一人称头显视角 ≠ 部署相机视角</td><td>高：操作员可远程、可众包</td></tr>
+                        <tr><td>外骨骼与数据手套<br>（H2O / 动捕手套）</td><td>高：设备贵、穿戴耗时</td><td>高：含手指多自由度</td><td>灵巧手（dexterous hand）任务</td><td>中：人手运动学 ≠ 灵巧手运动学</td><td>低-中</td></tr>
+                        <tr><td>手持夹爪无机器人采集<br>（UMI：Universal Manipulation Interface，手持夹爪 + 相机）</td><td>极低：一个夹爪 + GoPro，数百元级</td><td>高：末端轨迹经 SLAM（同步定位与建图）恢复，含隐式力信息</td><td>in-the-wild 操作（厨房、超市、户外）</td><td><strong>高</strong>：相机-夹爪位姿/内参必须严格一致</td><td>极高：无需机器人即可众包</td></tr>
+                        <tr><td>人体动捕与视频<br>（HumanPlus / EgoMimic）</td><td>低：复用现成人类视频</td><td>无机器人动作，需 retargeting</td><td>全身模仿、locomotion、日常任务先验</td><td>高：人体形态与机器人差异大</td><td>极高</td></tr>
+                        <tr><td>仿真脚本与自动采集</td><td>边际近零</td><td>完美但带物理偏差</td><td>易建模任务、locomotion、域随机化增广</td><td>中：靠随机化部分弥合</td><td>无限（GPU 并行）</td></tr>
+                        <tr><td>真机自主 rollout + 人工干预<br>（HG-DAgger 式）</td><td>中：干预时的人力</td><td>高：恰好覆盖策略自身误差分布</td><td>已部署任务的迭代改进</td><td>低：观测即部署观测</td><td>中：需先有可用策略</td></tr>
+                    </tbody>
+                </table>
+                <p>把“单条成本”换算成<strong>每条有效样本成本</strong>才有可比性：$C_{\text{eff}}=C_{\text{raw}}/(1-p_{\text{fail}})$。失败重采率 25% 意味着标称 ¥4/条的真实成本是 ¥5.3/条；UMI 的 SLAM（同步定位与建图）丢失率 15% 同理。选范式时同时看三项：单条成本、有效率、观测一致性风险。</p>
+                <p class="warning">没有“最好的范式”，只有<strong>任务-成本-一致性</strong>三角下的权衡。精细双臂任务选主从臂，in-the-wild 规模化选 UMI 类方案，迭代改进选人在环干预。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>遥操作映射：主手位姿如何变成从手位姿</h2>
+                <div class="intro-block">
+                    <p>把主手（leader / master）的位姿复制给从手（follower / slave），不是“关节角照抄”，而是<strong>位姿空间中的相对变换</strong>。同构主从可以退化为关节映射；跨本体则必须显式定义锚点、缩放与轴对齐。</p>
+                </div>
+                <p>设主手、从手在基座系下的位姿分别为 $T_m,T_s\in SE(3)$。在 clutch（离合：断开时主手可自由回中，接合时从手跟随）时刻记录锚点 $T_{m0},T_{s0}$，之后主手的相对运动为 $T_{m0}^{-1}T_m$，左乘到从手锚点上：</p>
+                <div class="eq-block"><span class="eq-label">式 11-1 · 主从相对位姿映射</span>
+                    $$ T_s=T_{s0}\,T_{m0}^{-1}T_m $$
+                </div>
+                <p>为什么是左乘？相对变换 $T_{m0}^{-1}T_m$ 表达在<strong>主手锚点系</strong>；左乘 $T_{s0}$ 把它搬到从手基座系。若写成 $T_mT_{m0}^{-1}T_{s0}$，纯平移时碰巧相同，一旦有旋转就会绕错原点——这是主从映射最常见的符号错误。基座轴不重合时，再插入轴对齐变换 $T_a$（其旋转部分即下式的 $R$，平移被锚点 $p_{s0}$ 吸收），等价于在相对变换两侧做相似变换。</p>
+                <p>当主从工作空间尺度不同，插入缩放 $s$ 与轴对齐旋转 $R$（把主手基座轴旋到从手基座轴）：</p>
+                <div class="eq-block"><span class="eq-label">式 11-2 · 工作空间缩放映射</span>
+                    $$ p_s=p_{s0}+s\,R\,(p_m-p_{m0}) $$
+                </div>
+                <p>姿态取相对旋转 $R_{m0}^{\mathsf T}R_m$；若基座轴不重合，用 $R$ 对它做相似变换。工程上常把 $s$ 取为 $\min(1,W_s/W_m)$：主手工作空间 1.5 m、从手 0.8 m 时 $s\approx0.53$，手抖 0.5 mm 传到从手约 0.27 mm，但操作员要走近 2 倍的距离。若 $s>1$，可达范围变大，抖动和标定误差也同比例放大。</p>
+                <p>增量映射不保存锚点，每个控制周期只把主手位移累加到从手：</p>
+                <div class="eq-block"><span class="eq-label">式 11-3 · 增量映射</span>
+                    $$ p_s^{(k)}=p_s^{(k-1)}+sR\,(p_m^{(k)}-p_m^{(k-1)}) $$
+                </div>
+                <p>它对主手绝对零位不敏感，适合 VR 手柄 / IMU；代价是<strong>误差无界累积</strong>：零均值噪声按 $\sqrt{k}\sigma$ 增长（$k$ 步独立噪声方差相加），常值偏置按 $k\mu$ 线性增长。相对映射则在每次 clutch 归零，漂移被锚点截断。</p>
+                <table>
+                    <thead>
+                        <tr><th>映射方式</th><th>精度（量级估计）</th><th>漂移</th><th>工作空间</th><th>操作员负荷</th><th>典型场景</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>绝对映射<br>（shared base）</td><td>2–5 mm / 0.5–1°</td><td>无累积，但随标定漂移</td><td>主从交集，通常 &lt;1 m³</td><td>高：大幅手臂运动</td><td>同构主从、结构化小空间</td></tr>
+                        <tr><td>相对映射<br>（clutch / indexing）</td><td>1–3 mm（锚点附近）</td><td>有界，每次 clutch 归零</td><td>理论无限（分段）</td><td>中：需抬手/离合</td><td>ALOHA、长距离搬运</td></tr>
+                        <tr><td>增量映射<br>（delta / velocity）</td><td>单步 0.1–1 mm</td><td>无界：零均值 $\sim\sqrt{k}\sigma$，偏置 $\sim k\mu$</td><td>无限</td><td>低：手腕小幅运动</td><td>VR 手柄、IMU、可穿戴</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">三种映射都必须在元数据里记录：锚点、缩放 $s$、轴对齐 $R$、clutch 时刻。只存关节角而不存映射参数，跨工位混训时同一动作标签会对应不同的物理位移——这是“数据看起来都对、策略就是学不会”的常见原因。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>逆运动学（IK）重定向：从人手到灵巧手</h2>
+                <p>人手约 21 个关键点、20+ 自由度；灵巧手常见 6–20 个关节，连杆长度、关节轴、限位都不同。直接把 21 个点映射到关节是不可能的，正确做法是<strong>在指尖任务空间做加权最小二乘</strong>，再把关节限位/速度/避碰作为约束。</p>
+                <p>设第 $i$ 个指尖的人类目标为 $p_i^{h}$，机器人指尖正运动学为 $f_i(q)$，误差 $e_i=p_i^{h}-f_i(q)$，$J_i=\partial f_i/\partial q$。每个控制周期解一个带箱约束的 QP：</p>
+                <div class="eq-block"><span class="eq-label">式 11-4 · 指尖重定向 QP</span>
+                    $$ \begin{aligned}
+                    \min_{\Delta q}\quad & \sum_{i=1}^{5}w_i\|J_i(q)\Delta q-e_i\|^2+\lambda\|\Delta q\|^2\\
+                    \text{s.t.}\quad & q_{\min}\le q+\Delta q\le q_{\max},\quad |\Delta q|\le \dot q_{\max}\Delta t
+                    \end{aligned} $$
+                </div>
+                <p>第一项是 5 个指尖的加权跟踪，权重 $w_i$ 按任务给：捏取时拇指/食指权重大，抓握时五指接近；第二项 $\lambda\|\Delta q\|^2$ 是关节正则，抑制零空间漂移、让解靠近自然姿态（也可写成 $\lambda\|q+\Delta q-q_{\text{ref}}\|^2$）。约束是关节限位与单周期速度上限，天然是 box-QP，$n=16$ 的手约 1–3 ms 可解（量级估计，随求解器与热启动变化）。</p>
+                <p><strong>尺度归一化</strong>：人手跨度约 18–20 cm，灵巧手约 8–10 cm。先把人类指尖相对掌心归一化，再乘以机器人手掌尺度，否则所有手指会同时顶到限位。等价地，把 $p_i^h$ 换成 $(p_i^h-p_{\text{palm}}^h)\cdot(\ell_r/\ell_h)+p_{\text{palm}}^r$。</p>
+                <p><strong>奇异与自碰撞</strong>：指尖接近完全伸直时 $J_i$ 降秩，$\Delta q$ 会在奇异方向爆炸；用 DLS（阻尼最小二乘）型阻尼（$\lambda$ 随 $J_iJ_i^{\mathsf T}$ 的最小特征值自适应）或直接降权该指。自碰撞用胶囊体/球体近似，线性化符号距离 $d(q+\Delta q)\approx d(q)+J_c\Delta q\ge d_{\text{safe}}$ 作为附加线性约束；没有碰撞模型时至少加关节限位软约束和速度限幅。</p>
+                <p><strong>不可行怎么办</strong>：目标超出可达工作空间或限位冲突时，硬约束 QP 通常不会 infeasible（$\Delta q=0$ 总是可行），但会在限位处饱和，指尖误差全部堆在不可达方向；一旦加入自碰撞/任务等式约束，才可能 infeasible。工程做法是把松弛变量 $\epsilon_i$ 加到指尖任务上：目标改为 $\sum_i w_i(\|J_i\Delta q-e_i-\epsilon_i\|^2+\mu\|\epsilon_i\|^2)$，约束仍是关节限位；若限位本身冲突，再把限位放宽为 $q_{\min}-\epsilon_0\le q+\Delta q\le q_{\max}+\epsilon_0$ 并重罚标量 $\epsilon_0\ge0$。或者按优先级分层：先保限位/避碰，再放弃部分指尖精度。绝不能让求解器返回上一帧关节角而不报警——那会在数据里留下“主手在动、从手卡住”的假标签。</p>
+                <table>
+                    <thead><tr><th>重定向环节</th><th>常见做法</th><th>关键参数</th><th>失败表现</th></tr></thead>
+                    <tbody>
+                        <tr><td>指尖对应</td><td>21 landmark → 5 指尖</td><td>拇指/食指权重</td><td>拇指对到食指、抓取姿态扭曲</td></tr>
+                        <tr><td>尺度归一化</td><td>掌心宽度比例</td><td>手掌尺度比 $\ell_r/\ell_h$</td><td>所有手指同时顶限位</td></tr>
+                        <tr><td>限位与速度</td><td>box-QP</td><td>5° 余量、1 rad/s</td><td>关节啸叫、饱和、跟踪滞后</td></tr>
+                        <tr><td>奇异</td><td>自适应阻尼</td><td>$\sigma_{\min}$ 阈值</td><td>手指抖动、瞬间飞车</td></tr>
+                        <tr><td>自碰撞</td><td>胶囊体 + 线性约束</td><td>5 mm 安全距离</td><td>手指互穿、关节堵转</td></tr>
+                    </tbody>
+                </table>
+                <pre><code class="language-python">import numpy as np
+
+def retarget_step(q, p_human, fk, jac, w, lam=0.05, dq_max=0.02):
+    """一次指尖重定向：返回 q_next。fk(q)->(5,3)，jac(q)->[(3,n)]*5。"""
+    n = q.size
+    H = lam * np.eye(n)
+    g = np.zeros(n)
+    for i in range(5):
+        e = p_human[i] - fk(q)[i]          # 指尖误差
+        J = jac(q)[i]                      # (3,n)
+        H += w[i] * J.T @ J
+        g += -w[i] * J.T @ e
+    # 0.5 dq'H dq + g'dq，s.t. |dq| &lt;= dq_max：用投影梯度/箱约束 QP
+    dq = -np.linalg.solve(H, g)
+    return q + np.clip(dq, -dq_max, dq_max)   # 生产代码应解真正的 box-QP</code></pre>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>时间同步与空间标定：数据的隐形地基</h2>
+                <ul>
+                    <li><strong>硬件触发 vs 软件时间戳</strong>：硬件触发（同一脉冲驱动多相机曝光）误差 &lt;1 ms；软件时间戳（帧到达主机的时刻）含传输/队列抖动，可达 10–50 ms。</li>
+                    <li><strong>曝光中心时刻 ≠ 帧到达时刻</strong>：正确做法是记录 $t_{\text{expose}}=t_{\text{arrival}}-\tau_{\text{trans}}-t_{\text{exp}}/2$；滚动快门（rolling shutter）还要加行偏移 $y\,\Delta t_{\text{row}}$。</li>
+                    <li><strong>跨设备时钟</strong>：多机采集用 PTP/gPTP（IEEE 1588/802.1AS）把时钟对齐到微秒级；无 PTP 时用 NTP + 事后校准偏移量。</li>
+                    <li><strong>状态-图像对齐</strong>：机器人状态流（500 Hz–1 kHz）与图像流（30–50 Hz）频率不同，在图像曝光时刻对状态做<strong>插值</strong>而不是“取最近一帧”。线性插值误差约 $\tfrac12a\Delta t^2$，1 m/s²、20 ms 时仅 0.2 mm，但速度阶跃时更大。</li>
+                    <li><strong>空间标定</strong>：多相机外参用 AprilTag/ChArUco 板；手眼标定（eye-in-hand 的 ${}^{g}T_c$ 与 eye-to-hand 的 ${}^{b}T_c$）决定腕部相机观测能否与末端坐标系统一，见 <a href="5-perception-state.html">5 · 感知与状态估计</a>。</li>
+                </ul>
+                <pre><code class="language-python">import numpy as np
+
+def align_states_to_images(img_expose_times, state_times, states):
+    """在图像曝光中心时刻对机器人状态做线性插值。
+    img_expose_times: (N,)   已扣除传输延迟与半曝光时长
+    state_times:      (M,)   状态流时间戳（如 500 Hz）
+    states:           (M, D) 关节角/末端位姿等
+    """
+    assert np.all(np.diff(state_times) &gt; 0), "状态时间戳必须单调"
+    aligned = np.stack(
+        [np.interp(img_expose_times, state_times, states[:, d])
+         for d in range(states.shape[1])], axis=1)          # (N, D)
+    return aligned
+
+# 量化错位的代价：末端速度 1 m/s，时间错位 20 ms
+err = 1.0 * 0.020   # = 0.02 m
+print(f"±20 ms 错位 → 末端位置标签偏差 {err*100:.0f} cm")  # 2 cm</code></pre>
+                <p class="warning">±20 ms 的时间错位对 1 m/s 的末端速度意味着 <strong>2 cm 的位置标签误差</strong>——比抓取容差还大。姿态不能用四元数逐分量插值（会破坏单位范数），必须 slerp 或先转旋转向量；时间同步 bug 不报错、不掉帧，只会让策略“莫名其妙学不好”。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>数据格式与工具链：LeRobot / HDF5 / RLDS</h2>
+                <table>
+                    <thead>
+                        <tr><th>格式</th><th>结构</th><th>代表生态</th><th>优劣</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td><strong>LeRobot Dataset</strong></td><td>episode → chunk → frame 三级；<code>data/*.parquet</code> 存状态与动作，<code>videos/*.mp4</code> 存相机流，<code>meta/</code> 存 features、归一化统计量、episodes 索引</td><td>HuggingFace LeRobot，社区事实标准</td><td>视频压缩省空间、可流式加载；统计量随数据集版本化</td></tr>
+                        <tr><td><strong>HDF5</strong></td><td>单文件树状：<code>/observations/images/&lt;cam&gt;</code>、<code>/action</code>、<code>/qpos</code></td><td>robomimic、ALOHA 原始数据</td><td>随机读取方便；图像不压缩时体积巨大</td></tr>
+                        <tr><td><strong>RLDS</strong></td><td>基于 TFDS 的 episode 序列，step 含 observation/action/reward/is_terminal</td><td>Open X-Embodiment、RT 系列</td><td>适合大规模混合训练；依赖 TensorFlow 生态</td></tr>
+                    </tbody>
+                </table>
+                <p>三种格式的共同不变量是：动作是<strong>绝对位置</strong>还是<strong>增量</strong>、单位是 rad 还是 deg、夹爪是 0–1 还是 0–100、时间戳是采集还是到达。混库训练前先做 schema 对齐：$a_t=q_{t+1}$（绝对）与 $a_t=q_{t+1}-q_t$（增量）不能混；归一化统计量必须随数据集版本冻结。</p>
+                <pre><code class="language-bash"># LeRobot：先遥操作验证链路，再录制数据集
+python -m lerobot.teleoperate --robot.type=so101 --robot.port=/dev/ttyUSB0
+
+python -m lerobot.record \
+  --robot.type=so101 --robot.port=/dev/ttyUSB0 \
+  --dataset.repo_id=alice/pick_place --dataset.num_episodes=50 \
+  --dataset.single_task="Pick up the red block and place it in the box" \
+  --dataset.push_to_hub=true</code></pre>
+                <pre><code class="language-python">from lerobot.datasets import LeRobotDataset
+
+ds = LeRobotDataset("alice/pick_place")
+print(ds.meta.total_episodes, ds.meta.total_frames, ds.meta.fps)   # 50 50000 50
+frame = ds[0]          # dict：observation.state / action / 各相机图像张量
+# 归一化统计量（mean/std/min/max）随 meta 一起加载，训练与部署必须用同一份</code></pre>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>成功率、置信区间与需要多少条数据</h2>
+                <p>“成功率 80%”只有配上样本量才有意义。$n=50$ 时 95% 置信区间约 [67%, 89%]，既不能证明超过 90%，也不能证明优于 75% 的基线。二项比例的 Wilson 区间（比正态近似在极端比例更稳）：</p>
+                <div class="eq-block"><span class="eq-label">式 11-11 · Wilson 置信区间</span>
+                    $$ \frac{\hat p+\frac{z^2}{2n}\pm z\sqrt{\frac{\hat p(1-\hat p)}{n}+\frac{z^2}{4n^2}}}{1+\frac{z^2}{n}} $$
+                </div>
+                <p>其中 $n$ 为试验次数、$k$ 为成功次数，$\hat p=k/n$，$z=1.96$（95%）。代入 $n=50,k=40$：$\hat p=0.8$，区间 $[0.670,0.888]$，半宽约 10.9 个百分点。</p>
+                <p>要把半宽压到 $\pm5\%$，用下面的样本量公式：$\hat p=0.8,e=0.05$ 时 $n\approx1.96^2\times0.16/0.0025=246$，留 10% 余量取 271；最坏情况 $\hat p=0.5$ 需 385，取 424。注意这是<strong>评估 episode 数</strong>，不是训练演示数；训练需要多少条由学习曲线决定，二者不能混为一谈。</p>
+                <div class="eq-block"><span class="eq-label">式 11-12 · 比例估计的样本量</span>
+                    $$ n\approx\frac{z^2\hat p(1-\hat p)}{e^2},\qquad e=z\sqrt{\frac{\hat p(1-\hat p)}{n}} $$
+                </div>
+                <table>
+                    <thead><tr><th>评估条数 $n$</th><th>Wilson 半宽（$\hat p=0.8$）</th><th>95% 区间</th><th>能下的结论</th></tr></thead>
+                    <tbody>
+                        <tr><td>50</td><td>±10.9 pp</td><td>[67.0, 88.8]</td><td>不能排除 70%，不能宣称 90%</td></tr>
+                        <tr><td>100</td><td>±7.8 pp</td><td>[71.1, 86.7]</td><td>可与 60% 基线区分，仍不能宣称 90%</td></tr>
+                        <tr><td>250</td><td>±4.9 pp</td><td>[74.6, 84.5]</td><td>达到 ±5% 精度</td></tr>
+                        <tr><td>400</td><td>±3.9 pp</td><td>[75.8, 83.6]</td><td>可做较细的消融比较</td></tr>
+                    </tbody>
+                </table>
+                <table>
+                    <thead><tr><th>指标</th><th>100 条高质量</th><th>1000 条低质量</th></tr></thead>
+                    <tbody>
+                        <tr><td>随机误差 $\sigma$</td><td>1 mm</td><td>5 mm</td></tr>
+                        <tr><td>系统偏差 $b$</td><td>0.5 mm</td><td>8 mm</td></tr>
+                        <tr><td>总误差 $\sqrt{\sigma^2+b^2}$</td><td>1.1 mm</td><td>9.4 mm</td></tr>
+                        <tr><td>相对信息量 $1/e^2$</td><td>0.80 mm$^{-2}$</td><td>0.011 mm$^{-2}$</td></tr>
+                        <tr><td>单条采集时间 / 总时间</td><td>3 min / 5 h</td><td>1 min / 16.7 h</td></tr>
+                        <tr><td>策略成功率（教学算例）</td><td>75%</td><td>35%</td></tr>
+                    </tbody>
+                </table>
+                <p>关键不是“10 倍数据”而是<strong>误差结构</strong>：零均值随机误差可按 $1/\sqrt{N}$ 平均掉，10 倍数据只把误差降到 $1/\sqrt{10}=0.32$；系统偏差不会平均，8 mm 的标定偏差就是误差地板。所以“少量高质量 vs 大量低质量”的胜负在采集前就决定了：先把标定、同步、成功率标签做对，再谈堆量。</p>
+                <p class="warning">不要用训练集成功率报结果；必须在按 episode/场景/操作员划分的 held-out 集上评估。若同时比较多个 checkpoint，95% 区间要 Bonferroni 校正（把显著性水平 $\alpha$ 除以比较次数；如 10 个比较用 $z=2.81$），否则“最优模型”很可能是选择偏差。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。带“算”的条目请真的动笔。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>写出主从相对位姿映射 $T_s=T_{s0}T_{m0}^{-1}T_m$，并解释为什么是左乘而不是右乘</td><td>式 11-1</td><td>重读“为什么是左乘”那段，画出两个坐标系</td></tr>
+                        <tr><td>☐</td><td>区分绝对/相对/增量三种映射的漂移：无累积、有界、$\sqrt{k}\sigma$ 与 $k\mu$</td><td>式 11-3 与映射对比表</td><td>把“VR 手柄用久了会飘”对应到公式</td></tr>
+                        <tr><td>☐</td><td>写出指尖重定向 QP 的目标函数与两类约束，并说明 $\lambda\|\Delta q\|^2$ 的作用</td><td>式 11-4</td><td>重读“关节正则抑制零空间漂移”一句</td></tr>
+                        <tr><td>☐</td><td>算：给定 $\delta$ 与 $\tau$，求 $v_{\max}$ 与 20 cm 接近段耗时</td><td>式 11-8</td><td>重算 $\tau=80\ \text{ms}$、$\delta=5\ \text{mm}$ 一行</td></tr>
+                        <tr><td>☐</td><td>算：由 $f_s,T_e,\eta$ 求日吞吐 $N_{\text{day}}$ 与 $N$ 条所需机时</td><td>式 11-10</td><td>检查分母是 $3600\eta$ 而不是 3600</td></tr>
+                        <tr><td>☐</td><td>算：$n=100$、$k=40$ 的 Wilson 95% 区间，并判断能否宣称 &gt;90%</td><td>式 11-11</td><td>重算中心与半宽，注意 $\hat p=0.4$ 不是 0.8</td></tr>
+                        <tr><td>☐</td><td>写出标定误差预算 $e_{\text{cal}}=\|\Delta p\|+d\|\Delta\theta\|$，并判断 6.4 mm 是否超过 5 mm 插孔容差</td><td>式 11-9</td><td>重读“标定误差不是稍微不准”那段</td></tr>
+                        <tr><td>☐</td><td>解释为什么时间戳要用曝光中心时刻、硬件触发比软件时间戳好在哪</td><td>时间同步与空间标定页</td><td>重读“曝光中心时刻 ≠ 帧到达时刻”</td></tr>
+                        <tr><td>☐</td><td>说出 UMI 的致命约束（外参、内参、畸变必须与采集时一致）及 2 cm 支架误差的后果</td><td>UMI 页</td><td>重算 $\arctan(0.02/0.5)$ 与 $d\Delta\theta$</td></tr>
+                        <tr><td>☐</td><td>解释 chunk 的三条收益与最坏开环延迟，并说出 $k=100$、50 Hz 时是多少秒</td><td>式 11-5、11-6 与 chunk 表</td><td>用 $k/f_s$ 重算一次</td></tr>
+                        <tr><td>☐</td><td>说出数据卡必填字段，以及失败数据在 BC 与 recovery/离线 RL 中的不同用法</td><td>语言标注与元数据页、数据引擎页</td><td>重读“失败帧 &lt;5%”与“保留并打条件标签”</td></tr>
+                        <tr><td>☐</td><td>说出每千条成本公式里哪一项随有效率 $\eta$ 变、哪一项不随节拍变</td><td>式 11-13</td><td>重算 $\eta=60\%\to40\%$ 的 1.11 倍</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 5 道题；做错 2 道以上，回到清单中对应的那条重读。</p>
+            </div>
+        </section>
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

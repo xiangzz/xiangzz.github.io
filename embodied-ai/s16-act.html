@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S16 · 动作分块与 ACT</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>S16 · 动作分块与 ACT</h1>
+            <p>具身智能（Embodied AI）· 32 讲</p>
+            <strong>一次预测一段动作，把误差挡在块内</strong>
+            <p class="annotation" style="margin-top:18px;font-size:.92em;"><a href="./sessions.html">← 32 讲目录</a>　·　<a href="./s15-behavior-cloning.html">← S15</a>　·　<a href="./s17-generative-models.html">S17 →</a></p>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲目标与路线</h2>
+                <div style="display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:1 1 380px;">
+                        <p style="margin:0 0 14px 0;color:#4B5563;"><strong>为什么现在学：</strong>一次预测一段动作，把误差挡在块内</p>
+                        <h3>学完你能</h3>
+                        <ul>
+                        <li>解释动作分块为什么降低 compounding</li>
+                        <li>写出 ACT 的预测目标</li>
+                        <li>算 chunk 与 temporal ensemble 的延迟</li>
+                        </ul>
+                        <p class="annotation">前置：第 15 讲　·　配套：第 7 章 ACT 训练</p>
+                    </div>
+                    <div style="flex:1 1 300px;">
+                        <h3>本讲路线</h3>
+                        <ol style="margin:0;padding-left:1.2em;line-height:1.95;color:#4B5563;">
+                            <li>动作分块 + ACT（Zhao et al.…</li>
+                            <li>ACT 的 chunk 与 temporal…</li>
+                            <li>扩散策略的延迟预算：100 步 DDPM 与…</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>动作分块 + ACT（Zhao et al. 2023, ALOHA）</h2>
+                <figure class="concept-figure">
+                <img src="./images/7-act-chunking.svg" alt="两条动作块时间轴：A 在 t 等于 0 一次推理输出 a0 到 a7 共 8 步动作；B 在 t 等于 4 再次推理，新块与上一块在 t 等于 4 到 7 重叠，用深浅色区分并按权重融合；右侧列出减少推理次数、降低误差累积、抑制抖动三点好处和反应变慢、越界截断两点代价。" loading="lazy">
+                <figcaption>
+                <span class="fig-tag">图 7-1</span>
+                上排是一次推理输出 8 步动作块并开环执行；下排在 t=4 再次推理，新块与上一块在重叠区并存，按 $\exp(-m\cdot\text{age})$ 加权融合（深色为重叠段）。右侧列出分块的三点收益与两点代价。对应本章结论：ACT 用 CVAE + Transformer 一次预测整块，chunk 大小就是“反应速度 vs 平滑度”的旋钮。
+                </figcaption>
+                </figure>
+                <p><strong>动作分块（Action Chunking）</strong>：不逐步预测 $a_t$，而是一次预测未来 $k$ 步动作块 $(a_t,a_{t+1},\dots,a_{t+k-1})$。<strong>ACT</strong>（Action Chunking with Transformers）用 CVAE + Transformer 实现它，驱动了低成本双臂平台 ALOHA。</p>
+                <p>把动作块记作 $a$、观测记作 $o$。直接最大化 $\log p_\theta(a\mid o)$ 要对隐变量 $z$ 积分，无法解析；引入近似后验 $q_\phi(z\mid o,a)$ 并用 Jensen 不等式，即 $\log p_\theta(a\mid o)=\log\mathbb{E}_{q}\big[\tfrac{p_\theta(a\mid o,z)p(z)}{q_\phi(z\mid o,a)}\big]\ge\mathbb{E}_{q}\big[\log\tfrac{p_\theta(a\mid o,z)p(z)}{q_\phi(z\mid o,a)}\big]$，拆开就是它的下界（ELBO，证据下界）：</p>
+                <div class="eq-block"><span class="eq-label">式 7-10 · CVAE 的证据下界（ELBO）</span>
+                    $$ \log p_\theta(a\mid o)\ge\mathbb{E}_{q_\phi(z\mid o,a)}\big[\log p_\theta(a\mid o,z)\big]-D_{\mathrm{KL}}\big(q_\phi(z\mid o,a)\,\|\,p(z)\big) $$
+                </div>
+                <p>其中 $p(z)=\mathcal{N}(0,I)$ 是先验，$D_{\mathrm{KL}}$ 是 KL 散度（衡量两个分布的差异），$q_\phi$ 是编码器、$p_\theta$ 是解码器。</p>
+                <div class="eq-block"><span class="eq-label">式 7-11 · ACT 的训练损失</span>
+                    $$ \mathcal{L}=\mathbb{E}\big[\|\hat a-a\|^{2}\big]+\beta\,D_{\mathrm{KL}}\big(q_\phi(z\mid o,a)\,\|\,\mathcal{N}(0,I)\big),\quad\beta=10 $$
+                </div>
+                <p>把式 7-10 右边取负、重构项用 MSE 代替，并令 $\beta=10$ 放大 KL 项，即得式 7-11。</p>
+                <p>训练时编码器同时看观测与真值动作块，输出风格隐变量 $z$ 的均值与方差；解码器只看观测与 $z$，重建动作块。推理时 $z\sim\mathcal{N}(0,I)$，一次前向输出整块。$\beta=10$ 是刻意加大的 KL 权重，用来抑制“解码器太强、把 $z$ 忽略掉”的后验坍塌；$z$ 的维度只有 32，却足以选择“从左绕还是从右绕”这类离散模态。</p>
+                <div class="eq-block"><span class="eq-label">式 7-12 · temporal ensemble 的指数加权</span>
+                    $$ w_i=e^{-m\,i},\qquad \tilde a_t=\frac{\sum_{i=0}^{k-1}w_i\,\hat a_t^{(i)}}{\sum_{i=0}^{k-1}w_i} $$
+                </div>
+                <p>其中 $m$ 是衰减系数，$i$ 是旧 chunk 的年龄（0 为最新一块，1 为上一块……）。</p>
+                <ul>
+                    <li><strong>为什么分块减少误差累积</strong>：把闭环决策次数从 $T$ 降到 $T/k$。若块内误差按 $O(\varepsilon k^{2})$ 复合（把第 4 页的 $T$ 换成块长 $k$）、共 $T/k$ 块，总误差为 $O(\varepsilon Tk)$，相对逐步 BC 的 $O(\varepsilon T^{2})$ 改善约 $T/k$ 倍；$T=1000,k=100$ 时约 10 倍。块内仍是开环，$k$ 越大单块风险越大，所以改善不是无限的。</li>
+                    <li><strong>隐变量 $z$ 的作用</strong>：训练时编码“这条示范的风格/模态”，推理时采样；它让同一个网络能输出不同模态的动作块，缓解均值回归。</li>
+                    <li><strong>temporal ensemble</strong>：相邻块的预测有重叠，用指数权重 $m$（论文取 $m=0.01$）融合多次预测，动作更平滑、对单块预测失误更鲁棒。$m=0.01$ 对应 100 步的衰减时间常数，权重在 100 步内从 1 降到 0.37。</li>
+                    <li><strong>chunk size 权衡</strong>：$k$ 太大 → 开环时间长、对突发扰动<strong>反应迟钝</strong>；$k$ 太小 → 回到逐步预测，<strong>抖动与误差累积</strong>回来。论文在 ALOHA 50 Hz 控制下取 <strong>$k=100$（2 秒）</strong>量级，是精细双臂任务的甜点。</li>
+                </ul>
+                <table>
+                    <thead>
+                        <tr><th>超参</th><th>论文典型值</th><th>说明</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>chunk_size $k$</td><td>100（50 Hz 下约 2 s）</td><td>任务越快/扰动越多可减小到 20–50</td></tr>
+                        <tr><td>KL 权重 $\beta$</td><td>10</td><td>防止 CVAE 后验坍塌（$z$ 被忽略）</td></tr>
+                        <tr><td>temporal ensemble $m$</td><td>0.01（指数加权）</td><td>越大越偏向最新预测</td></tr>
+                        <tr><td>编码器/解码器</td><td>编码器 4 层、解码器 7 层，$d=512$，8 头</td><td>隐变量 $z$ 维度 32；图像经 ResNet-18 骨干后与关节状态 token 拼接</td></tr>
+                        <tr><td>训练规模</td><td>约 50 条示范、$10^{5}$ 步、batch 8</td><td>单张 RTX 3090 约 3–8 小时</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="ACT 时序集成">ACT 的 chunk 与 temporal ensemble：$k=100$ 算例</h2>
+                <p>设控制频率 50 Hz（每步 20 ms）、chunk 长度 $k=100$（2 s）、单次推理含图像编码 $t_{\text{inf}}=33$ ms（ALOHA 级 ACT 的实测典型值，沿用第 3 页热身 3）。若每 $s$ 个控制步重规划一次，则相邻两个 chunk 的有效重叠是 $k-s$ 步，推理占空比是“一次推理时间 / 一个重规划周期”：</p>
+                <div class="eq-block"><span class="eq-label">式 7-26 · 推理占空比</span>
+                    $$ \rho=\frac{t_{\text{inf}}}{s\,\Delta t}=\frac{33\ \text{ms}}{s\times20\ \text{ms}}=\frac{1.65}{s} $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 7-27 · 相邻 chunk 的重叠长度</span>
+                    $$ o=k-s\ \text{步}=(k-s)\times20\ \text{ms} $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 7-28 · 指数融合的有效样本数</span>
+                    $$ N_{\text{eff}}=\frac{\big(\sum_i w_i\big)^{2}}{\sum_i w_i^{2}},\qquad w_i=e^{-m\,s\,i},\quad m=0.01 $$
+                </div>
+                <p>$N_{\text{eff}}$ 是有效样本数：加权平均的方差相当于 $N_{\text{eff}}$ 个等权样本。权重按 chunk 的实际年龄衰减（$i$ 是第几个旧 chunk，每个 chunk 相隔 $s$ 步，故指数是 $m\,s\,i$），这样表中不同 $s$ 的 $N_{\text{eff}}$ 才能横向比较。表中“扰动响应延迟”= 一个重规划周期 $s\Delta t$ 加一次推理 $t_{\text{inf}}$，即扰动发生到新动作块可用最坏要等的时间。</p>
+                <table>
+                    <thead><tr><th>$s$（步）</th><th>占空比 $\rho$</th><th>重叠 $o$（步 / 秒）</th><th>窗口内 chunk 数</th><th>$N_{\text{eff}}$</th><th>扰动响应延迟</th></tr></thead>
+                    <tbody>
+                        <tr><td>1</td><td>165%（不可行）</td><td>99 / 1.98 s</td><td>100</td><td>92.4</td><td>53 ms</td></tr>
+                        <tr><td>2</td><td>82.5%</td><td>98 / 1.96 s</td><td>50</td><td>46.2</td><td>73 ms</td></tr>
+                        <tr><td>5</td><td>33.0%</td><td>95 / 1.90 s</td><td>20</td><td>18.5</td><td>133 ms</td></tr>
+                        <tr><td>10</td><td>16.5%</td><td>90 / 1.80 s</td><td>10</td><td>9.25</td><td>233 ms</td></tr>
+                        <tr><td>20</td><td>8.25%</td><td>80 / 1.60 s</td><td>5</td><td>4.64</td><td>433 ms</td></tr>
+                        <tr><td>50</td><td>3.30%</td><td>50 / 1.00 s</td><td>2</td><td>1.89</td><td>1033 ms</td></tr>
+                        <tr><td>100</td><td>1.65%</td><td>0 / 0 s</td><td>1</td><td>1.00</td><td>2033 ms</td></tr>
+                    </tbody>
+                </table>
+                <p>这张表把“chunk 大小”从一个抽象超参变成了三个可核对的数：<strong>重叠、占空比、响应延迟</strong>。$s=1$（每步重规划）时占空比 165%——单张 GPU 的推理速度跟不上控制周期，队列会以每步 13 ms 的速度积压，最终动作越来越旧；$s=10$ 时占空比 16.5%，重叠 1.8 s，响应延迟 233 ms，是精细操作常用的折中；$s=100$ 时完全没有重叠，占空比只有 1.65%，但 2 s 内的突发扰动只能等下一个块。</p>
+                <p>temporal ensemble 的权重 $w_i=e^{-m\,s\,i}$ 衰减很慢：$s=1$ 时第 50 个旧预测（相隔 50 步）仍有 $e^{-0.5}=0.607$ 的权重，所以 $N_{\text{eff}}$ 接近窗口内 chunk 数（$s=10$ 时 9.25/10）。这意味着融合确实在“平均很多次预测”，而不是只偏向最新一块；代价是旧预测把新观测的影响稀释，响应变慢。若希望更快响应，把 $m$ 调到 0.05–0.1，$N_{\text{eff}}$ 会明显下降。</p>
+                <p>把第 4 页的误差阶数接上：$k=100,T=1000$ 时分块把复合误差从 $O(\varepsilon T^{2})$ 降到约 $O(\varepsilon Tk)$，改善约 $T/k=10$ 倍；但块内 100 步（2 s）是开环，若任务在块内发生接触状态突变，策略只能等下一个块。这正是“$k$ 越大越平滑、但越迟钝”的定量来源。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>扩散策略的延迟预算：100 步 DDPM 与 10 步 DDIM</h2>
+                <p>扩散策略的延迟不是“网络前向一次”，而是“编码一次 + 去噪 $N$ 次 + 通信”。把每一项拆开：</p>
+                <div class="eq-block"><span class="eq-label">式 7-29 · 端到端推理延迟</span>
+                    $$ T_{\text{total}}=t_{\text{cam}}+t_{\text{enc}}+N\,t_{\text{net}}+t_{\text{comm}} $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 7-30 · 控制周期允许的最大去噪步数</span>
+                    $$ N_{\max}=\Big\lfloor\frac{1/f_{\text{ctrl}}-t_{\text{cam}}-t_{\text{enc}}-t_{\text{comm}}}{t_{\text{net}}}\Big\rfloor $$
+                </div>
+                <table>
+                    <thead><tr><th>平台</th><th>$t_{\text{net}}$</th><th>$t_{\text{enc}}$</th><th>100 步 DDPM</th><th>10 步 DDIM</th><th>$N_{\max}$ @50 Hz</th><th>$N_{\max}$ @30 Hz</th></tr></thead>
+                    <tbody>
+                        <tr><td>RTX 4090</td><td>2 ms</td><td>4 ms</td><td>204 ms</td><td>24 ms</td><td>6</td><td>12</td></tr>
+                        <tr><td>RTX 3090</td><td>3 ms</td><td>5 ms</td><td>305 ms</td><td>35 ms</td><td>3</td><td>8</td></tr>
+                        <tr><td>Jetson Orin</td><td>6 ms</td><td>8 ms</td><td>608 ms</td><td>68 ms</td><td>1</td><td>3</td></tr>
+                    </tbody>
+                </table>
+                <p>表中 DDPM/DDIM 两列只计 $t_{\text{enc}}+N t_{\text{net}}$，$N_{\max}$ 两列还计入 $t_{\text{cam}}=3$ ms、$t_{\text{comm}}=1$ ms。结论很直接：<strong>50 Hz 同步闭环下，10 步 DDIM 在 4090 上也要 24 ms，超过 20 ms 预算</strong>；30 Hz 才勉强装得下（24 ms &lt; 33 ms）。Jetson Orin 上 10 步也要 68 ms，50 Hz 只剩 1 步，30 Hz 只剩 3 步。所以“扩散策略实时跑 50 Hz”这句话，必须配上“动作块 + 异步推理”才成立。</p>
+                <div class="eq-block"><span class="eq-label">式 7-31 · 动作块重规划周期给出的延迟上限</span>
+                    $$ T_{\text{infer}}\le\frac{T_p}{f_{\text{ctrl}}} $$
+                </div>
+                <p>以 Push-T 的 $T_a=16,T_p=8$、50 Hz 为例，重规划周期是 $8\times20=160$ ms：100 步 DDPM 在 4090 上 204 ms，仍然超预算；10 步 DDIM 24 ms，有 6.7 倍余量。Orin 上 100 步 608 ms 连整个块（$16\times20=320$ ms）都撑不住，10 步 68 ms 则有 2.35 倍余量。这就是为什么边缘端部署几乎一定要 DDIM/一致性蒸馏，而不是原版 DDPM。</p>
+                <p>延迟之外还有两个常被漏掉的项：相机曝光与自动曝光调整（10–30 ms，且会抖动）、图像传输与色彩空间转换（USB/GMSL 链路 5–15 ms）。把它们加进 $t_{\text{cam}}$ 后，很多“实验室 30 Hz、真机 15 Hz”的差距就解释清楚了。选步数时按<strong>最坏帧</strong>算，不要按平均延迟算。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。页码按本课件当前顺序（标题页算第 1 页），式号不变。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>写出 BC 的最大似然目标，并说出 MSE 与交叉熵各自隐含的分布假设</td><td>第 4 页 · 式 7-1/7-2</td><td>分别用“高斯”和“类别分布”写一遍似然，再对照该页三条损失</td></tr>
+                        <tr><td>☐</td><td>用双峰例子算出 MSE 解为 0、误差 1.0 而任选一峰只有 0.5，并解释均值为什么物理上无效</td><td>第 6 页 · 式 7-8/7-9</td><td>重画该页的双峰图，把均值位置与两条绕行路线标在同一张图上</td></tr>
+                        <tr><td>☐</td><td>写出偏离概率递推，并算出 $\varepsilon=0.01,T=100$ 的复合损失 36.6 步</td><td>第 15 页 · 式 7-22~7-24</td><td>从 $q_{t+1}=q_t+(1-q_t)\varepsilon$ 起，先手算到 $T=5$ 找规律</td></tr>
+                        <tr><td>☐</td><td>解释 DAgger 为什么把 $T^{2}$ 降到 $T$，并说出它在真机上的两个代价</td><td>第 5 页 · 式 7-4；第 15 页 · 式 7-25</td><td>重读“为什么工业界很少真跑 DAgger”三条，各配一个场景</td></tr>
+                        <tr><td>☐</td><td>写出 ACT 的 CVAE 损失，并解释 $\beta=10$ 与 32 维 $z$ 各防什么</td><td>第 7 页 · 式 7-10/7-11</td><td>重读该页“训练时看真值、推理时采样”两段</td></tr>
+                        <tr><td>☐</td><td>由 $k,s,f$ 算出重叠步数、推理占空比与响应延迟，并判断单卡能否每步重规划</td><td>第 16 页 · 式 7-26/7-27</td><td>用 $k=100,s=10$ 重算表中一行，核对 16.5% 与 233 ms</td></tr>
+                        <tr><td>☐</td><td>说出扩散训练目标与 DDIM 推理的区别，并算出 10 步 DDIM 在 50 Hz 下超预算多少</td><td>第 8 页 · 式 7-14/7-15；第 17 页表</td><td>把 $N=10$ 代进 $T_{\text{total}}$，逐项加相机、编码、通信</td></tr>
+                        <tr><td>☐</td><td>比较 diffusion 与 flow matching 的路径、回归目标与采样步数</td><td>第 9 页 · 式 7-17~7-19</td><td>重读该页对比表前两行，自己举一个“路径更直”的例子</td></tr>
+                        <tr><td>☐</td><td>写出动作归一化/反归一化，并解释统计量为什么必须随 checkpoint 保存</td><td>第 12 页 · 式 7-20</td><td>重读“归一化统计量随数据集走”一条，写出部署端要加载的三个量</td></tr>
+                        <tr><td>☐</td><td>解释按帧划分验证集为什么会泄漏，并给出按 episode 划分的做法</td><td>第 12 页；第 14 页失败表</td><td>用“50 条 × 300 帧”的例子算一次孪生帧概率</td></tr>
+                        <tr><td>☐</td><td>由 $n$、$\hat p$ 判断置信区间宽度，并说明“20 次 90%”为什么不能宣称 90% 可信</td><td>第 13 页 · 式 7-21</td><td>代入 $n=20,\hat p=0.9$ 算半宽 0.13，再想 $n=138$ 的来历</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 5 道题；做错 2 道以上，回到清单里对应的两条重读，不要直接翻答案。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自测</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>Q1：为什么 BC 的复合误差是 $O(\varepsilon T^{2})$ 而 RL 不是？</h3>
+                        <div class="answer-section">
+                            <p>BC 只在专家状态分布 $d_{\pi^{*}}$ 上训练，策略自己 rollout 时访问的是 $d_{\pi_\theta}$：每步以 $O(\varepsilon)$ 概率偏离，一旦偏离就进入未训练过的状态，误差在剩余 $O(T)$ 步中持续复合，regret 达 $O(\varepsilon T^{2})$。RL 是 on-policy 优化——价值与策略始终在<strong>自己产生的状态分布</strong>上评估和改进，单步误差直接累加，是 $O(\varepsilon T)$。DAgger 通过在线专家标注把训练分布拉回策略分布，从而恢复 $O(\varepsilon T)$。注意这个 $T^{2}$ 只在 $\varepsilon T\ll1$ 时成立；$\varepsilon T$ 接近 1 时 BC 会饱和到“每步都错”。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>Q2：扩散策略推理慢（100 步去噪），有哪些优化手段？各付出什么代价？</h3>
+                        <div class="answer-section">
+                            <p>① DDIM 把采样降到 10–16 步：代价是轻微精度损失与确定性采样多样性下降；② 一致性模型/蒸馏到 1–4 步：需要额外蒸馏训练，极端少步时质量下降；③ 换 flow matching（直线路径，约 10 步）：需要重新训练；④ 系统层面：action chunk 缓存 + 异步推理（执行旧块的同时生成新块），代价是动作滞后约一个块长；⑤ 减小去噪网络（U-Net 通道数/层数）或量化：精度换延迟。按 50 Hz、20 ms 预算算，10 步 DDIM 在 4090 上仍要 24 ms，单靠换采样器不够，必须叠加动作块。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>Q3：ACT 的 chunk size 从 100 降到 10 会发生什么？temporal ensemble 能完全补救吗？</h3>
+                        <div class="answer-section">
+                            <p>开环段变短、反应更快，但逐步决策的抖动与模态间来回切换回来了，误差复合更接近 $O(\varepsilon T^{2})$。temporal ensemble 通过加权平均相邻块预测能显著平滑轨迹，但它只是“事后平均”，无法恢复长块带来的“一次规划、模态内一致”的性质；对需要长程一致性的任务（如绕障路线选择），小 chunk 仍会在模态边界处犹豫。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>Q4：50 Hz、$k=100$、单次推理 33 ms，若每 10 步重规划，重叠多少？推理占空比多少？</h3>
+                        <div class="answer-section">
+                            <p>重叠 $k-s=90$ 步，即 $90\times20=1800$ ms；占空比 $33/(10\times20)=16.5\%$。此时窗口内有 10 个 chunk，按 $m=0.01$ 的指数权重，有效融合样本数 $N_{\text{eff}}\approx9.25$。若改成每步重规划，占空比 165%，单卡推理跟不上控制周期，队列会持续积压。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>Q5：$\varepsilon=0.005$、$T=400$ 时，BC 的期望错步数是多少？近似式还能用吗？</h3>
+                        <p>① 用闭式 7-24 算；② 用 $\varepsilon T^{2}/2$ 算；③ 两者差多少、说明什么；④ DAgger 的 $\varepsilon T$ 是多少？</p>
+                        <div class="answer-section">
+                            <p>① $(1-\varepsilon)^{T}=0.995^{400}=e^{400\ln0.995}=e^{-2.005}\approx0.1346$；$\mathbb{E}[C]=400-(1-0.1346)/0.005=400-173.1=226.9$ 步。② $0.005\times400^{2}/2=400$ 步。③ 近似高估 $400-226.9=173.1$ 步（约 43%）；因为 $\varepsilon T=2$，已不在 $\varepsilon T\ll1$ 的区间，$q_t$ 很快饱和，真实曲线趋近 $T$，不会按 $T^{2}/2$ 继续涨。④ DAgger 为 $0.005\times400=2$ 步，BC/DAgger $\approx113$ 倍。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="conclusion"><span class="highlight">模仿学习的工程闭环 = 高质量示范（<a href="11-data-teleoperation.html">11 · 数据采集与遥操作</a>）+ 生成式动作头（CVAE/扩散/flow）+ 分块执行 + 可信评测。</span>四者缺一，成功率都会在真机上现出原形。下一章把这些策略装上语义大脑：<a href="8-vla-models.html">8 · VLA 大模型</a>。</p>
+            </div>
+        </section>
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

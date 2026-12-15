@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>世界模型与生成式仿真</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <!-- Slide 1: Title -->
+        <section class="slide title-slide active">
+            <h1>世界模型与生成式仿真</h1>
+            <p>具身智能（Embodied AI）</p>
+            <strong>让机器人先在“梦里”学会行动：潜空间动力学、扩散/流匹配与可微物理，如何把模型变成训练场、数据工厂与评测器</strong>
+        </section>
+
+        <!-- Slide 2: 三种定义谱系 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>先分清：世界模型的三种定义谱系</h2>
+                <div class="intro-block">
+                    <p>"世界模型（World Model）"在 2024–2026 年被三拨人用三种含义说，讨论前必须先对齐定义，否则鸡同鸭讲。三种谱系对应三个不同的数学对象：<strong>潜状态转移</strong>、<strong>像素序列分布</strong>、<strong>带物理约束的状态演化</strong>。</p>
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>谱系</th><th>代表工作</th><th>数学对象</th><th>输入 → 输出</th><th>用途</th><th>物理一致性保证</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>① Model-based RL 的环境动力学模型</td><td>PlaNet、Dreamer v1–v3</td><td>$p_\theta(z_{t+1}\mid z_t,a_t)$，$r_\psi(z_t,a_t)$</td><td>(观测, 动作) → 隐空间下一状态与奖励；在 latent 空间"想象" rollout（rollout：让模型自己向前推演多步得到的一条轨迹）</td><td>在想象轨迹里训练策略，省真实交互</td><td>无显式保证，靠数据拟合；latent 紧凑所以短程较准</td></tr>
+                        <tr><td>② 动作条件视频生成模型</td><td>UniSim、Genie / Genie 2、Sora（"世界模拟器"宣称）、1X World Model、NVIDIA Cosmos</td><td>$p_\theta(o_{t+1:t+H}\mid o_{\le t},a_{t:t+H-1})$</td><td>(图像/视频, 动作或文本) → 未来视频帧</td><td>可视化推演、数据增广、通用世界先验</td><td>弱：像素级逼真 ≠ 物理正确，会出现穿模、物体消失</td></tr>
+                        <tr><td>③ 机器人专用世界模型 / 生成式仿真</td><td>iVideoGPT、GR00T-Dreams、Genesis、PhysGen</td><td>$s_{t+1}=f_{\text{phys}}(s_t,a_t;\theta)$，$o_t=g(s_t)$</td><td>(机器人观测, 动作) → 未来观测/轨迹，或可交互仿真场景</td><td>给具体本体造数据、做规划与评测</td><td>中：常内嵌物理引擎或物理约束</td></tr>
+                    </tbody>
+                </table>
+                <p>三者的<strong>判别式</strong>不是“能不能生成视频”，而是“给定反事实动作（反事实：与已执行动作不同的假设动作），输出是否按因果改变”：① 检查 $p_\theta(z'\mid z,a^+)$ 与 $p_\theta(z'\mid z,a^-)$ 的差异；② 检查生成视频的光流（光流：逐像素的位移场）是否跟随动作；③ 检查轨迹是否满足动量/能量守恒与接触约束。三者可以互相嵌套——视频模型可以蒸馏出潜动力学，物理引擎也可以当视频模型的先验。</p>
+                <p class="warning">Sora 类模型宣称是"世界模拟器"，但它没有刚体约束、不保证动量守恒。<strong>能生成看起来对的物理，不等于物理正确</strong>——这三条路线的失效模式完全不同，选型前先问"我要它保证什么"：短程策略训练要 ①，外观数据增广要 ②，参数可辨识的 real2sim（real2sim：把真实场景与参数搬进仿真）要 ③。</p>
+            </div>
+        </section>
+
+        <!-- Slide: 前置知识 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学这一章之前：你需要什么</h2>
+                <div class="intro-block">
+                    <p>本章只依赖下面 6 项前置，全部在第 0、5、6 章讲过；缺哪项就按表补 15 分钟再往下读。$\lambda$-return 与 GAE 本章会用一页现场重建，不要求你记得第 6 章的推导，但必须会代数字。</p>
+                </div>
+                <table>
+                    <thead><tr><th>前置知识</th><th>具体到哪一步</th><th>在哪补</th><th>本章哪里会用到</th></tr></thead>
+                    <tbody>
+                        <tr><td>概率与期望</td><td>能写出 $\mathcal{N}(0,I)$ 的密度，能算 $E[aX+b]=aE[X]+b$</td><td><a href="0-preliminary.html">0 · 预备知识</a></td><td>式 12-3 的 ELBO、式 12-5 的高斯噪声</td></tr>
+                        <tr><td>微积分：链式法则与凹性</td><td>能对 $h(x(t))$ 写出 $\dot h=\nabla h^{\mathsf T}\dot x$；能说出 $\log$ 是凹函数</td><td><a href="0-preliminary.html">0 · 预备知识</a></td><td>式 12-3 的 Jensen 一步、式 12-9 的停止梯度</td></tr>
+                        <tr><td>线性代数与维度核算</td><td>能算 $256\times256\times3=196{,}608$，再除以 512</td><td><a href="0-preliminary.html">0 · 预备知识</a></td><td>式 12-2 的 $384\times$ 压缩比</td></tr>
+                        <tr><td>MDP 与折扣回报</td><td>能算 $\gamma=0.9$、$r_0=r_1=r_2=1$ 的 3 步折扣和</td><td><a href="6-reinforcement-learning.html">6 · 强化学习</a></td><td>式 12-8 的想象目标、式 12-9 的 $\lambda$-return</td></tr>
+                        <tr><td>actor-critic 与 TD 误差</td><td>能说出 actor 与 critic 各优化什么，能写 $\delta_t=r_t+\gamma V(s_{t+1})-V(s_t)$</td><td><a href="6-reinforcement-learning.html">6 · 强化学习</a></td><td>式 12-9、「读懂 $\lambda$-return 与 GAE」页</td></tr>
+                        <tr><td>图像指标的单位</td><td>能说出 PSNR 的单位是 dB，MSE 减半时 PSNR 约增加 3 dB</td><td><a href="5-perception-state.html">5 · 感知与状态估计</a></td><td>式 12-14 的 PSNR/SSIM、视频 rollout 成本</td></tr>
+                    </tbody>
+                </table>
+                <h3>热身自测（3 题，5 分钟；答不出就看对应章节）</h3>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>热身 1：折扣回报</h3>
+                        <p>$\gamma=0.9$，$r_0=r_1=r_2=1$，求 $G_0=\sum_{l=0}^{2}\gamma^l r_l$。</p>
+                        <div class="answer-section"><p>$G_0=1+0.9\times1+0.9^2\times1=1+0.9+0.81=2.71$。第 4 步的权重是 $0.9^3=0.729$；$\gamma$ 越接近 1，看越南。这是式 12-8 与第 9 页 $\lambda$-return 的共同底座。</p></div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 2：维度压缩比</h3>
+                        <p>观测 $256\times256\times3$，潜变量 $d_z=512$，压缩多少倍？</p>
+                        <div class="answer-section"><p>$d_o=256\times256\times3=196{,}608$；$196{,}608/512=384$。按每维一次乘加粗算，单步预测从 $2\times10^5$ 维降到 $5\times10^2$ 维。这是式 12-2 里“潜空间 rollout 能跑 10–50 步”的算术来源。</p></div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 3：Jensen 不等式的方向</h3>
+                        <p>$X$ 以 $1/2$ 概率取 1、以 $1/2$ 概率取 4。比较 $\log E[X]$ 与 $E[\log X]$。</p>
+                        <div class="answer-section"><p>$E[X]=2.5$，$\log2.5=0.916$；$E[\log X]=\tfrac12(\log1+\log4)=0.693$。所以 $\log E[X]\ge E[\log X]$，差 $0.223$ nat；等号仅当 $X$ 为常数。式 12-3 的 ELBO 就是靠这个方向把“不可算的 $\log p(x)$”换成下界。</p></div>
+                    </div>
+                </div>
+                <p class="warning"><strong>如果热身 3 题错 2 题以上</strong>：不要硬读本章，先回 <a href="0-preliminary.html">0 · 预备知识</a> 的「先修知识定量自测」补概率与 Jensen，再回 <a href="6-reinforcement-learning.html">6 · 强化学习</a> 的「MDP 建模」与「GAE」两页；否则本章的 ELBO 与 $\lambda$-return 只会变成背符号。</p>
+            </div>
+        </section>
+
+        <!-- Slide 3: 三类用途 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>世界模型的三类用途（本章核心）</h2>
+                <p>先算一笔账（以下全部是量级估计，用于比较数量级，不是某台机器的实测）：一条 10 s、10 Hz 的轨迹有 100 步。真机试验含复位约 2–5 min（120–300 s）；物理仿真一步 $1$–$10$ ms，整条 $0.1$–$1$ s；视频世界模型一帧 $0.1$–$1$ s（取决于采样步数），整条 $10$–$100$ s。也就是说，<strong>视频 rollout 比物理仿真贵 1–3 个数量级，但仍比真机便宜约 1 个数量级</strong>——这正是它值得做、却不能替代物理仿真的原因。</p>
+                <table>
+                    <thead>
+                        <tr><th>用途</th><th>做什么</th><th>替代了什么</th><th>成熟度（2026 视角）</th><th>主要风险</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>训练场</td><td>在模型内部做 RL / MPC（MPC：模型预测控制，每周期在线优化一条动作序列）规划：Dreamer 在 latent 想象中训策略；Cosmos/UniSim 类做视觉规划</td><td>昂贵的物理仿真器与真机交互（<a href="4-simulation-ros.html">4 · 仿真与 ROS 2</a>、<a href="6-reinforcement-learning.html">6 · 强化学习</a>）</td><td>中：locomotion（locomotion：行走/奔跑等运动任务）等短程任务可用；长程操作仍不稳</td><td>compounding error（误差随步数复利式累积）使长 rollout 崩坏；策略钻模型漏洞（model exploitation）</td></tr>
+                        <tr><td>数据工厂</td><td>从少量真机数据扩增大量轨迹、视角、光照变体：GR00T-Dreams、UniSim、生成式编辑</td><td>昂贵的人力遥操作（<a href="11-data-teleoperation.html">11 · 数据采集与遥操作</a>）</td><td>中-高：视觉增广已实用；动作标签可靠性存疑</td><td>幻觉物理被策略学走；扩增数据的动作标签是"生成"的而非"执行"的</td></tr>
+                        <tr><td>评测器</td><td>离线预测策略成功率："在梦里评测"，SIMPLER、RoboCasa 思路</td><td>真机评测（每次试验 2–5 min + 复位人力）</td><td>低-中：与真机结果的相关性尚不稳定</td><td>模型偏差导致策略被错误排序，选出真机上更差的策略</td></tr>
+                    </tbody>
+                </table>
+                <pre><code class="language-text">        少量真机数据 ──┐
+                      ▼
+              ┌───────────────┐
+              │   世界模型     │──▶ 训练场：想象中 RL/规划 ──▶ 策略
+              │ (latent/视频/  │──▶ 数据工厂：轨迹与视角增广 ──▶ 训练集
+              │  物理混合)     │──▶ 评测器：离线成功率预测 ──▶ 选型/回归测试
+              └───────────────┘            ▲
+                      ▲                    │
+                      └──── 真机结果回灌校准 ┘</code></pre>
+                <p class="conclusion"><span class="highlight">三类用途共享同一个模型，但对模型的要求不同：训练场要长程稳定，数据工厂要动作忠实，评测器要与真机相关。</span></p>
+            </div>
+        </section>
+
+        <!-- 图表：世界模型的三类用途 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>图表：世界模型的三类用途</h2>
+                <figure class="concept-figure">
+                <img src="./images/12-world-model-uses.svg" alt="动作条件世界模型位于中心，向左指向训练场，向右上指向数据工厂，向右下指向评测器。训练场：输入初始状态与动作序列，输出想象轨迹与回报，成熟度中，风险是物理不一致导致策略学到错误动力学；数据工厂：输入少量真机示范，输出扩增轨迹与新视角，成熟度中，风险是动作可控性不足与长时程漂移；评测器：输入策略与评测场景，输出离线成功率，成熟度低，风险是模型偏差导致策略被错误排序。" loading="lazy">
+                <figcaption><span class="fig-tag">图 12-1</span>三类用途共享同一个模型，但对模型能力的要求完全不同：训练场要长程稳定，数据工厂要动作忠实，评测器要与真机结果相关。风险栏写的是每种用法最典型的失效模式，验收时必须分别检查。</figcaption>
+                </figure>
+                <p class="conclusion"><span class="highlight">不要把「模型能生成视频」当成「模型能当训练场、数据工厂或评测器」。</span>用途决定验收标准，验收标准决定要不要用它。</p>
+            </div>
+        </section>
+
+        <!-- Slide 5: 潜变量世界模型 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>潜变量世界模型：编码、动力学与预测目标</h2>
+                <p>世界模型的最小闭环是四个网络：编码器把高维观测压成低维状态，动力学预测下一状态，奖励头给出即时回报，解码器（可选）把状态还原成观测。Dreamer 系列的行话里，$z_t$ 不是“压缩后的图片”，而是<strong>足以支撑决策的充分统计量</strong>。</p>
+                <div class="eq-block"><span class="eq-label">式 12-1 · 潜变量动力学与观测模型</span>
+                    $$ \begin{aligned}
+                    z_t&=q_\phi(o_t),\qquad z_{t+1}=f_\theta(z_t,a_t),\\
+                    \hat r_t&=r_\psi(z_t,a_t),\qquad \hat o_t=p_\psi(o_t\mid z_t)
+                    \end{aligned} $$
+                </div>
+                <p>四个映射各有一个工程约束：$q_\phi$ 必须<strong>因果</strong>（只用当前及历史帧），$f_\theta$ 必须<strong>动作条件化</strong>（否则模型退化成视频续写），$r_\psi$ 决定想象回报的尺度，$p_\psi$ 只在需要可视化或像素级损失时存在。Dreamer v3 进一步把状态拆成确定性记忆 $h_t$ 与随机变量 $z_t$：RSSM（recurrent state-space model，循环状态空间模型）用 $h_t$ 记住“可预测的骨架”，用 $z_t$ 吸收“不可预测的细节”。</p>
+                <h3>像素预测 vs 潜空间预测</h3>
+                <div class="eq-block"><span class="eq-label">式 12-2 · 两种预测目标与维度代价</span>
+                    $$ \begin{aligned}
+                    \mathcal{L}_{\text{pix}}&=\mathbb{E}\Big[\big\|o_{t+1}-p_\psi\big(f_\theta(z_t,a_t)\big)\big\|_2^2\Big],\\
+                    \mathcal{L}_{\text{lat}}&=\mathbb{E}\Big[\big\|z_{t+1}-f_\theta(z_t,a_t)\big\|_2^2\Big]
+                    \end{aligned} $$
+                </div>
+                <p>设观测为 $256\times256\times3$，则 $d_o=196{,}608$；若 $d_z=512$，压缩比 $384\times$。按“每维一次乘加”粗算，单步预测的状态维度从 $2\times10^5$ 降到 $5\times10^2$（约 $400\times$），这正是潜空间 rollout 能承受 10–50 步想象的原因。代价是：像素目标保留全部外观信息，潜空间目标只保留<strong>被训练信号要求保留</strong>的信息——任务相关的小物体可能被压掉。</p>
+                <table>
+                    <thead><tr><th>维度</th><th>像素预测</th><th>潜空间预测</th></tr></thead>
+                    <tbody>
+                        <tr><td>每步表示</td><td>$H\times W\times3$，$10^5$–$10^6$ 维</td><td>$d_z\approx32$–$1024$ 维</td></tr>
+                        <tr><td>单步成本（量级）</td><td>卷积/扩散解码，$10$–$10^3$ ms</td><td>MLP/RNN（循环神经网络），$0.1$–$1$ ms</td></tr>
+                        <tr><td>信息保留</td><td>完整外观，可人工检查</td><td>只保留任务相关因素，可能丢小物体</td></tr>
+                        <tr><td>典型失效</td><td>模糊、纹理漂移、算力爆炸</td><td>表征坍塌（表示退化成与输入无关的常数）、潜空间 MSE 与语义不匹配</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>潜空间 MSE 不是概率距离</strong>：VAE（变分自编码器：编码器对每帧输出 $z$ 的均值与方差、再从 $z$ 采样重建 $x$，下一页式 12-3 展开）的 $z$ 各维尺度不同，直接算 $\|z'-z\|_2^2$ 会让大方差维度主导损失。Dreamer 用 KL 散度（两个概率分布的差异度量，式 12-3）对齐先验/后验，或对 $z$ 做标准化；视频模型则在像素/特征空间用扩散损失。选错距离，模型会“预测得很准”但控制相关量全错。</p>
+                <p>实践折中：<strong>用自监督视觉特征（DINOv2、R3M：在大规模图像上预训练、可当通用视觉编码器的网络）当 $z$，用潜空间动力学做 rollout，用像素解码器只做可视化</strong>；既避免像素级算力，又保留比 VAE 更丰富的语义。下游再用 reward/value 梯度微调编码器，是让 $z$ “对控制有用”的最直接手段。</p>
+            </div>
+        </section>
+
+        <!-- Slide 6: VAE 与 ELBO -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>VAE 与 ELBO：世界模型为什么先学压缩</h2>
+                <p>潜变量模型假设观测 $x$ 由不可见的 $z$ 生成：先验 $p(z)=\mathcal{N}(0,I)$，解码器 $p_\psi(x\mid z)$。这里的 $x$ 就是前面页的观测 $o_t$，$z$ 是单帧压缩码（$q_\phi(o_t)$ 的输出，去掉下标 $t$；本页让同一个 $q_\phi$ 输出均值与方差，即 $q_\phi(z\mid x)$），不要与式 12-1 的潜<em>状态</em> $z_t$（会随动力学演化）混用。真实后验 $p(z\mid x)$ 不可解（要对 $z$ 积分），于是用一个可解的高斯编码器 $q_\phi(z\mid x)$ 去近似它。ELBO（evidence lower bound，证据下界）就是把“不可算的边缘似然”换成“可算的下界”的标准手法。</p>
+                <div class="eq-block"><span class="eq-label">式 12-3 · 从边缘似然到 ELBO</span>
+                    $$ \begin{aligned}
+                    \log p(x)&=\log\mathbb{E}_{q_\phi(z\mid x)}
+                    \Big[\frac{p_\psi(x,z)}{q_\phi(z\mid x)}\Big]\\
+                    &\ge\mathbb{E}_{q_\phi(z\mid x)}\big[\log p_\psi(x\mid z)\big]
+                    -D_{\mathrm{KL}}\big(q_\phi(z\mid x)\,\|\,p(z)\big)
+                    \end{aligned} $$
+                </div>
+                <p>第一步只是把 $p(x)=\int p(x,z)\,\mathrm{d}z$ 写成对 $q$ 的期望；第二步用 Jensen 不等式（$\log$ 是凹函数）。中间那一步只做一次代数拆分：$\log\frac{p(x,z)}{q_\phi(z\mid x)}=\log p_\psi(x\mid z)+\log p(z)-\log q_\phi(z\mid x)$，取 $\mathbb{E}_{q}$ 后，前一项是重建项，后两项合起来正是 $-D_{\mathrm{KL}}(q_\phi(z\mid x)\,\|\,p(z))$。等价地，$\log p(x)=\mathrm{ELBO}+D_{\mathrm{KL}}(q_\phi(z\mid x)\,\|\,p(z\mid x))$，所以最大化 ELBO 同时在最小化后验近似误差；<strong>等号成立当且仅当 $q_\phi(z\mid x)=p(z\mid x)$</strong>。重参数化 $z=\mu_\phi(x)+\sigma_\phi(x)\odot\epsilon,\ \epsilon\sim\mathcal{N}(0,I)$ 让梯度穿过采样。</p>
+                <div class="eq-block"><span class="eq-label">式 12-4 · 高斯后验的 KL 闭式与 β-VAE</span>
+                    $$ \begin{aligned}
+                    D_{\mathrm{KL}}&=\tfrac12\sum_{j=1}^{d}
+                    \big(\mu_j^2+\sigma_j^2-\log\sigma_j^2-1\big),\\
+                    \mathcal{L}_{\beta}&=-\mathbb{E}_{q_\phi(z\mid x)}
+                    \big[\log p_\psi(x\mid z)\big]+\beta\,D_{\mathrm{KL}}
+                    \end{aligned} $$
+                </div>
+                <p>式 12-4 第一行假设 $q=\mathcal{N}(\mu,\operatorname{diag}(\sigma^2))$、$p=\mathcal{N}(0,I)$。数值感受一下：$q=\mathcal{N}(0.5,0.5^2)$ 时，$D_{\mathrm{KL}}=\tfrac12(0.25+0.25-\log0.25-1)=\tfrac12(0.886)=0.443$ nat。$\beta=1$ 是标准 VAE；$\beta>1$ 压得更狠，换取解耦表征；$\beta\lt1$ 更重视重建。</p>
+                <h3>后验坍塌：KL 项赢了，潜变量却废了</h3>
+                <ul>
+                    <li><strong>现象</strong>：训练后期 $D_{\mathrm{KL}}\to0$，$q_\phi(z\mid x)\approx p(z)$ 与 $x$ 无关；把 $z$ 打乱或置零，重建几乎不变。此时 ELBO 不低（解码器靠自身容量硬记数据），但 $z$ 不含信息。</li>
+                    <li><strong>成因</strong>：解码器太强（自回归像素解码、大感受野、skip connection），或 KL 权重升得太快；优化器发现“忽略 $z$”是局部最优。</li>
+                    <li><strong>诊断</strong>：逐维统计 KL，若大量维度低于 $0.01$ nat 即疑似；再算互信息 $I(x;z)$ 的估计（互信息：知道 $z$ 后关于 $x$ 的不确定性减少多少，$z$ 无用则为 0），或做潜变量 swap 测试。</li>
+                    <li><strong>对策</strong>：free bits（每维 KL 低于阈值 $\lambda$ 时不罚）、KL warm-up（$\beta$ 从 0 线性升到目标值）、减弱解码器、dropout、离散潜变量 + commitment loss（编码器输出拉向所选码本向量的惩罚）。</li>
+                </ul>
+                <p class="warning"><strong>对世界模型的特殊风险</strong>：重建损失按像素平均，任务相关的小物体贡献极小。$16\times16$ 的杯子在 $256\times256$ 画面里只占 $256/65{,}536=0.39\%$ 的像素，即使完全预测错，重建损失也只增加千分之几。必须额外加 reward/value 预测头、任务相关区域加权，或用对比学习把“杯子在哪”压进 $z$，否则世界模型会<strong>重建得很像、控制得很瞎</strong>。</p>
+            </div>
+        </section>
+
+        <!-- Slide 7: 扩散与流匹配 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>扩散与流匹配：训练目标与采样成本</h2>
+                <p>视频世界模型的主流生成器是扩散模型（DDPM：去噪扩散概率模型；DiT：Diffusion Transformer）或流匹配（rectified flow）。它们都把“生成一段未来”拆成“从噪声逐步去噪”，区别在<strong>前向过程与训练目标</strong>：扩散学噪声，流匹配学速度场。</p>
+                <div class="eq-block"><span class="eq-label">式 12-5 · 扩散模型的去噪目标</span>
+                    $$ \begin{aligned}
+                    x_t&=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\epsilon,
+                    \qquad \epsilon\sim\mathcal{N}(0,I),\\
+                    \mathcal{L}_{\mathrm{den}}&=\mathbb{E}_{t,x_0,\epsilon}
+                    \big[\|\epsilon-\epsilon_\theta(x_t,t)\|_2^2\big]
+                    \end{aligned} $$
+                </div>
+                <p>$\bar\alpha_t=\prod_{s=1}^{t}(1-\beta_s)$ 是噪声日程的累计保留率：$t=0$ 是干净视频，$t=T$ 是纯噪声。式 12-5 的等价视角是<strong>分数匹配</strong>——$\epsilon_\theta$ 在估计 $\nabla_{x_t}\log p_t(x_t)$，所以它既能去噪，也能给能量模型（用 $p(x)\propto e^{-E(x)}$ 定义的模型，其 score 恰为 $-\nabla_xE$）提供梯度。采样时每步调用一次网络，步数 $N$ 就是<strong>推理成本的主开关</strong>。</p>
+                <div class="eq-block"><span class="eq-label">式 12-6 · 流匹配 / rectified flow 目标</span>
+                    $$ \begin{aligned}
+                    x_t&=(1-t)\,x_0+t\,x_1,\qquad t\in[0,1],\\
+                    \mathcal{L}_{\mathrm{fm}}&=\mathbb{E}_{t,x_0,x_1}
+                    \big[\|v_\theta(x_t,t)-(x_1-x_0)\|_2^2\big]
+                    \end{aligned} $$
+                </div>
+                <p>流匹配直接回归“从 $x_0$ 指向 $x_1$ 的速度”，采样是解 ODE：$x_{t+\Delta}=x_t+\Delta\,v_\theta(x_t,t)$。相比扩散的随机微分方程，ODE 路径更直、步数更少；rectified flow 再用“重流”把路径拉直，$4$–$10$ 步即可出可用的视频。代价是训练目标对<strong>路径端点配对</strong>敏感，配对质量差时速度场会学到平均方向、画面变糊。</p>
+                <div class="eq-block"><span class="eq-label">式 12-7 · 采样步数与推理成本</span>
+                    $$ T_{\text{gen}}(N)=t_{\text{ctx}}+N\,t_{\text{step}},\qquad
+                    C_{\text{gen}}(N)\approx N\,C_{\text{step}} $$
+                </div>
+                <p>第一式是墙钟延迟（上下文编码 + $N$ 次去噪），第二式是算力（FLOPs 或 GPU 秒）。两者都对 $N$ <strong>线性</strong>，而质量随 $N$ 边际递减——工程上找“质量拐点”，不要盲目堆步数。</p>
+                <table>
+                    <thead><tr><th>采样步数 $N$</th><th>FVD（↓，量级估计；Fréchet 视频距离：真实/生成视频特征分布的差异，越低越好，式 12-15）</th><th>单帧延迟（$t_{\text{step}}=40$ ms）</th><th>相对算力</th><th>典型用途</th></tr></thead>
+                    <tbody>
+                        <tr><td>1</td><td>~220</td><td>40 ms</td><td>$1\times$</td><td>实时闭环草稿，仅看趋势</td></tr>
+                        <tr><td>4</td><td>~95</td><td>160 ms</td><td>$4\times$</td><td>交互式推演、数据增广粗筛</td></tr>
+                        <tr><td>10</td><td>~48</td><td>0.40 s</td><td>$10\times$</td><td>离线数据工厂的默认档</td></tr>
+                        <tr><td>25</td><td>~35</td><td>1.0 s</td><td>$25\times$</td><td>高质量视频、评测素材</td></tr>
+                        <tr><td>50</td><td>~33</td><td>2.0 s</td><td>$50\times$</td><td>研究对照、质量上限参照</td></tr>
+                    </tbody>
+                </table>
+                <p>表里的数字是<strong>量级估计</strong>（$512\times512$ DiT 级模型、单卡），不是某个具体模型的 benchmark；读法是看趋势：$N$ 从 10 加到 50，延迟 $5\times$，FVD 只降约 30%。对 10 Hz 的闭环控制，单帧预算 100 ms，$N=1$–$2$ 已是极限；这也是“视频世界模型很难直接进实时 MPC”的算力根源——每想象一步都要一次完整采样。</p>
+                <p class="warning"><strong>不要把训练损失当质量指标</strong>：式 12-5 的 $\mathcal{L}_{\mathrm{den}}$ 在 $t$ 上均匀采样，训练损失下降只说明“平均噪声水平上去噪更准”，不保证少步采样（$N$ 小）的轨迹误差小。少步蒸馏、一致性模型（consistency model）之所以难，就是要把“任意 $t$ 的去噪能力”压进“从 $t=T$ 直接跳到 $t=0$ 的映射”，而不是简单把训练损失再降一点。</p>
+            </div>
+        </section>
+
+        <!-- Slide: λ-return 与 GAE 最小知识 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="λ-return 最小知识">读懂 λ-return 与 GAE 需要的最小知识</h2>
+                <div class="intro-block">
+                    <p>下一页式 12-9 里的 $R_t^{\lambda}$ 就是 $\lambda$-return；本页把它改写成增量形式 GAE（generalized advantage estimation，广义优势估计）。第 6 章推过一遍，这一页只用 3 步例子重建：记住三件事——<strong>n 步回报、几何加权、TD 残差求和</strong>，就够读 Dreamer 的损失。</p>
+                </div>
+                <div class="eq-block"><span class="eq-label">前置 · n 步回报</span>
+                    $$ G_t^{(n)}=\sum_{l=0}^{n-1}\gamma^l r_{t+l}+\gamma^n V(s_{t+n}) $$
+                </div>
+                <p>前 $n$ 个奖励是真的，第 $n$ 步之后用价值函数 $V$ 兜底（这一步叫 bootstrap，自举：用价值估计代替还没发生的真实回报）。$n=1$ 就是 TD 目标 $r_t+\gamma V(s_{t+1})$；$n\to\infty$ 且只在终止处去掉 bootstrap 时，才退化成蒙特卡洛回报。</p>
+                <div class="eq-block"><span class="eq-label">前置 · λ-return 与 GAE</span>
+                    $$ \begin{aligned}
+                    G_t^{\lambda}&=(1-\lambda)\sum_{n\ge1}\lambda^{n-1}G_t^{(n)},\\
+                    \delta_t&=r_t+\gamma V(s_{t+1})-V(s_t),\\
+                    \mathrm{GAE}_t&=\sum_{l\ge0}(\gamma\lambda)^l\delta_{t+l},\qquad
+                    G_t^{\lambda}=V(s_t)+\mathrm{GAE}_t
+                    \end{aligned} $$
+                </div>
+                <p>$\lambda=0$ 只剩 $G_t^{(1)}$（低方差、依赖 $V$）；$\lambda=1$ 退化成蒙特卡洛（无偏、高方差）。把 $G_t^{(n)}$ 代进几何加权，$V$ 项会望远镜式相消，$\delta_{t+l}$ 的系数正好是 $(\gamma\lambda)^l$——这就是第三行。只差一步就能验证：因为 $G_t^{(n)}=V(s_t)+\sum_{k=0}^{n-1}\gamma^k\delta_{t+k}$，代入后 $\delta_{t+k}$ 的系数是 $(1-\lambda)\sum_{n\ge k+1}\lambda^{n-1}\gamma^k=\gamma^k\lambda^k$。</p>
+                <h3>3 步算例：$\gamma=0.99$、$\lambda=0.95$，$s_3$ 截断（要 bootstrap）</h3>
+                <table>
+                    <thead><tr><th>$t$</th><th>$r_t$</th><th>$V(s_t)$</th><th>$V(s_{t+1})$</th><th>$\delta_t=r_t+0.99V(s_{t+1})-V(s_t)$</th></tr></thead>
+                    <tbody>
+                        <tr><td>0</td><td>1.00</td><td>10.00</td><td>10.50</td><td>$1.00+10.395-10.00=1.395$</td></tr>
+                        <tr><td>1</td><td>1.00</td><td>10.50</td><td>10.80</td><td>$1.00+10.692-10.50=1.192$</td></tr>
+                        <tr><td>2</td><td>1.00</td><td>10.80</td><td>11.00</td><td>$1.00+10.890-10.80=1.090$</td></tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">算例 · 3 步 GAE</span>
+                    $$ \begin{aligned}
+                    \gamma\lambda&=0.99\times0.95=0.9405,\qquad(\gamma\lambda)^2=0.8845,\\
+                    \mathrm{GAE}_0&=1.395+0.9405(1.192)+0.9405^2(1.090)\\
+                    &=1.395+1.121+0.964=3.480,\\
+                    G_0^{\lambda}&=V(s_0)+\mathrm{GAE}_0=10.00+3.480=13.480
+                    \end{aligned} $$
+                </div>
+                <p>用 n 步回报校验：$G_0^{(1)}=11.395$、$G_0^{(2)}=12.575$、$G_0^{(3)}=13.643$，$(1-\lambda)(G^{(1)}+\lambda G^{(2)})+\lambda^2G^{(3)}=13.480$，与上式一致。求和只到 $\delta_2$ 也是截断所致：把 $V(s_3)$ 当终止值后，$\delta_3$ 及其后各项按 $0$ 处理。3 步截断时最后一项权重是 $\lambda^{2}$，不是继续展开到无穷。表中每格的乘积都已算好：$0.99\times10.50=10.395$、$0.99\times10.80=10.692$、$0.99\times11.00=10.890$；GAE 里的两项是 $0.9405\times1.192=1.121$、$0.8845\times1.090=0.964$。</p>
+                <p class="warning"><strong>符号别混</strong>：第 6 章把部分和 $\sum_{k=0}^{l}\gamma^k\delta_{t+k}$ 记作 $G_t^{(l)}$；本页的 $G_t^{(n)}$ 是含 $\gamma^nV$ 的 n 步回报。二者差一个 $V(s_t)$ 且下标错一位：第 6 章的 $G_t^{(l)}+V(s_t)$ 才等于本页的 $G_t^{(l+1)}$。读代码时认准“有没有 bootstrap 项”。</p>
+            </div>
+        </section>
+
+        <!-- Slide 8: Dreamer 想象 rollout -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>Dreamer：潜空间想象 rollout 与 actor-critic</h2>
+                <p>Dreamer 的核心不是“生成视频”，而是<strong>把环境模型当成可微的训练场</strong>：先从真实数据学一个潜空间模型，再让策略在模型内部“做梦”，用想象出来的回报更新 actor 与 critic。真实交互只用来校准模型，策略梯度不穿过真实世界。</p>
+                <div class="eq-block"><span class="eq-label">式 12-8 · 潜空间想象目标</span>
+                    $$ \begin{aligned}
+                    J(\pi_\eta)&=\mathbb{E}_{\pi_\eta,p_\theta}
+                    \Big[\sum_{t=0}^{H-1}\gamma^t\,r_\psi(z_t,a_t)\Big],\\
+                    z_{t+1}&\sim p_\theta(z_{t+1}\mid z_t,a_t),\qquad
+                    a_t\sim\pi_\eta(a_t\mid z_t)
+                    \end{aligned} $$
+                </div>
+                <p>起点 $z_0$ 取自真实观测的后验（不是先验），否则想象从“幻觉”开始；之后不再看观测，完全靠先验 $p_\theta$ 递推。$H$ 是想象时域，Dreamer v3 论文在 Minecraft 的设置是 15 步、控制任务常用 15–50 步——不是不想更长，而是<strong>模型误差随 $H$ 累积</strong>（见式 12-10）。</p>
+                <div class="eq-block"><span class="eq-label">式 12-9 · 潜空间 actor-critic 损失</span>
+                    $$ \begin{aligned}
+                    \mathcal{L}_{\text{critic}}&=\mathbb{E}
+                    \Big[\big(V_\xi(z_t)-\operatorname{sg}(R_t^{\lambda})\big)^2\Big],\\
+                    \mathcal{L}_{\text{actor}}&=-\mathbb{E}
+                    \Big[\operatorname{sg}\big(R_t^{\lambda}-V_\xi(z_t)\big)
+                    \log\pi_\eta(a_t\mid z_t)+\beta\,\mathcal{H}[\pi_\eta]\Big]
+                    \end{aligned} $$
+                </div>
+                <p>$R_t^{\lambda}$ 是想象轨迹上的 $\lambda$-return（定义与 3 步算例见上一页），$\operatorname{sg}(\cdot)$ 停止梯度（stop-gradient：前向数值不变、反向不传梯度）：critic 学价值，actor 只把“比预期好多少”当权重，避免价值函数被策略目标拖偏。这里的 detach 是必需的——$\lambda$-return 里含 $V_\xi$ 与模型预测，若让它带着梯度回传，critic 就会一边回归这个目标、一边把目标本身往“更容易回归”的方向拉，等于训练中篡改标签。Dreamer v3 用 symlog 变换与 two-hot 回归稳定跨任务回报尺度，用 PMPO 归一化优势（三者分别是：symlog 对称对数压缩、two-hot 把标量回归变成相邻两格分类、PMPO 按回报尺度归一化优势）；这些工程细节决定了同一套超参能否从四足迁移到人形。</p>
+                <div class="eq-block"><span class="eq-label">式 12-10 · 模型误差随 horizon 的累积</span>
+                    $$ \varepsilon_H\approx1-(1-\varepsilon)^H,\qquad
+                    H_{5\%}\approx\frac{\ln(1-0.05)}{\ln(1-\varepsilon)} $$
+                </div>
+                <p>设单步相对误差 $\varepsilon=1\%$，且误差按乘性方式独立累积，则 $H$ 步后保真度为 $(1-\varepsilon)^H$，误差为 $1-(1-\varepsilon)^H$。代入：$H=10$ 时 $0.99^{10}=0.904$，误差 $9.6\%$；$H=50$ 时 $0.99^{50}=0.605$，误差 <strong>39.5%</strong>；$H=200$ 时 $0.99^{200}=0.134$，误差 <strong>86.6%</strong>。若任务容差是 5%，$H_{5\%}=\ln0.95/\ln0.99\approx5.1$，即<strong>只能信 5 步</strong>。</p>
+                <table>
+                    <thead><tr><th>horizon $H$</th><th>$(1-\varepsilon)^H$（$\varepsilon=1\%$）</th><th>相对误差 $\varepsilon_H$</th><th>含义</th></tr></thead>
+                    <tbody>
+                        <tr><td>1</td><td>0.990</td><td>1.0%</td><td>单步预测，几乎可信</td></tr>
+                        <tr><td>10</td><td>0.904</td><td>9.6%</td><td>短程想象，适合 10–15 步训练</td></tr>
+                        <tr><td>50</td><td>0.605</td><td>39.5%</td><td>长程规划已不可靠，需真实数据校正</td></tr>
+                        <tr><td>200</td><td>0.134</td><td>86.6%</td><td>纯幻觉，策略会利用模型漏洞</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>这个公式是启发式，不是定理</strong>：零均值独立噪声的误差按 $\sqrt{H}$ 增长，系统性偏差按 $H$ 线性增长，乘性模型给出的是“保真度指数衰减”的上界直觉。真实世界模型的误差往往<strong>超指数</strong>——一旦策略把状态推到数据覆盖之外，单步误差本身会变大。因此 $H$ 必须用留出数据/真机验证，而不是照抄论文。</p>
+            </div>
+        </section>
+
+        <!-- Slide 9: 潜空间 MPC 与 CEM -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>潜空间 MPC 与 CEM：用模型在线规划</h2>
+                <p>Dreamer 把算力花在<strong>训练时</strong>（学一个策略，部署时单次前向）；MPC（model predictive control，模型预测控制）把算力花在<strong>推理时</strong>（每个控制周期在线优化一条动作序列）。两者共用同一个潜空间模型，区别是“摊销”还是“现算”。MPC 的优点是新奖励、新约束不用重训；缺点是每个周期都要跑几十到几百条想象轨迹。</p>
+                <div class="eq-block"><span class="eq-label">式 12-11 · 潜空间 MPC 的滚动优化</span>
+                    $$ \begin{aligned}
+                    a_{0:H-1}^{\star}&=\arg\max_{a_{0:H-1}}
+                    \mathbb{E}\Big[\sum_{t=0}^{H-1}\gamma^t\,r_\psi(z_t,a_t)\Big]\\
+                    \text{s.t.}\quad &z_{t+1}=f_\theta(z_t,a_t),\qquad a_t\in\mathcal{A}
+                    \end{aligned} $$
+                </div>
+                <p>只执行 $a_0^\star$，然后把真实观测编码成新的 $z_0$，重规划——这就是滚动时域（receding horizon）。它天然处理模型误差：每一步都用真实观测“重置”潜状态，误差不会像开环 rollout 那样无限累积；代价是每步都要重新采样。</p>
+                <div class="eq-block"><span class="eq-label">式 12-12 · CEM 的采样与精英更新</span>
+                    $$ \begin{aligned}
+                    a_i^{(j)}&\sim\mathcal{N}\big(\mu^{(j)},
+                    \operatorname{diag}\big((\sigma^{(j)})^2\big)\big),\quad i=1,\dots,N,\\
+                    \mu^{(j+1)}&=\sum_{i\in\mathcal{E}}w_i\,a_i^{(j)},\qquad
+                    \big(\sigma^{(j+1)}\big)^2=\sum_{i\in\mathcal{E}}w_i
+                    \big(a_i^{(j)}-\mu^{(j+1)}\big)^2
+                    \end{aligned} $$
+                </div>
+                <p>$\mathcal{E}$ 是按回报排序后的前 $K$ 条精英轨迹（通常 $K/N\approx0.1$–$0.2$；此处的 $N$ 是每轮采样的轨迹数，与第 8 页的采样步数 $N$ 无关），$w_i$ 可均匀也可按排名加权。这套“采样—选精英—重估分布”的迭代就是 CEM（cross-entropy method，交叉熵法）。工程上加三样东西才稳：① <strong>动量平滑</strong> $\mu\leftarrow\alpha\mu+(1-\alpha)\mu_{\text{elite}}$，防止分布每轮跳变；② <strong>方差下限</strong> $\sigma\ge\sigma_{\min}$，防止过早坍缩到局部最优；③ <strong>动作限幅/平滑</strong>，把采样约束在真实执行器能跟踪的范围内。MPPI（Model Predictive Path Integral）是另一条路：用 $w_i\propto\exp((R_i-R_{\max})/\lambda_{\text{temp}})$ 做软加权，对多峰回报更稳；这里的 $\lambda_{\text{temp}}$ 是温度系数，与第 9 页的 $\lambda$-return 无关。</p>
+                <div class="eq-block"><span class="eq-label">式 12-13 · 规划预算与延迟</span>
+                    $$ B=K_{\text{iter}}\,H\,c_{\text{batch}}(N)
+                    \ \le\ \Delta t-t_{\text{enc}}-t_{\text{overhead}} $$
+                </div>
+                <p>例：控制频率 20 Hz（$\Delta t=50$ ms），编码器 8 ms，其他开销 2 ms，留给规划 40 ms。若模型单步<strong>批量</strong>推理耗时 $c_{\text{batch}}(N)=0.15$ ms（$c_{\text{batch}}(N)$ 指一次批量前向 $N$ 条轨迹的单步耗时）、CEM 迭代 3 轮（即 $K_{\text{iter}}=3$）、$H=10$，则 $3\times10\times0.15=4.5$ ms；$N=256$ 条轨迹在 GPU 上批处理，延迟几乎不随 $N$ 线性增长，直到 batch 饱和。若换成一帧 40 ms 的扩散模型，$H=10$ 单轮就要 400 ms，CEM 3 轮共 1.2 s——<strong>同一个 MPC 算法，控制频率从 20 Hz 掉到约 0.83 Hz</strong>。</p>
+                <pre><code class="language-python"># 潜空间 CEM-MPC 骨架（每个控制周期执行一次）
+# z0: (d,) 当前潜状态；model: z, a -> z_next, r；H: 时域；N: 样本数
+# K: 精英数；gamma: 折扣因子（式 12-11）
+mu = zeros(H, act_dim); sigma = ones(H, act_dim) * 0.5
+for it in range(3):                              # CEM 迭代
+    A = mu + sigma * randn(N, H, act_dim)        # (N, H, A) 采样
+    A = clip(A, -1.0, 1.0)                       # 执行器限幅
+    z = z0.repeat(N, 1); R = zeros(N)
+    for t in range(H):                           # 批量想象 H 步
+        z, r = model(z, A[:, t])                 # 一次前向算 N 条
+        R += (gamma ** t) * r
+    elite = A[topk(R, K).indices]                # 精英集 (K, H, A)
+    mu, sigma = elite.mean(0), elite.std(0) + 1e-3
+a0 = mu[0]                                       # 只执行第一步
+# 执行 a0，读新观测 o'，z0 = encode(o')，进入下一周期</code></pre>
+                <p class="warning"><strong>规划时域不是越长越好</strong>：$H$ 增大带来两个反向效应——看得更远（好事）与模型误差更大（坏事）。经验做法：$H$ 取“任务关键动作持续时间的 1.5–2 倍”，并用滚动执行不断用真实观测纠偏；若 $H$ 增大后成功率反而下降，通常是模型误差而非优化器的问题。</p>
+            </div>
+        </section>
+
+        <!-- Slide 4: 视频生成路线 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>视频生成路线的技术要点</h2>
+                <p>视频世界模型学的是条件分布 $p_\theta(o_{t+1:t+H}\mid o_{\le t},a_{t:t+H-1})$：训练只需“视频 + 动作”对，推理给定动作序列采样未来。它不显式维护状态，所有物理规律都压在网络权重里——这既是泛化来源，也是不可控来源。</p>
+                <table>
+                    <thead>
+                        <tr><th>维度</th><th>选择与权衡</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>架构：diffusion vs autoregressive</td><td>diffusion（含 DiT）画质与时间一致性好，但整段生成、不便交互式 rollout；autoregressive（逐帧/逐 chunk 预测，如 Genie 2）支持流式交互，但漂移更快</td></tr>
+                        <tr><td>动作条件注入</td><td>① channel concat（动作拼进输入）② cross-attention（把动作当 key/value 让图像特征去查询）③ AdaLN（动作调制归一化层，DiT 常用）。注入位置越浅、越容易被模型忽略</td></tr>
+                        <tr><td>动作可控性</td><td>核心问题：<strong>动作是否真的被服从</strong>？模型可能"演"一个合理未来而无视给定动作——这样的数据工厂产出的动作标签是假的</td></tr>
+                        <tr><td>长时程一致性</td><td>漂移（drift）：>2–5 s 后场景渐变、纹理糊化；<strong>物体恒存性失效</strong>：被遮挡的杯子再出现时换了颜色或直接消失</td></tr>
+                        <tr><td>3D 一致性</td><td>多视角/大运动下几何不自洽（同一物体两个视角形状不同），限制了其作为仿真器的资格</td></tr>
+                    </tbody>
+                </table>
+                <div class="grading-example">
+                    <h3>实验设计：如何量化"动作可控性"</h3>
+                    <ul>
+                        <li><strong>反事实测试</strong>：同一初始帧，分别给“向左”和“向右”动作，度量生成视频的平均光流 $\bar u^+,\bar u^-$。定义动作敏感度 $S_a=\|\bar u^+-\bar u^-\|/(\|\bar u^+\|+\|\bar u^-\|+\delta)$，取值 $0$–$1$（$\delta$ 是防除零的小常数，与第 9 页的 TD 残差 $\delta_t$ 无关）。$S_a\lt0.2$ 基本可判定“没听动作”；可用的数据工厂通常要求 $S_a>0.6$。</li>
+                        <li><strong>方向一致性</strong>：好模型的左右光流应近似相反，$\cos\angle(\bar u^+,\bar u^-)\approx-1$；若余弦接近 $+1$（例如 $0.9$），说明两个动作生成了几乎相同的未来。</li>
+                        <li><strong>零动作测试</strong>：给零动作/保持指令，度量画面运动量（应接近静止）；背景抖动、纹理漂移会在这里暴露。</li>
+                        <li><strong>跟随误差</strong>：给末端位移序列，用视觉里程计从生成视频反推位移，报告与指令的 RMSE（均方根误差，cm 级），并按 rollout 时长画衰减曲线。</li>
+                        <li><strong>报告格式</strong>：$S_a$、余弦、RMSE 三条曲线随 $t$ 的衰减，而不是单点数字；$t>5$ s 后指标仍稳定，才谈“长程可用”。</li>
+                    </ul>
+                </div>
+            </div>
+        </section>
+
+        <!-- Slide 5: 3D 重建路线 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>3D 重建路线：NeRF vs 3D Gaussian Splatting</h2>
+                <p>两条路线的差别在<strong>场景表示</strong>。NeRF（Neural Radiance Field，神经辐射场）把场景存成 MLP：沿相机光线 $r$ 积分颜色与密度，$C(r)=\int_{t_n}^{t_f}T(t)\sigma(t)c(t)\,\mathrm{d}t$，其中 $T(t)=\exp(-\int_{t_n}^{t}\sigma(s)\,\mathrm{d}s)$；3DGS 把场景存成数百万个各向异性高斯，按深度排序后做 alpha 合成 $C=\sum_i c_i\alpha_i\prod_{j\lt i}(1-\alpha_j)$（$\alpha_i$ 是第 $i$ 个高斯在这个像素上的不透明度）。前者是隐式连续场，后者是显式可编辑点云。</p>
+                <table>
+                    <thead>
+                        <tr><th></th><th>NeRF（2020）</th><th>3DGS（2023）</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>表示</td><td>隐式：MLP 学 (位置, 方向) → (颜色, 密度)</td><td>显式：数百万个各向异性 3D 高斯点（位置/协方差/球谐颜色）</td></tr>
+                        <tr><td>渲染</td><td>体渲染（volume rendering），沿光线密集采样</td><td>可微光栅化（tile-based splatting）</td></tr>
+                        <tr><td>速度</td><td>训练数小时-天，渲染秒级/帧</td><td>训练分钟-小时级，渲染 <strong>30+ FPS 实时</strong>（1080p）</td></tr>
+                        <tr><td>可编辑性</td><td>差（知识纠缠在权重里）</td><td>好（点云可直接删改、组合、导入引擎）</td></tr>
+                    </tbody>
+                </table>
+                <p>训练目标都是“渲染图 vs 真图”：3DGS 用 $\mathcal{L}=(1-\lambda)\mathcal{L}_1+\lambda\mathcal{L}_{\text{D-SSIM}}$（$\lambda\approx0.2$ 是损失权重，与 $\lambda$-return 无关；$\mathcal{L}_1$ 是逐像素绝对误差；$\mathcal{L}_{\text{D-SSIM}}=1-\mathrm{SSIM}$，SSIM 是结构相似度——在局部窗口比较亮度、对比度与结构，取值 $[-1,1]$，式 12-14 给出定义），配合致密化/剪枝把高斯数控制在百万级；NeRF 用同样的光度损失，但每条光线要采样上百个点，训练与渲染都更贵。室内场景上两者 PSNR（峰值信噪比：由均方误差换算，单位 dB，越大越像，见式 12-14）都能到 $30$–$35$ dB，差别在<strong>速度与可编辑性</strong>，不在“谁更真”。</p>
+                <h3>在机器人中的用途</h3>
+                <table>
+                    <thead>
+                        <tr><th>用途</th><th>说明</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>real2sim 场景重建</td><td>扫一遍真实房间 → 照片级仿真场景，机器人先在"自己家的数字孪生"里训练（<a href="4-simulation-ros.html">4 · 仿真与 ROS 2</a>）</td></tr>
+                        <tr><td>新视角数据增广</td><td>从一次采集渲染出几十个虚拟相机视角，训练视角鲁棒的策略（<a href="5-perception-state.html">5 · 感知与状态估计</a>）</td></tr>
+                        <tr><td>仿真资产生成</td><td>重建的物体网格/高斯直接作为仿真资产，省去手工建模</td></tr>
+                        <tr><td>语义 3D</td><td>feature/semantic 3DGS：每个高斯携带 CLIP 特征或语义标签 → 开放词汇 3D 查询（"找出所有红色杯子"）</td></tr>
+                        <tr><td>动态场景</td><td>Dynamic 3DGS / 4DGS：给高斯加时间形变场，重建运动的人与物体</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Slide 6: 可交互/可物理化重建 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>可交互、可物理化的重建</h2>
+                <p>“重建”只恢复了几何与外观，“可物理化”还要给每个点配<strong>本构模型（应力-应变关系）与参数</strong>。以 MPM（物质点法：把连续体离散成携带质量/速度/变形梯度的粒子）为例，粒子携带质量 $m_p$、位置 $x_p$、速度 $v_p$ 与变形梯度 $F_p$（描述局部拉伸与旋转的 $3\times3$ 矩阵）；每步由 $P(F)=\partial\Psi/\partial F$ 算应力（$\Psi$ 为应变能密度），在背景网格上做质量/动量传递，再更新粒子。3DGS 的高斯点恰好可以当粒子用——这就是 PhysGaussian 的“所见即所仿”。</p>
+                <table>
+                    <thead>
+                        <tr><th>工作</th><th>思路</th><th>能力边界</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>PhysGaussian（2024）</td><td>把 3DGS 的高斯点<strong>直接当作 MPM（物质点法）的仿真粒子</strong>，"所见即所仿"：重建的场景不需要重新建模就能弹性形变、断裂、流动</td><td>材质参数（杨氏模量等）多为人工设定；颗粒/流体效果好，精密接触（螺纹装配）不行</td></tr>
+                        <tr><td>PAC-NeRF（2023）</td><td>从多视角<strong>视频反推物理参数</strong>：把 NeRF 场景当粒子系统，用可微仿真让"重新演一遍视频"与真实视频一致，从而辨识出重力、黏度、摩擦</td><td>需要多视角同步视频；对光滑无纹理物体和长序列误差累积敏感</td></tr>
+                        <tr><td>Gaussian Splashing（2023–2024）</td><td>给 3DGS 注入流体动力学（SPH：光滑粒子流体动力学），让重建的水、烟雾可交互流动</td><td>视觉驱动为主，定量精度有限</td></tr>
+                    </tbody>
+                </table>
+                <h3>"从视频恢复物理参数"这条路</h3>
+                <ul>
+                    <li><strong>潜力</strong>：如果成功，真实世界的任何场景都能自动变成"参数正确的仿真器"，sim-to-real gap（仿真与真机之间的系统性差距）的根源（参数不准）被直接消除。</li>
+                    <li><strong>误差来源</strong>：① 观测不足（单视角、遮挡、无纹理）；② 模型类错误（用弹性体模型拟合塑性形变）；③ 可微仿真的梯度病态（见下页）；④ 长序列 compounding error（误差复合累积）使参数辨识目标非凸。</li>
+                    <li><strong>可辨识性</strong>：参数辨识是反问题，视频只约束参数的某些组合。刚度 $E$ 与摩擦 $\mu$ 的补偿效应会让两组参数（如 $E=10^5$ Pa、$\mu=0.5$ 与 $E=2\times10^5$ Pa、$\mu=0.35$）产生几乎相同的视频（PSNR 差 $\lt0.5$ dB，示意值），但接触力预测差 $30\%$。需要<strong>富激励轨迹</strong>（多方向推、碰撞、滑动）与多视角观测，否则 Hessian 条件数（最大/最小特征值之比，越大越难辨识）可达 $10^3$–$10^6$，参数不可辨。</li>
+                    <li><strong>工程现状</strong>：颗粒、流体、弹性体的参数辨识在受控场景可行；一般场景的自动物理化仍是开放问题。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 7: 可微仿真与神经物理 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>可微仿真与神经物理代理</h2>
+                <p>“可微”指梯度能穿过求解器：给定损失 $\mathcal{L}(s_H)$，反向传播要算 $\partial\mathcal{L}/\partial\theta=\sum_{t}(\partial\mathcal{L}/\partial s_t)(\partial s_t/\partial\theta)$，其中 $\partial s_t/\partial s_{t-1}$ 是求解器一步的雅可比（Jacobian：一阶偏导矩阵）。显式展开 $H$ 步需要 $O(H)$ 次矩阵乘法与 $O(H)$ 内存；伴随法（adjoint）把内存降到 $O(1)$ 但要重算前向，checkpointing（分段保存中间状态、反向时重算）折中到 $O(\sqrt{H})$。这就是“100 步可微仿真”在工程上仍然昂贵的原因。</p>
+                <table>
+                    <thead>
+                        <tr><th>路线</th><th>代表</th><th>特点</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>可微物理引擎</td><td>DiffTaichi、NVIDIA Warp（GPU 上的仿真 + 可微计算框架，本章最后一页有代码）、Brax（JAX）、Drake 的可微接口、MuJoCo MJX</td><td>梯度<strong>直接穿过物理方程</strong>：∂(最终状态)/∂(初始条件、参数、力矩) 解析可得，比 RL 的采样估计方差低几个量级</td></tr>
+                        <tr><td>GNN 学习粒子/网格动力学</td><td>DPI-Net、MeshGraphNets（DeepMind）</td><td>用图神经网络学"粒子间消息传递"，推理比传统求解器快，且天然可微；长 rollout 漂移</td></tr>
+                        <tr><td>PINN（物理信息神经网络）</td><td>—</td><td>把 PDE（偏微分方程）残差作为损失约束网络；适合连续介质，接触/碰撞类不连续问题吃力</td></tr>
+                    </tbody>
+                </table>
+                <h3>可微的价值与代价</h3>
+                <ul>
+                    <li><strong>价值</strong>：① 轨迹优化——对整段仿真反向传播，直接优化力矩序列；② 参数辨识——从真实观测反解摩擦系数、质量（PAC-NeRF 的核心部件）；③ 端到端"感知-物理-控制"联合训练。</li>
+                    <li><strong>代价：接触不连续处梯度无定义</strong>。碰撞瞬间法向力从 0 跳变到很大，∂接触/∂位置在临界点是阶跃；实践中要么平滑化（soft contact、松弛互补约束），要么绕过临界点（时间平滑、梯度裁剪），否则梯度爆炸或为零。</li>
+                    <li><strong>经验法则</strong>：无接触/软接触阶段放心用解析梯度；富接触任务（插拔、抓取滑动）常用"可微仿真给初值 + 无梯度优化（CEM/MPPI）精修"的混合方案。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 8: Genesis -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>生成式仿真引擎：Genesis（2024 末开源）</h2>
+                <ul>
+                    <li><strong>设计目标</strong>：一个引擎统一多种求解器——刚体（含铰接关节的 rigid body）、MPM（弹塑性/颗粒）、SPH（流体）、FEM（有限元，软体）、流体-刚体耦合；跨本体（机械臂/四足/人形/无人机）；纯 Python API；可微；数据生成器（内置 4D 动态场景与生成式任务描述）。</li>
+                    <li><strong>速度宣称</strong>：发布时宣称在 RTX GPU 上比实时（real-time factor = 1，即仿真 1 s 花 1 s 墙钟）快达 43 万倍（简单场景、大规模并行），远超 MuJoCo CPU 单环境。</li>
+                    <li><strong>与 MuJoCo / Isaac 的定位差异</strong>：MuJoCo 胜在刚体接触精度与生态成熟（学术基准默认）；Isaac Lab（<a href="4-simulation-ros.html">4 · 仿真与 ROS 2</a>）胜在 RL 工作流与 Omniverse 资产；Genesis 押注"多物理统一 + 生成式 + Python 原生"，定位更接近下一代通用平台。</li>
+                </ul>
+                <p><strong>把“43 万倍”拆开看</strong>：设并行环境数 $N_{\text{env}}$、每环境物理步频 $f_{\text{phys}}$、控制频率 $f_{\text{ctrl}}$，则聚合实时倍率约为 $N_{\text{env}}f_{\text{phys}}/f_{\text{ctrl}}$。取 $N_{\text{env}}=4096$、$f_{\text{phys}}=200$ Hz、$f_{\text{ctrl}}=50$ Hz，倍率约 $1.6\times10^4$；要达到 $4.3\times10^5$，同样步频下需要约 $1.1\times10^5$ 个并行环境。这个数量级在简单刚体场景的 GPU 上并非不可能，但它<strong>不是“单环境比 MuJoCo 快 43 万倍”</strong>，对比基线必须写清楚。</p>
+                <p class="warning"><strong>客观提示</strong>：Genesis 的速度宣称在社区中存在实测争议——第三方基准指出其在多关节机器人、复杂接触场景下与 MuJoCo MJX/Isaac 的差距远小于宣称值，部分对比条件（无接触、单刚体、超大规模并行）不代表典型任务。<strong>选用前务必在自己的任务、自己的 GPU 上做基准测试</strong>（吞吐 = 并行环境数 × 每环境步频 × 场景复杂度）。</p>
+                <p>选型判据：任务以刚体接触为主 → MuJoCo/Isaac；需要软体/流体/颗粒耦合或可微 → Genesis/Warp/Brax 试水；需要照片级渲染与 real2sim 资产 → 配合 3DGS/Omniverse。</p>
+            </div>
+        </section>
+
+        <!-- Slide 9: 合成数据管线 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>合成数据管线：从域随机化到生成式增广</h2>
+                <p>数据工厂的产出可以写成乘法：<strong>可用样本数 = 采集条数 × 增广倍数 × 过滤通过率 × 动作可控率</strong>。例：$200$ 条真机示范 × $50$ 倍增广 × $40\%$ 物理过滤通过 × $50\%$ 动作可控 = $2000$ 条可用样本；若单条真机采集成本 30 元，则每条形似“免费”的样本实际摊到 $200\times30/2000=3$ 元。增广倍数不是越大越好——过滤与可控率会随倍数下降，乘出来可能反而变小。</p>
+                <pre><code class="language-text">┌────────────┐  ┌──────────────┐  ┌──────────────┐  ┌────────────┐  ┌──────────┐
+│ ① 域随机化  │─▶│ ② 生成式编辑   │─▶│ ③ 仿真/梦境   │─▶│ ④ 自动过滤   │─▶│ ⑤ 混合训练 │
+│ 物理参数、  │  │ diffusion 改  │  │ 轨迹生成：    │  │ 物理合理性、 │  │ 合成:真机 │
+│ 光照、纹理、│  │ 材质/光照/背景 │  │ GR00T-Dreams │  │ 成功判定、   │  │ 配比调优  │
+│ 相机位姿    │  │ 动作标签不变！ │  │ 少量真机→海量 │  │ 动作可控性   │  │ + 真机验证 │
+└────────────┘  └──────────────┘  │ 变体轨迹与视频│  │ 校验        │  └──────────┘
+                                  └──────────────┘  └────────────┘</code></pre>
+                <table>
+                    <thead>
+                        <tr><th>步骤</th><th>典型收益</th><th>典型风险</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>① 域随机化（随机化物理参数、光照、纹理、相机位姿）</td><td>迫使策略学不变特征，sim-to-real 成功率显著提升（locomotion 已成熟）</td><td>随机化过宽 → 保守策略；过窄 → 假泛化</td></tr>
+                        <tr><td>② 生成式图像/视频编辑</td><td>一张真机图扩增出百种材质/光照/背景变体，<strong>动作标签原样保留</strong>（几何不变，只改外观）</td><td>编辑改变了物体几何/遮挡关系时标签即失效；需一致性校验</td></tr>
+                        <tr><td>③ 仿真轨迹生成（GR00T-Dreams 思路）</td><td>从几条真机示范出发，用视频世界模型生成大量"梦境轨迹"，提取伪动作标签训练扩散策略</td><td>伪标签是生成出来的：动作可控性差 → 学到假物理；长 rollout 漂移</td></tr>
+                        <tr><td>④ 自动过滤</td><td>物理合理性检查（穿模/悬浮）、任务成功判定、与真机分布的距离过滤，去掉 30–70% 低质样本（经验区间）</td><td>过滤器本身有偏差；过滤太狠 → 多样性坍缩</td></tr>
+                        <tr><td>⑤ 混合训练</td><td>合成数据提供多样性，少量真机数据锚定部署分布；典型配比从 10:1 到 1:1 不等</td><td>配比无普适规律，必须在真机验证集上调</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Slide 10: 用世界模型做评测 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>用世界模型/仿真做评测：可靠性问题</h2>
+                <p>评测器有两个层次：<strong>像素层</strong>问“预测得像不像”，<strong>决策层</strong>问“能不能预测策略的成败”。前者便宜、可自动化，后者才是世界模型作为评测器的资格。混用两者，是“榜单很好、真机翻车”的常见原因。</p>
+                <h3>像素保真：PSNR 与 SSIM</h3>
+                <div class="eq-block"><span class="eq-label">式 12-14 · PSNR 与 SSIM</span>
+                    $$ \begin{aligned}
+                    \mathrm{PSNR}&=10\log_{10}\frac{\mathrm{MAX}^2}{\mathrm{MSE}}
+                    =20\log_{10}\frac{\mathrm{MAX}}{\mathrm{RMSE}},\\
+                    \mathrm{SSIM}(x,y)&=\frac{(2\mu_x\mu_y+C_1)(2\sigma_{xy}+C_2)}
+                    {(\mu_x^2+\mu_y^2+C_1)(\sigma_x^2+\sigma_y^2+C_2)}
+                    \end{aligned} $$
+                </div>
+                <p>式中 $\mu_x,\mu_y$ 是局部均值，$\sigma_x^2,\sigma_y^2$ 是方差，$\sigma_{xy}$ 是协方差，$C_1,C_2$ 是防止分母为零的小常数。PSNR 只看逐像素均方误差，单位是 dB（MAX 为像素峰值，8-bit 图像取 255）；$\mathrm{MAX}=1$ 时，MSE $=6.6\times10^{-4}$ 对应 $31.8$ dB。SSIM 在局部窗口里比较亮度、对比度与结构，取值 $[-1,1]$，$0.9$ 以上通常“看起来很像”。两者都<strong>对模糊宽容、对几何错位敏感</strong>：把物体平移 2 个像素，PSNR 可能只掉 2 dB，但抓取点已经完全错了。</p>
+                <h3>分布距离：FVD</h3>
+                <div class="eq-block"><span class="eq-label">式 12-15 · FVD（Fréchet Video Distance）</span>
+                    $$ \mathrm{FVD}=\|\mu_r-\mu_g\|_2^2
+                    +\operatorname{Tr}\Big(\Sigma_r+\Sigma_g
+                    -2\big(\Sigma_r\Sigma_g\big)^{1/2}\Big) $$
+                </div>
+                <p>FVD 把真实视频与生成视频分别过 I3D（Inflated 3D ConvNet，三维卷积视频特征网络）特征提取器，拟合两个多元高斯，再算 Fréchet 距离；越低越好。它衡量<strong>特征分布</strong>是否接近，不衡量“给定动作后画面是否按因果变化”。一个模型可以生成极逼真的视频，却在“向左推”和“向右推”时给出几乎相同的未来——FVD 看不出来，策略训练会直接受害。</p>
+                <h3>指标好 ≠ 控制好：一个排序反转的例子</h3>
+                <table>
+                    <thead><tr><th>模型（量级示意）</th><th>FVD ↓</th><th>PSNR ↑</th><th>SSIM ↑</th><th>动作敏感度 ↑</th><th>仿真成功率</th><th>真机成功率</th></tr></thead>
+                    <tbody>
+                        <tr><td>A：外观优先</td><td><strong>42</strong></td><td><strong>31.8 dB</strong></td><td><strong>0.94</strong></td><td>0.12</td><td>82%</td><td>38%</td></tr>
+                        <tr><td>B：动作忠实</td><td>68</td><td>29.5 dB</td><td>0.90</td><td><strong>0.71</strong></td><td>74%</td><td><strong>71%</strong></td></tr>
+                        <tr><td>C：物理混合</td><td>85</td><td>28.2 dB</td><td>0.87</td><td>0.63</td><td>69%</td><td>66%</td></tr>
+                    </tbody>
+                </table>
+                <p>按 FVD/PSNR/SSIM 排序是 <strong>A &gt; B &gt; C</strong>；按真机成功率排序是 <strong>B &gt; C &gt; A</strong>，完全反转。A 把容量花在纹理与光照上，对动作不敏感，仿真里“看起来什么都成功”，真机上抓取点全错。动作敏感度定义为反事实光流方向差异的归一化值（0–1，越大越听动作），比 FVD 更贴近控制，但需要成对的反事实样本。<strong>表内数字是量级示意，不是某篇论文的实测</strong>；这种排序反转在 SIMPLER/UniSim 类研究中反复出现。</p>
+                <div class="grading-example">
+                    <h3>可信离线评测的最小要求</h3>
+                    <ul>
+                        <li><strong>报告排序相关性</strong>：Spearman $\rho$（秩相关：只比排序）与 Pearson $r$（线性相关），每策略真机对照 ≥30 次；$\rho\lt0.7$ 的评测器只能当粗筛，不能当验收。</li>
+                        <li><strong>覆盖失败模式</strong>：场景必须包含滑动、遮挡、光照变化、物体位姿边界；否则“仿真通过”没有信息量。</li>
+                        <li><strong>报告不确定性</strong>：随机种子、初始状态采样数、成功率置信区间（Wilson 区间：小样本成功率的置信区间，公式见第 13 章式 13-14），单点数字等于没报。</li>
+                        <li><strong>持续校准</strong>：用新真机数据回灌，监控评测器与真机的偏差漂移；偏差变大时先修评测器，再谈策略迭代。</li>
+                    </ul>
+                </div>
+            </div>
+        </section>
+
+        <!-- Slide 11: 关键难题清单 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>关键难题清单（研究前沿在哪里）</h2>
+                <p>世界模型的失败不是单点 bug，而是四类结构性难题：物理不一致、长时程漂移、动作不可控，以及最隐蔽的——<strong>策略对模型误差的主动利用</strong>（model exploitation，俗称 reward hacking）。前三条决定模型“像不像”，最后一条决定它“能不能用来训练”。</p>
+                <h3>模型偏差与数据覆盖：为什么会被“奖励黑客”</h3>
+                <p>策略优化的是模型回报 $J_\theta(\pi)$，不是真实回报 $J(\pi)$。模型在数据覆盖内误差小，在覆盖外误差大；而策略偏偏会往“模型高估”的方向钻——它不需要理解物理，只需要找到模型的漏洞。单模型无法区分“真高回报”与“模型幻觉”，集成（ensemble）提供了一种廉价的方差信号。</p>
+                <div class="eq-block"><span class="eq-label">式 12-16 · 集成悲观奖励与覆盖约束</span>
+                    $$ \begin{aligned}
+                    \tilde r(z,a)&=\frac{1}{M}\sum_{m=1}^{M}r_m(z,a)
+                    -\lambda\sqrt{\frac{1}{M}\sum_{m=1}^{M}
+                    \big(r_m(z,a)-\bar r(z,a)\big)^2},\\
+                    \pi^\star&=\arg\max_{\pi}\mathbb{E}_{\pi,p_\theta}
+                    \Big[\sum_t\gamma^t\,\tilde r(z_t,a_t)\Big]
+                    \quad\text{s.t.}\quad z_t\in\mathcal{D}_{\text{cover}}
+                    \end{aligned} $$
+                </div>
+                <p>第一行是<strong>下置信界</strong>（LCB）：均值减去 $\lambda$ 倍集成标准差，方差大的动作被惩罚（此处的 $\lambda$ 是悲观系数，与第 9 页的 $\lambda$-return 无关）。若直接用方差而非标准差，惩罚项就是 $\lambda\,\mathrm{Var}[r]$；两者只差一个单调变换，但标准差与回报同量纲，$\lambda$ 更好调。$\lambda=0$ 退化成普通模型优化，策略会挑“均值高但极不稳定”的动作；$\lambda$ 太大则过度保守，连真实的高回报也不敢选。第二行的覆盖约束是理想化写法——实际用 OOD（out-of-distribution，分布外）检测器、密度比或 kNN（k 近邻）距离近似，把“离开数据太远”的想象状态直接丢弃或降权。</p>
+                <p><strong>数值例子</strong>：动作 A 的集成均值 $1.00$、标准差 $0.30$；动作 B 均值 $0.80$、标准差 $0.05$。取 $\lambda=1$，则 $\tilde r_A=1.00-0.30=0.70$，$\tilde r_B=0.80-0.05=0.75$，悲观准则选 B。若真实回报是 A $=0.55$、B $=0.78$，B 确实更好；而 $\lambda=0$ 会选 A——这就是“模型均值被黑客”的最小例子。$\lambda$ 应在留出真机数据上按真实回报选，而不是拍脑袋。</p>
+                <ul>
+                    <li><strong>覆盖诊断</strong>：统计想象轨迹中落在数据分布外的比例。$H=50$ 的长 rollout 里，$10\%$–$30\%$ 的状态可能已离开覆盖（量级示意）；这些状态上的模型误差可达分布内的 $3$–$10$ 倍。</li>
+                    <li><strong>发现手段</strong>：集成方差突增、OOD 分类器报警、动作扰动下的回报不单调、真机小样本回放与模型预测的系统偏差。</li>
+                    <li><strong>兜底</strong>：缩短 $H$、加悲观惩罚、在想象中混入真实数据、用模型预测不确定性触发“回真实世界”重置。</li>
+                </ul>
+                <table>
+                    <thead><tr><th>难题</th><th>现状（2026 视角）</th></tr></thead>
+                    <tbody>
+                        <tr><td>物理一致性</td><td>守恒律、接触、摩擦在视频模型中无显式约束；穿模、永动、物体滑落失效仍常见；混合物理引擎可缓解，但失去纯学习的泛化</td></tr>
+                        <tr><td>长时程一致性</td><td>数秒后漂移；物体恒存性失效——被遮挡物体再出现时属性改变；$H=200$ 时误差可达 $86.6\%$（式 12-10）</td></tr>
+                        <tr><td>动作可控性</td><td>动作条件可能被忽略或“部分服从”；反事实测试的动作敏感度常低于 $0.3$，而控制可用通常要求 $>0.6$</td></tr>
+                        <tr><td>算力成本</td><td>物理仿真一步约 $10^{-6}$–$10^{-3}$ s，视频生成一帧约 $10^{-1}$ s；同一 MPC 换生成模型可从 20 Hz 掉到约 0.83 Hz（式 12-13）</td></tr>
+                        <tr><td>缺乏标准评测</td><td>VBench 类视频指标与机器人可用性脱节；Physics-IQ 类物理理解评测仍粗粒度；排序相关性 $\rho$ 很少被报告</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>先验证、后扩增</strong>：拿到任何一个视频世界模型，先做“视频生成路线”一页的动作可控性实验和 10 秒长 rollout 的恒存性检查，再谈“用它造一万条数据”。视频模型能生成“看起来对”的物理，不代表能训练出能用的控制策略；<strong>能生成高回报的梦，更不代表那个回报是真的</strong>。</p>
+            </div>
+        </section>
+
+        <!-- Slide 12: 代码示例 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>代码骨架：NVIDIA Warp 可微弹簧-质点系统</h2>
+                <p>Warp 是 NVIDIA 的 GPU 仿真/可微计算框架：用 <code>@wp.kernel</code> 写并行核函数（每个 GPU 线程执行一次），用 <code>wp.Tape</code> 记录前向计算图，<code>tape.backward()</code> 就能把梯度反传过整段物理仿真。下面用两个质点的弹簧做最小例子，<code>k</code> 是待辨识的刚度。</p>
+                <pre><code class="language-python">import warp as wp
+
+wp.init()
+
+# ---- 1. 物理核函数：GPU 上并行计算弹簧力（可微：Warp 自动记录梯度）----
+@wp.kernel
+def spring_force(x: wp.array(dtype=float),      # 两质点位置 [x0, x1]
+                 f: wp.array(dtype=float),      # 输出力
+                 k: wp.array(dtype=float),      # 刚度（可辨识参数！）
+                 rest_len: float):
+    i = wp.tid()                             # 线程号 = 质点编号（0 或 1）
+    d = x[1] - x[0]
+    f[i] = wp.select(i == 0, 1.0, -1.0) * k[0] * (d - rest_len)  # wp.select(cond,a,b)：cond 真取 a 否则取 b；两质点受力等大反向
+
+@wp.kernel
+def semi_implicit_euler(x: wp.array(dtype=float), v: wp.array(dtype=float),
+                        f: wp.array(dtype=float), m: float, dt: float):
+    i = wp.tid()
+    v[i] = v[i] + dt * f[i] / m          # 先更新速度
+    x[i] = x[i] + dt * v[i]              # 再更新位置（半隐式，稳定）
+
+@wp.kernel
+def terminal_loss(x: wp.array(dtype=float), target: wp.array(dtype=float),
+                  loss: wp.array(dtype=float)):
+    d0 = x[0] - target[0]
+    d1 = x[1] - target[1]
+    loss[0] = d0 * d0 + d1 * d1          # 终态 L2 误差，标量写入
+
+# ---- 2. 前向：滚动 H 步，Warp Tape 记录全部计算图 ----
+H, dt = 100, 0.01
+x = wp.array([0.0, 1.5], dtype=float, requires_grad=True)  # 拉伸的弹簧
+v = wp.zeros(2, dtype=float, requires_grad=True)
+f = wp.zeros(2, dtype=float, requires_grad=True)
+k = wp.array([100.0], dtype=float, requires_grad=True)     # 待辨识
+target = wp.array([0.0, 1.2], dtype=float)                 # 真实观测终态；不参与求导
+loss = wp.zeros(1, dtype=float, requires_grad=True)
+
+tape = wp.Tape()
+with tape:
+    for _ in range(H):
+        wp.launch(spring_force, dim=2, inputs=[x, f, k, 1.0])   # dim=2：起 2 个线程，每线程一个质点
+        wp.launch(semi_implicit_euler, dim=2, inputs=[x, v, f, 1.0, dt])
+    wp.launch(terminal_loss, dim=1, inputs=[x, target, loss])
+
+# ---- 3. 损失 + 反向：梯度直接穿过 100 步物理 ----
+# target 必须 detach：这里用 requires_grad=False（PyTorch 里写 target.detach()）。
+# 否则梯度会穿过 target 反向传播，等价于把回归目标也当参数优化。
+# 原因：target 由数据给定、不是待优化变量；若让它参与求导，梯度会把 target
+# 也往“让 loss 更小”的方向拉，等于训练中篡改标签（模型参数 k 仍照常更新）。
+tape.backward(loss=loss)
+print(tape.gradients[k])   # d loss / d k —— 用于参数辨识或轨迹优化</code></pre>
+                <ul>
+                    <li>同样思路换成多体接触核函数即"可微抓取仿真"；把 <code>k</code> 换成力矩序列即轨迹优化。</li>
+                    <li>3DGS 场景导出仿真器：重建 → 高斯点转网格（suGaR/泊松重建）→ 导出 OBJ/URDF 视觉体 → 物理属性赋给 PhysGaussian 式 MPM 粒子或传统碰撞体，两条路二选一。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide: 自检清单 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>用一句话区分三种世界模型谱系，并说出各自的物理一致性保证</td><td>页「先分清：三种定义谱系」表</td><td>重读该页三行表的“物理一致性保证”列</td></tr>
+                        <tr><td>☐</td><td>算出 $256\times256\times3\to512$ 的 $384\times$ 压缩比，并解释潜空间 rollout 为何能跑 10–50 步</td><td>式 12-2</td><td>用前置页热身 2 重算一遍</td></tr>
+                        <tr><td>☐</td><td>写出 ELBO 的两项，并说明等号成立的条件</td><td>式 12-3</td><td>重读式 12-3 下面的 Jensen 推导与 KL 分解</td></tr>
+                        <tr><td>☐</td><td>说出后验坍塌的现象、诊断方法与两种对策</td><td>页「VAE 与 ELBO」后验坍塌</td><td>重读该页四条 bullet</td></tr>
+                        <tr><td>☐</td><td>写出扩散与流匹配的训练目标，说明采样成本为何随 $N$ 线性</td><td>式 12-5–12-7</td><td>重读式 12-7 与“质量拐点”一段</td></tr>
+                        <tr><td>☐</td><td>写出 n 步回报、$\lambda$-return 与 GAE 的等价关系，并手算 3 步 GAE $=3.48$</td><td>页「读懂 $\lambda$-return 与 GAE」</td><td>遮住答案，重算该页的 $\delta$ 表</td></tr>
+                        <tr><td>☐</td><td>用 $\varepsilon=1\%$ 算出 $H=50$ 的误差 $39.5\%$，解释 $H$ 为何不能照抄论文</td><td>式 12-10</td><td>重读该页 $0.99^{50}$ 的代入与“启发式”警告</td></tr>
+                        <tr><td>☐</td><td>说出 CEM 的三个稳定化技巧，解释滚动时域为何能抑制误差累积</td><td>式 12-11–12-13</td><td>重读「潜空间 MPC 与 CEM」页</td></tr>
+                        <tr><td>☐</td><td>设计动作敏感度实验（反事实光流、余弦、零动作），并判断模型能否当数据工厂</td><td>页「视频生成路线」实验设计</td><td>重读该页五条实验与 $S_a$ 阈值</td></tr>
+                        <tr><td>☐</td><td>解释 FVD/PSNR 好为什么不等于控制好，并说出排序反转的原因</td><td>式 12-14/12-15 + 排序表</td><td>重读 A/B/C 三行与“A 把容量花在纹理上”一段</td></tr>
+                        <tr><td>☐</td><td>写出集成悲观奖励 LCB，说明 $\lambda$ 太大/太小的后果</td><td>式 12-16</td><td>重读该页 A/B 两个动作的数值例子</td></tr>
+                        <tr><td>☐</td><td>说出可微仿真在接触处梯度失效的原因与两种绕法</td><td>页「可微仿真与神经物理代理」</td><td>重读“接触不连续”与“经验法则”两条</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 5 道题；做错 2 道以上，回到清单中对应的那一行重读。</p>
+            </div>
+        </section>
+
+        <!-- Slide 13: 章节关系 + 自测 + 总结 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>与课程其他章节的关系 + 自测</h2>
+                <ul>
+                    <li>为 <a href="4-simulation-ros.html">4 · 仿真与 ROS 2</a> 提供资产：real2sim 重建场景、生成式物体与任务，替代手工建模。</li>
+                    <li>为 <a href="7-imitation-learning.html">7 · 模仿学习与扩散策略</a> / <a href="8-vla-models.html">8 · VLA 模型</a> 提供数据：梦境轨迹与视觉增广直接喂给策略训练。</li>
+                    <li>为 <a href="11-data-teleoperation.html">11 · 数据采集与遥操作</a> 降低真机采集量：合成数据摊薄最贵的那一层金字塔。</li>
+                    <li>为 <a href="13-deployment-safety.html">13 · 部署与安全</a> 提供离线安全评测：部署前先在重建的场景里跑回归测试。</li>
+                </ul>
+                <p><strong>把本章压缩成四条主线</strong>：① <strong>表示</strong>——潜空间预测用 $384\times$ 的维度压缩换取 rollout 可行性，但 VAE 的 ELBO 只保证重建，不保证控制相关（式 12-1–12-4）；② <strong>生成</strong>——扩散/流匹配的采样成本对步数线性，质量边际递减（式 12-5–12-7）；③ <strong>使用</strong>——Dreamer 在潜空间做 actor-critic，MPC/CEM 在线优化动作序列，两者都受 horizon 误差限制（式 12-8–12-13）；④ <strong>验证</strong>——FVD/PSNR/SSIM 好不等于控制好，必须用动作敏感度、真机排序相关性与集成悲观惩罚兜底（式 12-14–12-16）。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：视频世界模型和物理仿真器各自的典型失效模式是什么？</h3>
+                        <div class="answer-section">
+                            <p>视频模型：漂移与物体恒存性失效、动作条件被忽略、生成“看似合理但违反守恒律”的物理，且误差随 rollout 时长复合放大；物理仿真器：参数不准（摩擦、接触刚度、延迟建模缺失）导致与真实世界的系统性偏差（sim-to-real gap），以及接触求解的数值不稳。前者错在“物理不真”，后者错在“参数不对”。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：为什么可微仿真在接触处难以求梯度？</h3>
+                        <div class="answer-section">
+                            <p>接触是互补约束：间隙 $&gt;0$ 时力为 0，间隙 $=0$ 时力跳变为正——力关于位置在临界点不连续，导数无定义；数值求解器还会做迭代截断与钳位，使自动微分得到的梯度为零或爆炸。工程上用软接触模型平滑化、松弛互补条件，或用“可微给初值 + 无梯度优化精修”绕过。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3：ELBO 的 KL 项过小会导致什么？为什么“重建得像”不等于“控制得对”？</h3>
+                        <div class="answer-section">
+                            <p>KL 项过小 → 后验坍塌：$q_\phi(z\mid x)\approx p(z)$，$z$ 与输入无关，解码器靠自身容量硬记数据，潜变量对下游无用。重建损失按像素平均，$16\times16$ 的杯子只占 $256/65{,}536=0.39\%$ 像素，预测错也几乎不罚；而控制恰恰依赖这些小物体的位置与接触状态。因此世界模型要加 reward/value 头、任务相关加权或对比特征，不能只看重建 PSNR。</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 4：$\gamma=0.9$、$\lambda=0.8$，$r=(1,1,1)$，$V(s_0,\dots,s_3)=(5,5.5,6,6.5)$，$s_3$ 截断。算 $\delta_0,\delta_1,\delta_2$、$\mathrm{GAE}_0$ 与 $G_0^{\lambda}$。</h3>
+                        <div class="answer-section">
+                            <p>① $\gamma\lambda=0.72$。$\delta_0=1+0.9\times5.5-5=0.95$，$\delta_1=1+0.9\times6-5.5=0.90$，$\delta_2=1+0.9\times6.5-6=0.85$。<br>
+                            ② $\mathrm{GAE}_0=0.95+0.72\times0.90+0.72^2\times0.85=0.95+0.648+0.441=2.039$。<br>
+                            ③ $G_0^{\lambda}=V(s_0)+\mathrm{GAE}_0=5+2.039=7.039$。校验：$G^{(1)}=5.95$、$G^{(2)}=6.76$、$G^{(3)}=7.4485$，$0.2(G^{(1)}+0.8G^{(2)})+0.8^2G^{(3)}=7.039$，一致。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5：单步相对误差 $\varepsilon=2\%$，按乘性独立累积。$H=20$ 时误差多少？若容差 5%，最多能信几步？</h3>
+                        <div class="answer-section">
+                            <p>① $0.98^{20}=0.6676$，误差 $1-0.6676=0.3324$，即 $33.2\%$。<br>
+                            ② $H_{5\%}=\ln0.95/\ln0.98=(-0.05129)/(-0.02020)=2.54$。取整数步验证：$0.98^2=0.9604$（误差 $3.96\%$，合格），$0.98^3=0.9412$（误差 $5.88\%$，超容差），所以<strong>最多 2 步</strong>。<br>
+                            ③ 结论：容差 5% 时不能直接照抄论文的 $H=15$–$50$；必须先在自己的数据上估 $\varepsilon$ 再定 $H$。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="conclusion"><span class="highlight">世界模型是具身智能的"复利资产"：真机数据喂养模型，模型放大成训练场、数据工厂与评测器，再反哺策略。</span>但每一环都要用真机结果校准——<strong>模型越像世界，越要警惕它悄悄替换了世界</strong>。结课项目见 <a href="14-project.html">14 · 综合实践项目</a>。</p>
+            </div>
+        </section>
+
+        <!-- UI Elements -->
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

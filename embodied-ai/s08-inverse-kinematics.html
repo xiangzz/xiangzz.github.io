@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S08 · 逆运动学</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>S08 · 逆运动学</h1>
+            <p>具身智能（Embodied AI）· 32 讲</p>
+            <strong>给定目标位置，反推关节角</strong>
+            <p class="annotation" style="margin-top:18px;font-size:.92em;"><a href="./sessions.html">← 32 讲目录</a>　·　<a href="./s07-jacobian.html">← S07</a>　·　<a href="./s09-trajectory.html">S09 →</a></p>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲目标与路线</h2>
+                <div style="display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:1 1 380px;">
+                        <p style="margin:0 0 14px 0;color:#4B5563;"><strong>为什么现在学：</strong>给定目标位置，反推关节角</p>
+                        <h3>学完你能</h3>
+                        <ul>
+                        <li>推导本臂的解析 IK</li>
+                        <li>实现阻尼最小二乘</li>
+                        <li>处理多解、限位与不可达</li>
+                        </ul>
+                        <p class="annotation">前置：第 6、7 讲　·　配套：A4 lab4</p>
+                    </div>
+                    <div style="flex:1 1 300px;">
+                        <h3>本讲路线</h3>
+                        <ol style="margin:0;padding-left:1.2em;line-height:1.95;color:#4B5563;">
+                            <li>解析 IK（一）：先算基座转角，再解平面 2…</li>
+                            <li>解析 IK（二）：$q_2$、两支解与限位过…</li>
+                            <li>数值 IK：阻尼最小二乘</li>
+                            <li>IK 的多解与“跳分支”</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>解析 IK（一）：先算基座转角，再解平面 2R</h2>
+                <p>本臂的腕关节置零后，末端位置只由 $q_1,q_2,q_3$ 决定，几何退化成一个<strong>基座偏航 + 平面两连杆</strong>问题。肩部在 $(0,0,0.95)$，肩→肘 $a=0.30$ m，肘→末端 $b=0.49$ m。第 3 章的 FK 写作：</p>
+                <div class="eq-block"><span class="eq-label">式 A4-7 · 腕关节置零时的位置 FK</span>
+$$ \begin{aligned}
+x_r &= a\sin q_2+b\cos(q_2+q_3), & z &= 0.95+a\cos q_2-b\sin(q_2+q_3)\\
+x &= x_r\cos q_1, & y &= x_r\sin q_1
+\end{aligned} $$
+                </div>
+                <p><strong>第一步：$q_1$ 只负责把臂平面转到目标方位。</strong>我们取 $r=\sqrt{x^2+y^2}\ge0$ 这一支，于是 $x_r=r$，目标在水平面的方位角就是 $q_1=\operatorname{atan2}(y,x)$（atan2 是按象限返回 $(-\pi,\pi]$ 内角度的反正切）。同时把目标压成平面坐标 $r$ 与 $dz=z-0.95$。若 $r=0$（目标在基座正上方），$q_1$ 无定义，这是本臂的一个奇异情形（雅可比降秩、该方向失去可控性）。</p>
+                <p><strong>第二步：在 $(r,dz)$ 平面里解 $q_3$。</strong>把 FK 的两式平方后相加：</p>
+                <ol>
+                    <li>$r^2=a^2\sin^2q_2+2ab\sin q_2\cos(q_2+q_3)+b^2\cos^2(q_2+q_3)$。</li>
+                    <li>$dz^2=a^2\cos^2q_2-2ab\cos q_2\sin(q_2+q_3)+b^2\sin^2(q_2+q_3)$。</li>
+                    <li>相加，$\sin^2+\cos^2$ 各自并成 1：$r^2+dz^2=a^2+b^2+2ab[\sin q_2\cos(q_2+q_3)-\cos q_2\sin(q_2+q_3)]$。</li>
+                    <li>方括号是 $\sin(q_2-(q_2+q_3))=\sin(-q_3)=-\sin q_3$，于是 $r^2+dz^2=a^2+b^2-2ab\sin q_3$。</li>
+                    <li>移项并除以 $2ab$，得到 $\sin q_3=\dfrac{a^2+b^2-r^2-dz^2}{2ab}$，记作 $s_3$。</li>
+                </ol>
+                <div class="eq-block"><span class="eq-label">式 A4-8 · 肘角的正弦</span>
+$$ s_3=\frac{a^2+b^2-r^2-dz^2}{2ab},\qquad q_3=\arcsin s_3\ \text{或}\ \pi-\arcsin s_3 $$
+                </div>
+                <p>先说结论：$\sin$ 相同的两个角对应肘的两支解，第 14 页展开。用 $q=0$（第 3 页热身 3）自检：$r=0.49$、$dz=0.30$，分子 $0.09+0.2401-0.2401-0.09=0$，所以 $s_3=0$、$q_3=0$，与零位一致。若 $|s_3|&gt;1$，目标不在可达圆环内（太远或太近），直接判“不可达”。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>解析 IK（二）：$q_2$、两支解与限位过滤</h2>
+                <p>$q_3$ 已知后，$q_2$ 由“目标方向角减去上臂与目标的夹角”得到。在 $(r,dz)$ 平面里，目标方向相对 $+z$ 轴的角度是 $\theta=\operatorname{atan2}(r,dz)$。把目标向量投影到上臂方向：平行分量是 $a-b\sin q_3$，垂直分量是 $b\cos q_3$，所以上臂与目标连线的夹角 $\beta$ 满足 $\tan\beta=\dfrac{b\cos q_3}{a-b\sin q_3}$，即 $\beta=\operatorname{atan2}(b\cos q_3,\ a-b\sin q_3)$。两者相减：</p>
+                <div class="eq-block"><span class="eq-label">式 A4-9 · 肩角</span>
+$$ q_2=\operatorname{atan2}(r,dz)-\operatorname{atan2}\!\big(b\cos q_3,\ a-b\sin q_3\big) $$
+                </div>
+                <p>用 $q=0$ 验算：$q_3=0$，第一项 $\operatorname{atan2}(0.49,0.30)=58.5^\circ$，第二项 $\operatorname{atan2}(0.49,0.30)=58.5^\circ$，相减得 $q_2=0$。</p>
+                <p><strong>两支解</strong>：$\sin q_3=s_3$ 在 $[-\pi,\pi]$ 内有两个根，$q_3=\arcsin s_3$ 与 $q_3=\pi-\arcsin s_3$（再按 $2\pi$ 周期包到 $[-\pi,\pi]$）。它们对应“肘向左弯”和“肘向右弯”，末端位置完全相同。每个 $q_3$ 代回式 A4-9 得到一个 $q_2$，所以平面 2R 最多两组解；加上基座 $q_1$ 的 $2\pi$ 周期性，同一末端会有多组关节角。</p>
+                <p><strong>必须过滤</strong>：本臂 j2 限位 $\pm100.3^\circ$（约 $\pm1.75$ rad），j3 限位 $\pm149.0^\circ$（约 $\pm2.60$ rad），取自 <code>model.jnt_range</code>（全表见第 19 页）。超出限位的解在仿真里会被关节限位挡住，在真机上会撞硬限位。代码里先检查 $|s_3|\le1$，再对两支解逐一检查 $q_2,q_3$，最后按“离种子最近”选一支（种子：上一拍的解或给定的初值，下一页解释为什么）。</p>
+                <pre><code class="language-python">def ik_analytic_2r(target, seed, a=0.30, b=0.49, shoulder_z=0.95):
+    x, y, z = target
+    q1 = np.arctan2(y, x)
+    r, dz = np.hypot(x, y), z - shoulder_z
+    s3 = (a*a + b*b - r*r - dz*dz) / (2*a*b)
+    if abs(s3) &gt; 1: return None                    # 不可达
+    cands = []
+    for q3 in (np.arcsin(s3), np.pi - np.arcsin(s3)):
+        q3 = (q3 + np.pi) % (2*np.pi) - np.pi      # 包到 [-pi, pi]
+        q2 = np.arctan2(r, dz) - np.arctan2(b*np.cos(q3), a - b*np.sin(q3))
+        q2 = (q2 + np.pi) % (2*np.pi) - np.pi
+        if -1.75 &lt;= q2 &lt;= 1.75 and -2.60 &lt;= q3 &lt;= 2.60:
+            cands.append(np.array([q1, q2, q3, 0.0, 0.0, 0.0]))
+    if not cands: return None                       # 两支都越限
+    return min(cands, key=lambda q: np.linalg.norm(q[:3] - np.asarray(seed)[:3]))</code></pre>
+                <p><strong>精度</strong>：公式是闭式的，误差只来自双精度浮点。目标 $(0.35,-0.15,0.95)$ 解出 $q=[-0.4049,-0.0223,0.6810]$，代回 FK 的残差为 $3.4\times10^{-16}$ m；单次求解 0.1–0.3 ms。这就是“解析法快而准”的来源——但前提是几何已知、腕关节置零。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>数值 IK：阻尼最小二乘</h2>
+                <p>当几何不标准、有 6 个关节、或要加约束时，解析式不再适用。数值 IK 把“求 $q$ 使 $\mathrm{FK}(q)=x_d$”变成迭代：当前误差 $e=x_d-\mathrm{FK}(q)$（此处 $e$ 是三维末端误差，区别于关节误差），雅可比 $J=\partial p/\partial q$ 把关节速度映射到末端速度，于是想解 $J\,dq=e$。</p>
+                <p>但 $J$ 是 $3\times n$（位置只有 3 维，关节有 6 个），方程数少于未知数，解不唯一。取最小范数解 $dq=J^{\mathsf T}(JJ^{\mathsf T})^{-1}e$ 还不够：在奇异位形附近 $JJ^{\mathsf T}$ 接近不可逆，$dq$ 会爆炸。加一个阻尼项 $\lambda^2I$（$\lambda>0$ 是阻尼系数），就是阻尼最小二乘（damped least squares, DLS）：</p>
+                <div class="eq-block"><span class="eq-label">式 A4-10 · 阻尼最小二乘（DLS）</span>
+$$ dq=J^{\mathsf T}\left(JJ^{\mathsf T}+\lambda^2I\right)^{-1}e,\qquad J=\frac{\partial p}{\partial q} $$
+                </div>
+                <p>这个公式不是凭空来的：它等价于最小化 $\|J\,dq-e\|^2+\lambda^2\|dq\|^2$——第一项要求“误差小”，第二项要求“步子小”。对 $dq$ 求导并令其为零，得 $J^{\mathsf T}J\,dq+\lambda^2dq=J^{\mathsf T}e$；用矩阵恒等式 $(J^{\mathsf T}J+\lambda^2I)^{-1}J^{\mathsf T}=J^{\mathsf T}(JJ^{\mathsf T}+\lambda^2I)^{-1}$ 整理，就是式 A4-10。本臂位置 IK 只动 j1–j3，所以代码里取 $J$ 的前 3 列，$J$ 是 $3\times3$，$I$ 是单位矩阵 $I_3$（不是第 7 页的折算惯量）；公式对一般的 $3\times n$ 同样成立。$\lambda$ 的作用是<strong>用精度换稳定</strong>：$\lambda$ 太小，奇异附近 $dq$ 仍然很大；$\lambda$ 太大，每一步都被压短，收敛慢，残差也降不到零。本课取 $\lambda=0.05$（即 $\lambda^2=0.0025$）。</p>
+                <pre><code class="language-python">jp = np.zeros((3, model.nv)); jr = np.zeros((3, model.nv))
+# mj_jacSite：算末端 site 的位置雅可比 jp 与姿态雅可比 jr（各 3×nv）
+mujoco.mj_jacSite(model, data, jp, jr, ee)
+J = jp[:, :3]                                  # 只解 j1-j3
+e = np.asarray(target) - data.site_xpos[ee]
+# np.linalg.solve 解线性方程组 (J Jᵀ + λ²I) dq = e
+dq = J.T @ np.linalg.solve(J @ J.T + 0.05**2 * np.eye(3), e)
+q[:3] = np.clip(q[:3] + dq, lo[:3], hi[:3])    # 每步都限位</code></pre>
+                <p>循环 200 次、步长 1.0、停止阈值 $10^{-4}$ m，实测残差 $10^{-5}$ m 量级（各目标 1.1–9.4$\times10^{-5}$ m），单次 0.08–0.26 ms。它不需要“腕关节置零”的几何假设，也能在每一步把关节角夹回限位内，代价是只保证局部收敛，结果依赖种子。</p>
+                <table>
+                    <thead><tr><th>方法</th><th>残差</th><th>单次耗时</th><th>适用</th></tr></thead>
+                    <tbody>
+                        <tr><td>解析 2R + 偏航</td><td>$10^{-16}$ m</td><td>0.1–0.3 ms</td><td>腕置零、几何已知、要全部解</td></tr>
+                        <tr><td>数值 DLS</td><td>$10^{-5}$ m</td><td>0.08–0.26 ms</td><td>一般模型、带限位、局部收敛</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>不要用“迭代到不动”当收敛判据</strong>：在奇异附近 $dq$ 很小但误差很大，看起来“收敛了”，其实卡住了。必须同时看残差 $\|e\|$ 和迭代次数；两者任一不满足就返回失败，交给上层重选种子或重规划。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>IK 的多解与“跳分支”</h2>
+                <p>同一个末端位置通常有两组关节角。以 $(0.35,-0.15,0.95)$ 为例，用式 A4-8、A4-9 算出的两支解都精确到达目标：</p>
+                <table>
+                    <thead><tr><th>分支</th><th>$q_1,q_2,q_3$（rad）</th><th>FK 残差</th><th>限位检查</th></tr></thead>
+                    <tbody>
+                        <tr><td>A（肘向前）</td><td>$[-0.4049,\ -0.0223,\ 0.6810]$</td><td>$3.4\times10^{-16}$ m</td><td>j2 $-1.3^\circ$、j3 $39.0^\circ$，通过</td></tr>
+                        <tr><td>B（肘向后）</td><td>$[-0.4049,\ -3.1193,\ 2.4606]$</td><td>$1.7\times10^{-16}$ m</td><td>j2 $-178.7^\circ$，超出 $\pm100.3^\circ$，拒绝</td></tr>
+                    </tbody>
+                </table>
+                <p>分支 B 的 $q_3=141.0^\circ$ 其实还在 j3 的 $\pm149.0^\circ$ 内，真正否决它的是 j2：$-178.7^\circ$ 远超 $\pm100.3^\circ$。如果代码只算 $q_3=\arcsin s_3$、不检查限位，或者随机挑一支，控制器就会命令 j2 从约 $0^\circ$ 转到 $-178.7^\circ$——在真机上这是一次穿过整个工作空间的猛甩，可能撞限位、扯线缆。</p>
+                <p><strong>为什么会“跳分支”？</strong>两支解在 $s_3=\pm1$ 处合并：$s_3\to1$ 时 $\arcsin s_3\to\pi/2$，而 $\pi-\arcsin s_3$ 也趋于 $\pi/2$。目标接近“完全伸直”（本臂最大半径 0.790 m，见 A3 参数页）时，$\arcsin$ 的导数 $1/\sqrt{1-s_3^2}$ 趋于无穷，目标毫米级的变化就能让 $q_3$ 大幅跳变；数值误差还可能让求解器在两个几乎重合的根之间来回选。表现就是：末端只动了一点，$q_d$ 突然跳了几十度，力矩瞬间饱和。</p>
+                <p><strong>工程做法</strong>：① 先按关节限位过滤，不可达就返回失败；② 在剩余解里选<strong>离当前 $q$（种子）最近</strong>的一组，保持连续性；③ 对 $q_d$ 做速率限制，单周期跳变超过阈值就停；④ 接近工作空间边界时降速，或改用笛卡尔直线 + 数值 IK 并监控条件数（条件数越大，矩阵越接近奇异）。多解不是 bug，是几何事实；跳过“选解”这一步才是 bug。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则回到对应页重读。12 条覆盖接口、回路、PD、重力、轨迹、IK 与安全。</p>
+                <ol>
+                    <li>我能说出位置、速度、力矩三种接口各给执行器什么量，以及为什么本模型的 <code>motor</code> 必须自己补重力。<strong>（第 4 页）</strong></li>
+                    <li>我能画出“$q_{\text{des}}\to$ PD $\to\tau\to$ 动力学 $\to q$”的回路，并区分采样周期（0.002 s）与控制周期。<strong>（第 5 页）</strong></li>
+                    <li>我能用弹簧/阻尼解释 P 与 D，并说出 $k_p$、$k_d$ 的量纲。<strong>（第 6 页）</strong></li>
+                    <li>我能从 $m\ddot e+k_d\dot e+k_pe=0$ 推出 $\zeta=\dfrac{k_d}{2\sqrt{k_pm}}$，并算出 $k_p=80,m=1.2$ 时 $\zeta=1$ 需要 $k_d\approx19.6$。<strong>（第 7 页）</strong></li>
+                    <li>我能写出 $\tau=k_pe+k_d\dot e+g(q)$，并解释 <code>qfrc_bias</code> 为什么含科氏项、低速时能否当重力用。<strong>（第 8 页）</strong></li>
+                    <li>我能默写 20 行控制循环，并说清“先读 $q$、再算 $\tau$、先写 <code>ctrl</code>、再 <code>mj_step</code>”的顺序。<strong>（第 9 页）</strong></li>
+                    <li>我能用 2% 带定义稳定时间、超调、稳态误差，并解释 $k_p=320$ 为什么反而比 80 慢。<strong>（第 10 页）</strong></li>
+                    <li>我能说出线性插值在端点造成速度跳变/加速度冲激，并写出五次多项式的 6 个边界条件。<strong>（第 11 页）</strong></li>
+                    <li>我能从 FK 平方相加推出 $s_3$，再写出 $q_2$，并说出两支解与限位过滤。<strong>（第 13–14 页）</strong></li>
+                    <li>我能写出 DLS 公式，解释 $\lambda$ 过大/过小分别怎样，并对比解析法与数值法的残差与适用场景。<strong>（第 15 页）</strong></li>
+                    <li>我能解释为什么同一末端有多组 $q$、为什么会“跳分支”，以及种子/限位/速率限制各自防什么。<strong>（第 16 页）</strong></li>
+                    <li>我能说出至少四层安全措施（力矩、速度、限位、watchdog、软启动），并知道真机卸力前要先重力保持或抱闸。<strong>（第 19 页）</strong></li>
+                </ol>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，做下一页的 5 道题；做错 2 道以上，回到清单里对应的两条重读，不要直接开始调参。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>自测题与本章结论</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：手推 IK 的 $q_2$</h3>
+                        <p>目标 $(0.30,0.10,1.05)$，已知 $q_1=0.3218$ rad、$q_3=0.8460$ rad。求 $r$、$dz$、$s_3$，再用式 A4-9 算 $q_2$，并与“$q=[0.3218,-0.5092,0.8460]$”对照。</p>
+                        <div class="answer-section">
+                            <p>① $r=\sqrt{0.30^2+0.10^2}=\sqrt{0.10}=0.3162$ m；$dz=1.05-0.95=0.10$ m。</p>
+                            <p>② 分母 $2ab=2\times0.30\times0.49=0.294$；分子 $a^2+b^2-r^2-dz^2=0.09+0.2401-0.10-0.01=0.2201$；$s_3=0.2201/0.294=0.7486$。</p>
+                            <p>③ $\cos q_3=\cos0.8460=0.6626$，$\sin q_3=0.7490$；$b\cos q_3=0.49\times0.6626=0.3247$，$a-b\sin q_3=0.30-0.49\times0.7490=-0.0670$。</p>
+                            <p>④ $\operatorname{atan2}(r,dz)=\operatorname{atan2}(0.3162,0.10)=1.264$ rad（$72.4^\circ$）；$\operatorname{atan2}(0.3247,-0.0670)=1.774$ rad（$101.7^\circ$）。</p>
+                            <p>⑤ $q_2=1.264-1.774=-0.510$ rad $\approx-0.509$ rad（$-29.2^\circ$），与给定值一致（末位差来自中间四舍五入）。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：算 $k_d$ 使 $\zeta=1$</h3>
+                        <p>取 $m=1.2$、$k_p=80$、$k_d=8$。求当前 $\zeta$；若要把 $\zeta$ 提到 1，$k_d$ 应为多少？若 $k_p$ 改成 320，临界阻尼的 $k_d$ 又是多少？</p>
+                        <div class="answer-section">
+                            <p>① $\zeta=\dfrac{k_d}{2\sqrt{k_pm}}=\dfrac{8}{2\sqrt{80\times1.2}}=\dfrac{8}{2\sqrt{96}}=\dfrac{8}{19.596}=0.408\approx0.41$。</p>
+                            <p>② $\zeta=1$ 时 $k_d=2\sqrt{k_pm}=2\sqrt{96}=19.596\approx19.6\ \text{N·m·s/rad}$。</p>
+                            <p>③ $k_p=320$ 时 $k_d=2\sqrt{320\times1.2}=2\sqrt{384}=2\times19.596=39.2\ \text{N·m·s/rad}$；本课用 32，$\zeta=32/39.2=0.816$，接近临界但仍欠阻尼。</p>
+                            <p>④ 注意：这只是选初值。$k_p=320$ 的实测峰值力矩已经顶到 80 N·m，$\zeta$ 再接近 1 也救不了饱和；先看执行器上限，再谈阻尼比。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3：判断哪段代码错了</h3>
+                        <p>下面三行各自错在哪？给出修正。</p>
+                        <pre><code class="language-python">data.ctrl[:] = q_des
+tau = kp * (q_des - q) - kd * qd - data.qfrc_bias[:6]
+q3 = np.arcsin(s3)          # 只算这一支，没有检查 s3</code></pre>
+                        <div class="answer-section">
+                            <p>① 第一行：<code>motor</code> 执行器的 <code>ctrl</code> 是<strong>力矩</strong>，不是角度。把 <code>q_des</code> 直接写进去，等于给了一个数值上等于角度的力矩。修正：先用 PD + 重力算出 <code>tau</code>，再写 <code>data.ctrl[:] = np.clip(tau, lo, hi)</code>。</p>
+                            <p>② 第二行：重力项符号反了。<code>qfrc_bias</code> 应该<strong>加</strong>，不是减；减号等于把重力补偿了两遍，静差更大。修正：<code>tau = kp*(q_des-q) + kd*(0-qd) + data.qfrc_bias[:6]</code>。</p>
+                            <p>③ 第三行：没检查 $|s_3|\le1$，不可达时 <code>arcsin</code> 返回 <code>nan</code>；也没算第二支 $q_3=\pi-\arcsin s_3$，更没做限位过滤和种子选择。修正：先判 $|s_3|&gt;1$ 返回 <code>None</code>，再遍历两支、包到 $[-\pi,\pi]$、按 j2/j3 限位过滤，最后选离种子最近的一组。</p>
+                            <p>④ 三行分别对应本章三个高频错误：<strong>接口量纲、重力符号、多解/不可达</strong>。调试时按这个顺序查，比调增益有效。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 4：给跟踪误差选前馈</h3>
+                        <p>五次多项式跟踪的 RMSE 是 0.78°（有重力补偿）。现在想把误差再降一个量级，四个方案：A. 把 $k_p$ 从 80 提到 320；B. 增加 $M(q)\ddot q_d+C(q,\dot q)\dot q$ 前馈；C. 把 $k_d$ 加倍；D. 把 $T$ 从 1.5 s 缩短一半。选哪个？说明其余三个为什么不行。</p>
+                        <div class="answer-section">
+                            <p><strong>选 B。</strong>当前前馈只有 $g(q)$，运动所需的惯性力矩 $M\ddot q_d$ 与科氏力矩 $C\dot q$ 全靠 PD 误差“现场生成”；把这两项前馈进去，PD 只需修正模型误差，跟踪误差会显著下降（本章未测这个新数字，不虚构）。</p>
+                            <p>A 不行：$k_p=320$ 的阶跃峰值已经顶到 80 N·m 饱和，稳定时间反而从 276 ms 变成 372 ms；跟踪时饱和会让误差更大。</p>
+                            <p>C 不行：$k_d$ 只增加阻尼，减少振荡，不提供稳态/惯性前馈；加倍还会让响应变迟钝，误差不会降一个量级。</p>
+                            <p>D 不行：$T$ 缩短意味着同样的角度变化需要更大加速度，$M\ddot q_d$ 更大，而前馈仍然只有重力，误差只会变大。</p>
+                            <p>一句话：<strong>PD 负责“修正”，前馈负责“预测”</strong>；想让跟踪误差小，先补全前馈，而不是把反馈增益拉爆。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5：多解、跳分支与工作空间</h3>
+                        <p>目标 $(0.35,-0.15,0.95)$ 的解析 IK 有两支解 A、B（见第 16 页）。1）为什么不能随机选一支？2）如果目标沿 $+x$ 方向移到半径超过 0.790 m，会发生什么？3）为什么关节空间直线插值不能让末端走直线？</p>
+                        <div class="answer-section">
+                            <p>1）两支都精确到达同一位置，但 B 的 $q_2=-178.7^\circ$ 超出 j2 的 $\pm100.3^\circ$。随机选可能命令关节穿过整个工作空间猛甩，撞限位或扯线缆；即使都在限位内，突然换支也会让 $q_d$ 跳变、力矩饱和。正确做法：限位过滤 + 选离当前种子最近的解 + 速率限制。</p>
+                            <p>2）本臂最大半径 0.790 m。超过后 $s_3=(a^2+b^2-r^2-dz^2)/(2ab)$ 会小于 $-1$，$\arcsin$ 无实数解，解析 IK 返回“不可达”；数值 DLS 则会发现残差降不下去，或在奇异附近给出很大的 $dq$。控制器应报错/停住，而不是继续追一个到不了的目标。</p>
+                            <p>3）因为 FK 是非线性的：$x=a\sin q_2+b\cos(q_2+q_3)$ 等式中 $q$ 与 $x$ 不是线性关系。让 $q(t)$ 走直线，$x(t)$ 自然是曲线；要让 $x(t)$ 走直线，必须每个周期解 IK 得到非线性的 $q_d(t)$，并承担奇异附近关节速度变大的代价。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="conclusion"><span class="highlight">本章三个必须内化的心智模型：</span>① <strong>接口决定你写什么</strong>——<code>motor</code> 收力矩，位置/速度接口把内环交给驱动器；② <strong>PD 是弹簧 + 阻尼，重力前馈消静差</strong>，轨迹要位置/速度/加速度连续，否则力矩会冲击；③ <strong>IK 是多解的几何问题</strong>——解析法快而准但依赖几何，数值法稳而近似但依赖种子，选解必须限位 + 最近种子 + 速率限制。下一章 <a href="arm-5-tasks.html">《从运动到任务：抓取与放置》</a> 把 PD、轨迹、IK 串成状态机；接触与力控在第 9 章展开。</p>
+            </div>
+        </section>
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

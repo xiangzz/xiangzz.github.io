@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>A5 · 从运动到任务：抓取与放置</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>A5 · 从运动到任务：抓取与放置</h1>
+            <p>具身智能（Embodied AI）· 机械臂主线</p>
+            <strong>任务是“位姿序列 + 事件 + 失败处理”：把 10/10 的抓取-放置跑成可解释、可评测的流程</strong>
+        </section>
+
+        <!-- 1 本章定位 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="本章定位">本章定位：会控关节，不等于会做任务</h2>
+                <div class="intro-block">
+                    <p>上一章你能让机械臂<strong>到达一个位姿</strong>、跟踪一条轨迹；这一章要让它<strong>改变物体的状态</strong>。这两件事之间隔着一层任务逻辑：先去哪、什么时候闭合、怎么知道成功了、失败了怎么办。</p>
+                    <p>本章把“运动”升级为“任务”，并用一台 6 轴臂完成抓取-放置。做完你能：写一个六阶段状态机（状态机 = 若干个离散阶段 + 阶段之间按条件转移，例如“到位”“超时”）、解释抓取位姿与抓取高度、判断纯位置控制在接触时为什么会出事、读懂视觉标定误差，最后说清“为什么还需要学习”。</p>
+                </div>
+                <table>
+                    <thead><tr><th>问题</th><th>运动控制（上一章）</th><th>任务（本章）</th></tr></thead>
+                    <tbody>
+                        <tr><td>目标</td><td>到达给定位姿、跟踪给定轨迹</td><td>把物体从初始位置搬到目标位置</td></tr>
+                        <tr><td>成功由谁判定</td><td>控制器自己：末端误差小于阈值</td><td>外部判据：物体的最终位姿满足要求</td></tr>
+                        <tr><td>典型失败</td><td>超调、力矩饱和、奇异、跟踪滞后</td><td>抓空、滑落、碰撞、超时、放偏</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>一句话定义</strong>：任务是<strong>带事件与失败分支的位姿序列</strong>。位姿序列由运动控制执行；事件决定“什么时候算抓住/放开”；失败分支决定“抓空了之后怎么办”。三者缺一，脚本就只是一段会动的演示。</p>
+                <p>本章的所有数字都来自同一台仿真臂：桌面 $z=0.75$ m、物块 4 cm、末端 site 名 <code>ee</code>、关节力矩上限 $80/80/80/20/20/20$ N·m。先把这一套跑通，再谈真实夹爪与学习。</p>
+            </div>
+        </section>
+
+        <!-- 2 学之前 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学这一章之前：你需要什么</h2>
+                <div class="intro-block">
+                    <p>本章只依赖下面 3 项前置，全部在前面章节出现过。第 3 项“齐次变换”如果忘了，热身 1 会带你算一遍；做不出来就先回第 3 章补 15 分钟，否则抓取位姿与视觉链会“每个字都认识、连起来看不懂”。</p>
+                </div>
+                <table>
+                    <thead><tr><th>前置知识</th><th>具体到能做什么</th><th>在哪补</th><th>本章哪里会用到</th></tr></thead>
+                    <tbody>
+                        <tr>
+                            <td>平面 2R 逆运动学</td>
+                            <td>给定末端 $(x,y,z)$，能写出 $q_1=\arctan2(y,x)$，并用肩高 $0.95$ m、上臂 $0.30$ m、前臂 $0.49$ m 判断是否可达</td>
+                            <td><a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a>的 IK 页；上一章的解析 IK 代码</td>
+                            <td>状态机每个阶段的目标位姿；抓取高度 $0.78$ m 的可达性检查</td>
+                        </tr>
+                        <tr>
+                            <td>PD + 重力补偿与力矩上限</td>
+                            <td>能写出 $\tau=k_p(q_d-q)+k_d(0-\dot q)+g$，并说出腕关节力矩上限只有 $20$ N·m</td>
+                            <td><a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a>的计算力矩控制页；上一章的控制代码</td>
+                            <td>六段位姿的执行；纯位置控制接触受力的估算</td>
+                        </tr>
+                        <tr>
+                            <td>齐次变换与坐标系链</td>
+                            <td>能把“先转再移”写成 $4\times4$ 矩阵相乘，并读出 ${}^{a}T_{b}$ 的上下标方向</td>
+                            <td><a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a>的 SE(3) 页</td>
+                            <td>视觉的像素→相机→基座变换链；eye-in-hand 与 eye-to-hand 的区别</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <h3>热身自测（3 题，5 分钟；答不出就看对应章节）</h3>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>热身 1：目标点在不在工作空间里</h3>
+                        <p>抓取目标 $(0.30,-0.10,0.78)$ m，肩部在 $(0,0,0.95)$ m。求 $q_1$、到肩部的平面半径 $r$ 与三维距离 $d$；判断是否在最大半径 $0.790$ m 的工作空间内。</p>
+                        <div class="answer-section">
+                            <p>① $q_1=\arctan2(-0.10,0.30)=-0.3217$ rad $=-18.4^\circ$。</p>
+                            <p>② $r=\sqrt{0.30^2+(-0.10)^2}=\sqrt{0.10}=0.316$ m。</p>
+                            <p>③ 肩到目标的竖直差 $dz=0.78-0.95=-0.17$ m，所以 $d=\sqrt{0.316^2+0.17^2}=\sqrt{0.1289}=0.359$ m。</p>
+                            <p>④ $0.359\ \text{m}&lt;0.790\ \text{m}$，可达；桌面高度处可达半径是 $0.774$ m，也远大于 $0.316$ m。结论：这个点在安全区域内，不会因为超出工作空间而失败。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 2：事件没触发会怎样</h3>
+                        <p>状态机在“下探”阶段等待“末端距物块 $&lt;3$ cm”才打开吸附（吸附 = 吸盘抽真空把物块吸住）。如果传感器一直没触发，但代码没有超时分支，会发生什么？</p>
+                        <div class="answer-section">
+                            <p>下探阶段会一直停在该阶段（或按固定时长结束后直接进入抬起），两种情况都糟：前者永远不到终点，后者会在<strong>没吸住</strong>的情况下抬起。之后“移位”会把空气搬到目标点，最终成功判据读到物块仍在原位，任务失败。</p>
+                            <p>正确做法：每个阶段都有<strong>超时</strong>与<strong>后置条件</strong>。下探超时或吸附后物块没有跟随末端，就进入失败分支（重试、换抓取、请求人类），而不是继续往下执行。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 3：腕关节能承受多大末端力</h3>
+                        <p>腕部最弱关节的力矩上限 $20$ N·m，前臂（肘到末端）力臂约 $0.49$ m。用这两个数做保守估算：末端沿垂直力臂方向最多能施加多大的静力？</p>
+                        <div class="answer-section">
+                            <p>力矩 $=$ 力 $\times$ 力臂，所以 $F_{max}=20/0.49=40.8$ N。超过这个量级，关节先饱和，控制器再“用力”也推不动；如果是硬接触，物体或关节可能先坏。</p>
+                            <p>这是一个<strong>保守下界</strong>：真实腕关节到末端的力臂比 $0.49$ m 短，允许的末端力更大；但作为数量级估算，$41$ N 足够提醒你“接触力很快就会到几十牛”。后面讲纯位置控制时还会用到这个数。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning"><strong>如果热身 3 题错 2 题以上</strong>：先回 <a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a> 补 IK、力矩与齐次变换，再回来。本章不会重复推导这些公式，只会用它们做任务决策。</p>
+            </div>
+        </section>
+
+        <!-- 3 任务规格 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>任务规格：输入、输出与成功判据</h2>
+                <div class="intro-block">
+                    <p>“把物块抓起来放到目标点”不是规格，只是一句愿望。可执行的任务规格必须写清三件事：<strong>给什么、产出什么、谁来判定成功</strong>。本章的抓取-放置把这三件事固定下来，后面的状态机才有唯一的验收标准。</p>
+                </div>
+                <table>
+                    <thead><tr><th>项目</th><th>本课设定</th><th>为什么这样定</th></tr></thead>
+                    <tbody>
+                        <tr><td>输入</td><td>物块初始中心 $(c_x,c_y)$（桌面上随机）、放置点 $(d_x,d_y)$；物块 4 cm、质量 $0.05$ kg</td><td>只随机平面位置，先隔离“感知/抓取”变量；高度由桌面与物块尺寸决定</td></tr>
+                        <tr><td>输出</td><td>六段末端位姿序列、吸附/释放两个事件、物块最终位姿</td><td>任务输出不是关节轨迹，而是“物体被搬到了哪里”</td></tr>
+                        <tr><td>成功判据</td><td>物块水平误差 $&lt;3$ cm，且物块落到 $z\approx0.77$ m（桌面；$0.75+0.02$，半高 $0.02$ m）</td><td>只看末端“到了”会骗人：可能抓空、可能还举在半空</td></tr>
+                        <tr><td>本课结果</td><td>MuJoCo 仿真、无感知噪声、吸盘吸附按运动学跟随（不建模接触力）的条件下：10 个随机初始/放置位置，<strong>10/10 成功</strong>；同条件下一次示例的最终误差 $0.3$ cm</td><td>先证明流程可跑通；10 次的统计含义见评测页</td></tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">式 A5-1 · 成功判据</span>
+                    $$ e_{xy}=\sqrt{(x_c-x_d)^2+(y_c-y_d)^2},\qquad
+                    \text{成功}\iff e_{xy}&lt;0.03\ \text{m}\ \wedge\ z_c\approx0.77\ \text{m} $$
+                </div>
+                <p>两个条件缺一不可。<strong>只有 $e_{xy}$</strong>：物块可能还在吸盘上、悬在目标上方，水平投影却正好在目标点；<strong>只有 $z_c$</strong>：物块可能落在桌面上但离目标很远。$z\approx0.77$ m 的含义是“物块中心回到桌面静置高度”，不是“被举在 $0.94$ m 的搬运高度”。</p>
+                <p class="warning"><strong>成功必须由外部测量判定</strong>：读物块的 $q_{\text{pos}}$，不要读末端 site 的误差。末端“到位”只说明机械臂走完了轨迹，不说明物体跟着走了。真实系统里这个“外部测量”就是相机、称重、光电传感器或人工确认。</p>
+            </div>
+        </section>
+
+        <!-- 4 状态机 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>六个阶段的状态机：位姿序列 + 两个事件</h2>
+                <p>把任务拆成<strong>六个运动阶段</strong>和<strong>两个离散事件</strong>。阶段负责“走到哪”，事件负责“什么时候改变夹持状态”。合起来是七步执行序列：接近 → 下探 → <strong>吸附</strong> → 抬起 → 移位 → 放下 → <strong>释放</strong>。</p>
+                <p>代码里只有 6 个 <code>stages</code>，因为“吸附”不是一段新的位姿，而是下探阶段内触发的离散事件；“释放”与第 6 段“退回”合并。把事件画成独立状态也可以，但会多出一个没有新位姿的“吸附中”节点——状态机的节点应该由“位姿/离散模式”定义，而不是由动作名字定义。</p>
+                <pre><code class="language-text">                  ┌────────────── 失败：超时/不可达/物块未跟随 ──────────────┐
+                  ▼                                                      │
+[1 接近 0.88] ──▶ [2 下探 0.78] ──|ee-cube| &lt; 3 cm──▶ (吸附 ON) ──▶ [3 抬起 0.94]
+                                                              │
+                                                              ▼
+                                                    [4 移位 (dx,dy,0.94)]
+                                                              │
+                                                              ▼
+                                                    [5 放下 0.80] ──▶ (释放 OFF) ──▶ [6 退回 0.92]</code></pre>
+                <table>
+                    <thead><tr><th>阶段</th><th>目标 $(x,y,z)$ / m</th><th>时长 / s</th><th>事件与监控</th></tr></thead>
+                    <tbody>
+                        <tr><td>1 接近</td><td>$(c_x,c_y,0.88)$</td><td>0.8</td><td>到位监控；IK 无解则失败</td></tr>
+                        <tr><td>2 下探</td><td>$(c_x,c_y,0.78)$</td><td>0.6</td><td>距目标 $&lt;3$ cm 时吸附 ON</td></tr>
+                        <tr><td>3 抬起</td><td>$(c_x,c_y,0.94)$</td><td>0.8</td><td>保持吸附；检查物块跟随</td></tr>
+                        <tr><td>4 移位</td><td>$(d_x,d_y,0.94)$</td><td>1.0</td><td>保持吸附；路径不碰桌面</td></tr>
+                        <tr><td>5 放下</td><td>$(d_x,d_y,0.80)$</td><td>0.6</td><td>保持吸附；下降到释放高度</td></tr>
+                        <tr><td>6 释放</td><td>$(d_x,d_y,0.92)$</td><td>0.5</td><td>吸附 OFF，退回安全高度</td></tr>
+                    </tbody>
+                </table>
+                <p>为什么先抬到 $0.94$ m 再平移？物块顶面在 $0.75+0.04=0.79$ m，$0.94$ m 比它高 $0.15$ m，横向移动时不会蹭到物块或桌面。$0.88$ 与 $0.92$ 同理，只要求高于物块顶面 $0.79$ m（$0.88$ 比抓取点高 $0.10$ m，下一页再解释）。<strong>放下到 $0.80$ m 再释放</strong>，留出厘米级余量，避免把物块压进桌面；松手后物块落到 $0.77$ m 的静置高度，正好对应成功判据。</p>
+                <p>六段时长相加 $0.8+0.6+0.8+1.0+0.6+0.5=4.3$ s；再加释放后 $0.5$ s 静置，单次任务约 $4.8$ s。这个数是后面“周期时间”指标的来源。</p>
+            </div>
+        </section>
+
+        <!-- 5 stages 代码 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>把状态机写成代码：stages 与吸附事件</h2>
+                <p>状态机不需要框架，一个列表加一个循环就够了。<strong>阶段表</strong>只描述位姿与时长；<strong>事件</strong>在循环里检测，改变 <code>suction</code> 与物块偏移。这样任务逻辑与控制器解耦：换一个抓取点，只改参数，不改循环。</p>
+                <pre><code class="language-python"># adr / dadr：物块 free joint 在 qpos / qvel 中的起始下标
+stages = [
+    ("接近", (cx, cy, 0.88), 0.8),
+    ("下探", (cx, cy, 0.78), 0.6),
+    ("抬起", (cx, cy, 0.94), 0.8),
+    ("移位", (dx, dy, 0.94), 1.0),
+    ("放下", (dx, dy, 0.80), 0.6),
+    ("释放", (dx, dy, 0.92), 0.5),
+]
+
+suction, offset = False, None
+for name, target, dur in stages:
+    if name == "释放":
+        suction = False                    # 先断开吸附，再抬升；顺序反了会把物块带起来
+    q = ik_analytic_2r(target, q)          # 只解 j1–j3，腕关节保持零位
+    if q is None:
+        raise RuntimeError(f"{name}: 目标不可达")
+    for _ in range(int(dur / model.opt.timestep)):
+        # KP/KD 取 A4 增益的 2 倍（抓取需要更硬的跟踪）；末位 True = 加 qfrc_bias 做重力补偿
+        data.ctrl[:] = pd_torque(model, data, data.qpos[:6], data.qvel[:6],
+                                 q, np.zeros(6), KP, KD, True)
+        mujoco.mj_step(model, data)
+
+        # 事件 1：下探到位，吸附；记录物块相对末端的固定偏移
+        if name == "下探" and np.linalg.norm(data.site_xpos[ee] - target) &lt; 0.03:
+            if not suction:
+                suction = True
+                offset = data.qpos[adr:adr + 3] - data.site_xpos[ee]
+
+        # 吸附后：物块位姿 = 末端位姿 + 常数偏移，速度置零
+        if suction:
+            data.qpos[adr:adr + 3] = data.site_xpos[ee] + offset
+            data.qvel[dadr:dadr + 6] = 0</code></pre>
+                <p><strong>运行入口</strong>（与上面的片段是同一份逻辑，<code>arm/lab5_pick.py</code>）：</p>
+                <pre><code class="language-bash">cd arm
+python lab5_pick.py --cube 0.30 -0.10 --drop 0.26 0.12 --viewer   # 看全过程
+python lab5_pick.py --cube 0.30 -0.10 --drop 0.26 0.12            # 无窗口，打印成功/失败</code></pre>
+                <p class="annotation">成功判据同时检查水平误差 $&lt;3$ cm 与物块高度 $z\approx0.77$ m（桌面 $0.75$ + 半高 $0.02$）；只比 $x,y$ 会把“物块还挂在末端”也判成成功。</p>
+                <figure class="concept-figure">
+                    <img src="./arm/figs/fig_pick.png" alt="抓取-放置状态机的末端轨迹侧视图与俯视图：从接近点下降、吸附、抬起、横移到放置点、下降释放，轨迹在桌面上方形成矩形回路" loading="lazy">
+                    <figcaption><span class="fig-tag">图 5-1</span>状态机跑出的末端轨迹：侧视图看到“下降—抬起—横移—下降”，俯视图看到从物块到目标点的平面位移。轨迹本身只证明机械臂走完了路径；<strong>任务是否成功要看物块最终位姿</strong>。图中高度单位为 m，桌面在 $0.75$ m。</figcaption>
+                </figure>
+                <p><strong>三个易错点</strong>：① 吸附阈值用末端到<strong>目标点</strong>的距离，不是到物块中心的距离；② 吸附后每步都要重写物块位姿并把速度置零，否则接触求解会把物块“甩”出去；③ 释放放在循环末尾，先断开吸附再抬升，顺序反了会把物块带起来。</p>
+            </div>
+        </section>
+
+        <!-- 6 抓取位姿 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>抓取位姿：为什么从上方接近</h2>
+                <figure class="concept-figure">
+                    <img src="./arm/figs/render_reach.png" alt="机械臂弯肘伸向桌面物块上方，末端位于物块正上方，桌面与物块清晰可见" loading="lazy">
+                    <figcaption><span class="fig-tag">图 5-2</span>抓取位：末端到达桌面物块上方。抓取位姿不是一个点，而是“位置 + 姿态 + 接近方向”三件事；本章的状态机只约束位置，姿态被简化成腕关节零位。</figcaption>
+                </figure>
+                <p>顶抓（top grasp）是桌面拾取最常用的接近方式，原因有三条：<strong>顶面自由且可见</strong>（没有桌面遮挡，相机能拍到）；<strong>接近方向与重力同向</strong>（下降时不需要额外克服重力，吸盘/夹爪也不容易把物块推走）；<strong>碰撞风险低</strong>（从上方直线下降，末端不穿过桌面，也不扫到旁边的物体）。</p>
+                <ul>
+                    <li><strong>位置</strong>：$(c_x,c_y,0.78)$，在物块中心正上方；$0.78$ 的来历见下一页。</li>
+                    <li><strong>姿态</strong>：真实顶抓要求工具轴竖直向下；方块绕竖直轴每转 $90^\circ$ 等价，所以有四个对称的偏航角可选。本课为了先讲任务逻辑，把腕关节固定在零位，<strong>只做位置 IK</strong>——这里的“从上方”指<strong>末端轨迹沿 $-z$ 下探</strong>，不等于工具轴已经对齐 $-z$。</li>
+                    <li><strong>接近方向</strong>：从 $(c_x,c_y,0.88)$ 竖直下探到 $0.78$，预抓取高度比抓取点高 $0.10$ m。先到上方再下降，给视觉重拍与姿态调整留出时间；直接斜着插向物块，容易在接触前就撞到。</li>
+                </ul>
+                <p class="warning"><strong>真实抓取还要加姿态约束</strong>：本章的吸盘抽象不关心工具朝向，所以位置到了就能“吸住”。真实夹爪如果工具轴水平，两个手指会从侧面夹，抓取高度、开度、碰撞检查全变了。力闭合指夹爪能抵抗任意方向外力而不滑脱；摩擦锥指接触力方向必须落在半顶角 $\arctan\mu$ 的锥内（$\mu$ 是摩擦系数），出锥就打滑。完整 6-DoF 抓取位姿、力闭合与摩擦锥的推导见 <a href="9-manipulation.html">9 · 抓取与灵巧操作</a>；本章只建立“先选接近方向，再解位姿”的顺序。</p>
+            </div>
+        </section>
+
+        <!-- 7 0.78 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="抓取高度 0.78 m">抓取高度 0.78 m 的由来与几何约束</h2>
+                <div class="eq-block"><span class="eq-label">式 A5-2 · 抓取高度的分解</span>
+                    $$ z_{\text{grasp}}=0.75+0.02+0.01=0.78\ \text{m} $$
+                </div>
+                <p>桌面在 $0.75$ m；4 cm 立方体的半高是 $0.02$ m，静置时中心在 $0.75+0.02=0.77$ m。命令点取 $0.78$ m，是在中心之上再留 $0.01$ m 的<strong>接近余量</strong>：吸盘唇边/指尖有厚度，位置控制也有残差，直接命令到 $0.77$ 容易在接触瞬间压到物块。释放后物块自由落到 $0.77$ m，这就是成功判据里 $z\approx0.77$ 的来源。</p>
+                <p><strong>可达性检查</strong>：把目标投影到肩部平面，半径 $r=\sqrt{x^2+y^2}$，到肩的距离 $d=\sqrt{r^2+(z-0.95)^2}$。抓取点 $(0.30,-0.10,0.78)$ 给出 $r=0.316$ m、$d=0.359$ m，小于最大半径 $0.790$ m；桌面高度处的可达半径是 $0.774$ m，也足够。靠近基座（$r\to0$）或贴近外边界（$d\to0.790$）才是危险区。</p>
+                <table>
+                    <thead><tr><th>几何条件</th><th>数值</th><th>对接近方向的影响</th></tr></thead>
+                    <tbody>
+                        <tr><td>肩高</td><td>$0.95$ m</td><td>决定 $dz=z-0.95$；抓取点在肩下方 $0.17$ m</td></tr>
+                        <tr><td>最大半径</td><td>$0.790$ m</td><td>完全伸直时奇异，雅可比降秩，关节速度会爆</td></tr>
+                        <tr><td>桌面高度可达半径</td><td>$0.774$ m</td><td>桌面抓取的实际外边界；超过就无解</td></tr>
+                        <tr><td>j2 / j3 限位</td><td>$\pm1.75$ / $\pm2.60$ rad</td><td>接近方向不能要求关节越过限位；IK 要过滤多解</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>竖直下探时 $d$ 会变、$r$ 不变</strong>：从 $0.88$ m 降到 $0.78$ m，$dz$ 从 $-0.07$ 变到 $-0.17$，同样 $x,y$ 下 $d=\sqrt{r^2+dz^2}$ 会增大，手臂更“伸”。如果抓取点本来就在外边界附近，预抓取点可达、抓取点却不可达——所以<strong>两个高度都要做 IK 检查</strong>，不能只检查终点。靠近基座时 $q_1=\arctan2(y,x)$ 对 $x,y$ 的微小误差非常敏感，也要避开。</p>
+            </div>
+        </section>
+
+        <!-- 8 吸盘 vs 夹爪 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>理想吸盘 vs 真实夹爪：本章抽象了什么</h2>
+                <div class="intro-block">
+                    <p>本章用<strong>理想吸盘</strong>：吸附事件一旦触发，物块位姿就等于“末端位姿 + 常数偏移”，速度置零。它不是接触仿真，而是<strong>运动学附着</strong>——把“抓得住”这件事直接当成真，先让你把任务逻辑跑通。</p>
+                </div>
+                <table>
+                    <thead><tr><th>维度</th><th>本课理想吸盘</th><th>真实夹爪</th></tr></thead>
+                    <tbody>
+                        <tr><td>连接方式</td><td>事件触发后运动学跟随，无接触力</td><td>手指与物体接触，靠法向力与摩擦传力</td></tr>
+                        <tr><td>成功条件</td><td>事件触发即成功</td><td>力闭合：接触力能抵抗任意方向外力；接触点落在摩擦锥内</td></tr>
+                        <tr><td>需要的信息</td><td>物块初始位姿、末端位姿</td><td>物体几何/质量、摩擦系数、指垫刚度、夹紧力、关节力矩上限</td></tr>
+                        <tr><td>典型失败</td><td>阈值没触发、偏移记错</td><td>抓空、滑移、挤出、压碎、接触力过大</td></tr>
+                        <tr><td>控制方式</td><td>位置控制 + 事件</td><td>位置/力混合、阻抗（规定偏离目标时产生多大力，第 10 页展开）、夹紧力闭环</td></tr>
+                    </tbody>
+                </table>
+                <p>真实夹爪的“抓得住”不是一个布尔事件，而是一个<strong>力学条件</strong>：两指接触力必须在摩擦锥内，且能合成抵抗外力的力旋量（力与力矩合起来的 6 维量）；物体加速度、重力、惯性力都会改变所需夹紧力。二指点接触在三维空间甚至不能力闭合，真实夹爪靠面接触/软指垫补上绕接触法向的力矩。这些内容在 <a href="9-manipulation.html">9 · 抓取与灵巧操作</a> 展开，本章只需要记住：<strong>抽象让我们先学任务，不表示接触可以忽略</strong>。</p>
+                <p class="warning"><strong>不要把 10/10 当成“抓取算法成功”</strong>：这 10 次成功证明的是“状态机 + 理想吸附”在这个场景里能完成任务。换成真实夹爪，成功条件从“事件触发”变成“力闭合 + 不打滑”，失败模式立刻多出十几种。</p>
+            </div>
+        </section>
+
+        <!-- 9 纯位置控制 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="接触为何出事">纯位置控制在接触时为什么会出事</h2>
+                <p>自由空间里，位置误差只意味着“还没到”；接触之后，位置误差会变成<strong>力</strong>。把环境近似成弹簧（$K_e$ 是环境刚度，单位 N/m），接触力与“命令位置越过表面的深度”成正比：</p>
+                <div class="eq-block"><span class="eq-label">式 A5-3 · 接触力的弹簧近似</span>
+                    $$ F\approx K_e\,e,\qquad e=x_{\text{cmd}}-x_{\text{surface}} $$
+                </div>
+                <p>位置控制器把关节“钉”在目标上，等效于一个刚度很高的位置源。只要目标在表面之内，误差 $e$ 就始终存在，力就始终存在；控制器没有“力”这个反馈量，它只会看到“还没到位”，于是继续加力矩。<strong>位置误差 $\times$ 高刚度 $=$ 大力</strong>，这就是纯位置控制在接触任务里的根本问题。</p>
+                <ul>
+                    <li><strong>这台臂的硬上限</strong>：腕部最弱关节力矩上限 $20$ N·m；按最保守的 $0.49$ m 前臂力臂估算，末端力约 $41$ N（真实腕部力臂更短，这个数偏保守）。接触力再大，关节先饱和；如果物体更脆，物体先坏。</li>
+                    <li><strong>控制器不知道发生了什么</strong>：编码器只告诉你关节角，不告诉你接触力；电流/力矩饱和也不等于“接触力已知”。状态机会把“推不动”误判成“还没到”，继续推。</li>
+                    <li><strong>调小 $k_p$ 不是答案</strong>：把增益调小确实会变软，但自由空间跟踪变差、抗扰变弱，而且“多软”没有任务语义。你需要的是<strong>显式设计力与位置的关系</strong>。</li>
+                </ul>
+                <p>本章的吸盘抽象绕过了这个问题：吸附是运动学事件，不产生接触力。但真实抓取、放置、插入、擦拭都会接触；一旦接触，位置控制就必须升级为<strong>力/位混合</strong>（法向控力、切向控位）或<strong>阻抗控制</strong>。下一页给出最小阻抗式，完整推导与稳定性分析在 <a href="9-manipulation.html">9 · 抓取与灵巧操作</a>。</p>
+                <p class="warning"><strong>安全顺序</strong>：先把接近速度降下来、在接触前留搜索余量，再加力传感/阻抗；不要用“把 $k_p$ 调到很大以消除误差”的方式去对付接触。</p>
+            </div>
+        </section>
+
+        <!-- 10 阻抗 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>阻抗控制最小式：让末端像弹簧-阻尼</h2>
+                <p>阻抗控制不直接命令力，也不死盯位置；它规定<strong>末端偏离目标时应该产生多大的力</strong>。任务空间里的期望力是弹簧 + 阻尼，再经雅可比转置映射成关节力矩，最后加重力补偿：</p>
+                <div class="eq-block"><span class="eq-label">式 A5-4 · 任务空间阻抗（最小式）</span>
+                    $$ \tau=J^{\mathsf T}\left(-K\tilde x-D\dot{\tilde x}\right)+g(q),\qquad \tilde x=x-x_d $$
+                </div>
+                <p>先把符号补齐：$x$ 是末端当前位置、$x_d$ 是期望位置（都在基座系，位置单位 m），所以 $\tilde x=x-x_d$ 是位置偏差、$\dot{\tilde x}$ 是它的变化率；$J$ 是 A2 定义的位置雅可比（$3\times6$），$J^{\mathsf T}$ 负责把末端的力换成关节力矩；$\tau$ 是关节力矩。</p>
+                <p>括号里就是期望的末端力 $F=-K\tilde x-D\dot{\tilde x}$：位置偏差越大，弹簧力越大；速度越大，阻尼力越大。<strong>$K$ 的量纲是 N/m</strong>（任务空间刚度），$D$ 的量纲是 N·s/m（阻尼）；映射到关节后，$J^{\mathsf T}KJ$ 的量纲才是 N·m/rad。$g(q)$ 是重力补偿，少了它手臂会下垂，阻抗中心也跟着偏。</p>
+                <table>
+                    <thead><tr><th>直觉</th><th>$K$ 小（软）</th><th>$K$ 大（硬）</th></tr></thead>
+                    <tbody>
+                        <tr><td>位置跟踪</td><td>偏差大，遇到外力容易让开</td><td>偏差小，顶住外力</td></tr>
+                        <tr><td>接触力</td><td>同样 1 cm 偏差，力小</td><td>同样 1 cm 偏差，力大</td></tr>
+                        <tr><td>适用</td><td>装配、擦拭、人机接触</td><td>自由空间快速定位、刚性夹持</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>“软硬”不是越小越好</strong>：$K$ 太小会抖、会被重力/摩擦拖着走；$K$ 太大就退回“位置控制 + 大力”。工程上按任务分段：自由空间用较大的 $K$ 快速到位，接触方向把 $K$ 降下来，再用 $D$ 把响应调到临界阻尼附近。$K$ 翻 10 倍，同样位置偏差产生的接触力也翻 10 倍——这就是“调刚度”而不是“调增益”的语义。</p>
+                <p>这个式子是最小版本：没有惯性整形、没有零空间项、没有力矩饱和处理；完整形式、导纳控制（反过来：由外力算位移）的对偶、以及工业装配中的参数整定见 <a href="9-manipulation.html">9 · 抓取与灵巧操作</a>。本章只需要能说出：<strong>接触任务要控制“力-位关系”，而不是只控制位置</strong>。</p>
+            </div>
+        </section>
+
+        <!-- 11 视觉 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="视觉三变换">视觉：像素→相机→基座的三次变换</h2>
+                <p>状态机的输入 $(c_x,c_y)$ 从哪来？真实系统里它来自相机。把像素变成基座坐标，要经过三次变换：<strong>像素 + 深度 → 相机坐标</strong>、<strong>相机 → 末端</strong>（手眼标定）、<strong>末端 → 基座</strong>（正运动学）。</p>
+                <div class="eq-block"><span class="eq-label">式 A5-5 · 从像素到基座</span>
+                    $$ {}^{c}p=Z\begin{bmatrix}(u-u_0)/f_x\\ (v-v_0)/f_y\\ 1\end{bmatrix},\qquad
+                    {}^{b}p={}^{b}T_{e}(q)\,{}^{e}T_{c}\,{}^{c}p $$
+                </div>
+                <p>第一式是针孔模型：$(u,v)$ 是像素，$Z$ 是深度，$(u_0,v_0)$ 是主点，$(f_x,f_y)$ 是焦距（像素单位）。第二式里 ${}^{e}T_{c}$ 是手眼标定结果；${}^{b}T_{e}(q)$ 由关节角与正运动学给出。eye-to-hand 时相机固定在场景里，${}^{b}T_{c}$ 是常数，末端位姿另行由 FK 计算；eye-in-hand 时相机装在腕上，${}^{e}T_{c}$ 是常数，但相机随手臂运动。</p>
+                <table>
+                    <thead><tr><th>维度</th><th>Eye-in-hand</th><th>Eye-to-hand</th></tr></thead>
+                    <tbody>
+                        <tr><td>安装</td><td>相机固定在腕/末端</td><td>相机固定在支架/场景</td></tr>
+                        <tr><td>标定</td><td>标 ${}^{e}T_{c}$，与末端一起动</td><td>标 ${}^{b}T_{c}$，安装后尽量不动</td></tr>
+                        <tr><td>优缺点</td><td>近距看清抓取点；视野随臂动，可能被自身遮挡</td><td>全局视野、标定稳定；远处分辨率低，易被臂遮挡</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>标定误差 1 cm 在抓取上意味着什么？</strong>本章成功阈值是 $3$ cm，$1$ cm 已经吃掉三分之一的误差预算；4 cm 立方体的半宽只有 $2$ cm，横向偏 $1$ cm 就只剩 $1$ cm 余量。若感知、机器人定位、标定各贡献 $1$ cm，最坏情况相加正好 $3$ cm，落在阈值边缘；按独立误差均方根合成则是 $\sqrt{1^2+1^2+1^2}=1.73$ cm，看起来安全，但标定误差不是常数——碰撞、温漂、相机松动都会让它突然跳变。</p>
+                <p class="warning"><strong>先标定，再抓取</strong>：用已知点/标定板检查重投影误差（把 3D 点按标定投回图像，与检测到的像素之差）；在抓取点附近做一次“触碰已知点”验证；确认 TF 链完整（TF 是 ROS 里维护坐标系变换的机制，第 6 章展开）。视觉链的细节见 <a href="5-perception-state.html">5 · 感知与状态估计</a>。不要用“多抓几次试试”代替标定，失败样本会把标定问题误诊成抓取算法问题。</p>
+            </div>
+        </section>
+
+        <!-- 12 TAMP -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>任务规划：符号可行性 × 几何可行性</h2>
+                <p>TAMP（Task And Motion Planning，任务与运动规划）把任务分成两层：<strong>符号层</strong>决定“先做什么”，<strong>几何层</strong>决定“这样做在物理上走不走得通”。只做符号规划，会得到“逻辑上正确、几何上撞桌”的计划；只做几何规划，会得到“能走但没完成任务”的轨迹。</p>
+                <pre><code class="language-text">符号层（PDDL 风格：用谓词 predicate 描述状态，用动作 action 描述状态怎么变）
+  predicate: on(cube, table), holding(cube), at(target), free(gripper)
+  action pick(cube):   pre  on(cube, table) &amp; free(gripper)
+                       eff  holding(cube) &amp; !free(gripper)
+  action place(cube, target): pre holding(cube)
+                       eff  on(cube, target) &amp; free(gripper)
+
+几何层（本章实现）
+  IK 可达？  碰撞？  抓取位姿可接近？  轨迹是否穿过桌面？
+  任一不满足 → 拒绝该符号动作，换抓取/换顺序/换目标</code></pre>
+                <p>举例：符号层给出 <code>pick(cube) → place(cube, target)</code>，逻辑上无懈可击；几何层发现从物块到目标点的直线会扫过桌面上的障碍，或者抓取点在外边界导致 IK 无解，就必须回到符号层换一个抓取或换一个放置顺序。TAMP 的搜索空间因此是“符号动作 × 连续参数”的混合空间。</p>
+                <table>
+                    <thead><tr><th>失败类型</th><th>怎么检测</th><th>恢复动作</th></tr></thead>
+                    <tbody>
+                        <tr><td>抓空 / 滑落</td><td>吸附后物块没有跟随末端；抬起后物块 $z$ 仍接近桌面</td><td>重试同一抓取；失败 3 次后换抓取（旋转 $90^\circ$/偏移）</td></tr>
+                        <tr><td>不可达 / 超时</td><td>IK 返回 <code>None</code>；阶段计时超过上限</td><td>退回安全位形；换接近方向；请求人类</td></tr>
+                        <tr><td>放置偏离</td><td>最终 $e_{xy}\ge3$ cm 或物块没有落到 $0.77$ m</td><td>重新抓起、微调目标、重新感知后再放</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>恢复逻辑要写进状态机</strong>，而不是靠人盯着。最小实现：每个阶段有超时；吸附后有“物块是否跟随”的后置条件；失败计数器到 3 就升级（换抓取 → 请求人类）。行为树（按条件选择子任务的树形调度结构）/技能库的组织方式见 <a href="9-manipulation.html">9 · 抓取与灵巧操作</a> 的长程任务页。</p>
+            </div>
+        </section>
+
+        <!-- 13 评测 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="评测四指标">评测：成功率、定位误差、周期时间、干预次数</h2>
+                <p>“跑通了”不是评测。任务级评测至少要报告四个量，否则数字无法比较、也无法复现。</p>
+                <table>
+                    <thead><tr><th>指标</th><th>定义</th><th>本课数字/示例</th><th>注意</th></tr></thead>
+                    <tbody>
+                        <tr><td>成功率</td><td>成功次数 / 总试验次数</td><td>10 个随机位置，10/10</td><td>必须附 $n$ 与随机化协议</td></tr>
+                        <tr><td>定位误差</td><td>物块最终位置与目标点的水平距离</td><td>示例一次 $0.3$ cm</td><td>测物块，不测末端</td></tr>
+                        <tr><td>周期时间</td><td>一次任务从开始到物块静置</td><td>六段 $4.3$ s + 静置 $0.5$ s $\approx4.8$ s</td><td>含感知/恢复才是真实节拍</td></tr>
+                        <tr><td>干预次数</td><td>每 100 次任务需要人工介入的次数</td><td>本课未统计；真实工位必报</td><td>反映失败恢复的质量</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>为什么 10 次成功不能宣称 90%？</strong>Wilson 区间（用二项分布的正态近似，给出真实成功率的<strong>范围</strong>而不只是一个点估计）里，$n$ 是试验次数、$s$ 是成功次数、$\hat p=s/n$ 是观测成功率。10/10 的点估计是 100%，但样本太少；把 $n=10$、$\hat p=1$、$z=1.96$ 代入下面的式 A5-6，95% 置信下界约为 $72\%$：真实成功率完全可能只有七成多，只是这 10 次恰好都成功。要宣称“95% 置信下界不低于 90%”，即使全成功也需要约 $35$ 次试验（$n/(n+1.96^2)\ge0.9$）。区间公式与更多评测陷阱见 <a href="13-deployment-safety.html">13 · 部署与安全</a>。</p>
+                <div class="eq-block"><span class="eq-label">式 A5-6 · Wilson 区间（比例）</span>
+                    $$ \frac{\hat p+\frac{z^2}{2n}\pm z\sqrt{\frac{\hat p(1-\hat p)}{n}+\frac{z^2}{4n^2}}}{1+\frac{z^2}{n}},\qquad z=1.96\ \text{对应 95\%} $$
+                </div>
+                <p class="warning"><strong>报告成功率的三件套</strong>：$n$、试验分布（物体位置/朝向是否随机）、失败判定规则。<strong>10/10 是“流程能跑通”的证据，不是“成功率 100%”的证明</strong>；更不是“换一个物块也能行”的证明。</p>
+            </div>
+        </section>
+
+        <!-- 14 桥接 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="为何需要学习">桥接：为什么还需要学习——五个缺口</h2>
+                <p>本章的状态机在“物体位置随机、接触被抽象、指令是坐标、任务只有一步”的假设下工作。把这四个假设逐个松开，就会遇到五个缺口；每个缺口都对应后面的一章。表里每一行都先给“本课能观察到的现象”，再解释传统方法为什么不够，最后才指向章节——顺序不要倒过来读。看清这张表，比记住任何一个算法都重要。</p>
+                <table>
+                    <thead><tr><th>缺口</th><th>在本课的现象</th><th>为什么传统方法不够</th><th>哪一章解决</th></tr></thead>
+                    <tbody>
+                        <tr>
+                            <td><strong>感知不确定</strong></td>
+                            <td>物块坐标是给定的；换光照、遮挡、透明物体，$3$ cm 判据立刻失效。</td>
+                            <td>手写阈值与一次标定把误差当常数；状态机没有“看不清”这个状态，只能盲抓或停住。</td>
+                            <td><a href="7-imitation-learning.html">7 · 模仿学习</a>：从示教学“看到什么→怎么动”，把感知误差纳入策略；感知本身见第 5 章。</td>
+                        </tr>
+                        <tr>
+                            <td><strong>接触动力学</strong></td>
+                            <td>吸附是运动学瞬移；真实夹爪有摩擦、滑动、卡死，夹紧力不对就掉。</td>
+                            <td>解析接触模型需要摩擦系数、刚度、几何；换物体/表面就要重新辨识，状态机也无法表达力闭环。</td>
+                            <td><a href="6-reinforcement-learning.html">6 · 强化学习</a>：用交互与奖励学接触策略；接触建模基础见第 9 章。</td>
+                        </tr>
+                        <tr>
+                            <td><strong>物体/场景泛化</strong></td>
+                            <td>10/10 只覆盖随机位置，不覆盖新形状、新材质、堆叠与杂乱场景。</td>
+                            <td>每类物体写一套抓取规则，规则数量随物体种类爆炸；手工特征难以迁移到新分布。</td>
+                            <td><a href="11-data-teleoperation.html">11 · 数据与遥操作</a>：数据规模、多样性、域随机化（训练时随机化纹理、光照、质量等参数）决定泛化上限。</td>
+                        </tr>
+                        <tr>
+                            <td><strong>语言指令</strong></td>
+                            <td>“抓哪个、放哪里”现在是坐标参数，不是“把红色杯子放到盘子左边”。</td>
+                            <td>状态机只能执行预定义任务；自然语言映射到坐标需要人写 parser（文本解析器），开放词汇立刻失效。</td>
+                            <td><a href="8-vla-models.html">8 · VLA</a>：视觉-语言-动作联合模型，把指令 grounding（把词对应到具体物体与动作）到动作。</td>
+                        </tr>
+                        <tr>
+                            <td><strong>长程任务</strong></td>
+                            <td>本章一次 pick-place（抓取-放置）约 $4.8$ s；多步任务组合爆炸，失败恢复靠手写。</td>
+                            <td>有限状态机的状态数随任务长度指数增长；没有预测，无法评估“先做 A 再做 B”的后果。</td>
+                            <td><a href="12-world-models.html">12 · 世界模型</a>：学预测模型，用 rollout（用模型向前推演若干步）评估长程后果。</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">五个缺口 = 五种分布外（训练分布之外的情况）</span>：感知分布、接触分布、物体分布、指令分布、时程分布。学习不是替代控制，而是在控制之上补这五种“没见过的分布”。本章的状态机仍然是底座：没有它，学习策略连“什么算成功”都定义不了。</p>
+                <p>同一章可能同时缓解多个缺口；表中给的是<strong>最直接的主攻方向</strong>。语言指令的接口在第 8 章，长程预测在第 12 章；第 11 章的数据是四者共同的燃料，第 7 章的示教也依赖第 5 章的感知。把表当成“索引”，不要当成“唯一归属”。</p>
+            </div>
+        </section>
+
+        <!-- 15 路线图 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学习路线图：从示教到预测</h2>
+                <p>五个缺口对应五种方法，但不要一上来就全用。按“你手里有什么”选择起点：有示教先做模仿学习，奖励可写再做强化学习，有语言与大规模数据再做 VLA，需要预测长程后果再上世界模型。</p>
+                <table>
+                    <thead><tr><th>范式</th><th>什么时候先用它</th><th>本课章节</th><th>关键信号</th></tr></thead>
+                    <tbody>
+                        <tr><td>模仿学习 IL</td><td>有示教、试错危险或昂贵、任务步骤相对固定</td><td><a href="7-imitation-learning.html">7 · 模仿学习</a></td><td>示教轨迹/视频</td></tr>
+                        <tr><td>强化学习 RL</td><td>奖励可写、仿真可并行、接触/鲁棒性需要大量试错</td><td><a href="6-reinforcement-learning.html">6 · 强化学习</a></td><td>交互与奖励</td></tr>
+                        <tr><td>VLA</td><td>有自然语言指令、物体开放、需要跨任务泛化</td><td><a href="8-vla-models.html">8 · VLA</a></td><td>图文-动作数据</td></tr>
+                        <tr><td>世界模型</td><td>需要预测“下一步会怎样”、做长程规划与评估</td><td><a href="12-world-models.html">12 · 世界模型</a></td><td>状态/视频序列</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>项目落地顺序</strong>：IL → RL → VLA → 世界模型。先用示教把“能动、像人”的基线做出来（风险低、数据便宜），再用 RL 在仿真里补接触与鲁棒性，然后用 VLA 接语言与开放物体，最后用世界模型做长程预测。</p>
+                <p><strong>本课章节号为什么是 6 RL → 7 IL → 8 VLA → 12 WM？</strong>这是<strong>教材依赖顺序</strong>，不是项目顺序。第 6 章先建立“策略—回报—优化”的统一语言；第 7 章的模仿学习可以看作“把回报换成示教似然”的特例；第 8 章的 VLA 同时用到策略学习与序列建模；第 12 章的世界模型需要生成模型与更大算力，放最后。两种顺序不矛盾：<strong>教材先讲通用框架，项目按数据条件选起点</strong>。</p>
+                <p>第 <a href="11-data-teleoperation.html">11 章 数据与遥操作</a> 横跨四种范式：没有数据，IL 没示范、RL 没交互、VLA 没图文对、世界模型没视频。数据不是“某一章”，而是整条路线的燃料。</p>
+            </div>
+        </section>
+
+        <!-- 16 自检 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。带“算”的条目请真的在纸上写一遍数字。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>用一句话说清“运动”和“任务”的区别，并给出任务的三个组成部分</td><td>本章定位页</td><td>重读“任务是带事件与失败分支的位姿序列”</td></tr>
+                        <tr><td>☐</td><td>写出抓取-放置的输入、输出、成功判据，并解释为什么不能只看末端误差</td><td>式 A5-1</td><td>回任务规格页，遮住表格自己复述一遍</td></tr>
+                        <tr><td>☐</td><td>画出六阶段状态机，标出吸附/释放两个事件与至少两个失败分支</td><td>状态机页</td><td>先画“接近→下探→抬起→移位→放下→释放”，再补事件</td></tr>
+                        <tr><td>☐</td><td>算：抓取高度为什么是 $0.78$ m，物块静置中心为什么是 $0.77$ m</td><td>式 A5-2</td><td>用 $0.75+0.02+0.01$ 重算一遍</td></tr>
+                        <tr><td>☐</td><td>说出顶抓的三条好处，以及本章“从上方”与真实工具轴对齐的区别</td><td>抓取位姿页</td><td>重读“只做位置 IK”那段</td></tr>
+                        <tr><td>☐</td><td>比较理想吸盘与真实夹爪：成功条件、需要的信息、典型失败各一条</td><td>吸盘 vs 夹爪页</td><td>把力闭合与摩擦锥两个词写出来</td></tr>
+                        <tr><td>☐</td><td>解释 $F\approx K_e e$，并说明为什么调小 $k_p$ 不是接触问题的答案</td><td>式 A5-3</td><td>重读“控制器不知道力”与腕部 $41$ N 上限</td></tr>
+                        <tr><td>☐</td><td>写出任务空间阻抗式，说出 $K$、$D$ 的量纲与“软硬”直觉</td><td>式 A5-4</td><td>遮住公式，从 $F=-K\tilde x-D\dot{\tilde x}$ 推一遍</td></tr>
+                        <tr><td>☐</td><td>画出像素→相机→末端→基座的变换链，并估算 $1$ cm 标定误差占多少预算</td><td>式 A5-5</td><td>重读“三分之一预算”与 $4$ cm 半宽的例子</td></tr>
+                        <tr><td>☐</td><td>说出 TAMP 两层各管什么、三种失败恢复，以及评测四指标</td><td>TAMP 页、评测页</td><td>先写“符号可行 ≠ 几何可行”，再补指标</td></tr>
+                        <tr><td>☐</td><td>解释 10/10 为什么不能宣称 90%，并说出 Wilson 下界约多少</td><td>式 A5-6</td><td>重算 $n=10$、$\hat p=1$ 的下界</td></tr>
+                        <tr><td>☐</td><td>把五个缺口分别对应到第 7/6/11/8/12 章，并各举一个本课现象</td><td>桥接页</td><td>按“感知、接触、泛化、语言、长程”顺序背一遍</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做后面 5 道题；做错 2 道以上，回到清单中对应的那条重读。</p>
+            </div>
+        </section>
+
+        <!-- 17 习题 1-3 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自测（1/2）：任务分解与力估算</h2>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：把“杯子放进水槽”拆成任务</h3>
+                        <p>给出六个阶段、两个事件、一个成功判据、两个失败分支。要求成功判据是“外部可测”的，不是“机械臂到位”。</p>
+                        <div class="answer-section">
+                            <p><strong>六阶段</strong>：① 接近杯子上方（预抓取高度）；② 下探到杯身抓取高度；③ 闭合夹爪后抬起；④ 移到水槽上方；⑤ 下探到放置高度；⑥ 释放并退回安全高度。</p>
+                            <p><strong>两事件</strong>：夹爪闭合（事件 1）；夹爪释放（事件 2）。如果夹爪是吸盘，则对应“吸附 ON/OFF”。</p>
+                            <p><strong>成功判据</strong>：杯子完全进入水槽区域，杯底接触水槽底面且杯子不翻倒；用外部相机/光电/人工确认，而不是读末端位姿。</p>
+                            <p><strong>失败分支</strong>：① 抓空——闭合后杯子没有跟随末端抬起，重试同一抓取，连续 3 次失败后换抓取或请求人类；② 放置碰撞/放偏——杯子碰到水槽边缘或最终位置不在水槽内，重新抓起、微调目标、重新感知后再放。</p>
+                            <p>评分点：阶段是否覆盖“接近—下探—抬起—移位—放下—释放”；事件是否独立于阶段；成功判据是否测物体而不是测机械臂。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：位置误差会变成多大的力</h3>
+                        <p>假设接触环境刚度 $K_e=5000$ N/m。位置控制分别把末端命令到表面内 $2$ mm 与 $1$ cm。求接触力；再用腕部最弱关节力矩上限 $20$ N·m、按前臂 $0.49$ m 做保守估算，判断是否安全。</p>
+                        <div class="answer-section">
+                            <p>① $2$ mm 时：$F=K_e e=5000\times0.002=10$ N；保守力矩 $10\times0.49=4.9$ N·m，小于 $20$ N·m，安全。</p>
+                            <p>② $1$ cm 时：$F=5000\times0.01=50$ N；保守力矩 $50\times0.49=24.5$ N·m，<strong>超过 $20$ N·m 上限</strong>，关节饱和。实际接触力可能被饱和限制在约 $41$ N，但位置误差仍然存在，控制器会持续顶住；如果物体更脆，物体先坏。</p>
+                            <p>③ 结论：同样的控制律，误差从 $2$ mm 增到 $1$ cm（$5$ 倍），力也增到 $5$ 倍。接触任务不能靠“把位置误差压到零”来保证安全，必须显式限制力或降低接触方向刚度（阻抗）。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3：标定误差 1 cm 的预算</h3>
+                        <p>成功阈值 $3$ cm，物块 4 cm（半宽 $2$ cm）。标定误差 $1$ cm 单独看是否致命？如果感知、机器人定位、标定各 $1$ cm，最坏情况与均方根合成分别是多少？</p>
+                        <div class="answer-section">
+                            <p>① 单独 $1$ cm：占 $3$ cm 预算的 $1/3$，不致命，但只剩 $2$ cm 给感知、机器人定位与物体位姿估计。</p>
+                            <p>② 对 4 cm 物块，半宽 $2$ cm；横向偏 $1$ cm 后，离边缘只剩 $1$ cm，抓取余量减半。吸盘可能仍能吸住，但夹爪的指垫容错明显变小。</p>
+                            <p>③ 三项各 $1$ cm：最坏情况 $1+1+1=3$ cm，正好落在阈值上，可能失败；按独立误差均方根合成 $\sqrt{1^2+1^2+1^2}=1.73$ cm，统计上安全，但标定误差会因碰撞/温漂跳变，不能只看典型值。</p>
+                            <p>④ 结论：$1$ cm 不是“可忽略”，而是“吃掉三分之一预算”。优先用 eye-in-hand 近距重拍、触碰已知点校验，把标定残差压到厘米以下再谈抓取算法。</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 18 习题 4-5 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自测（2/2）：选择范式与失败诊断</h2>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 4：四种场景，各选一个学习范式</h3>
+                        <p>① 有 20 段人手臂插入销钉的示教，没有可微仿真，试错会损坏工件；② 仿真里的平面推块任务，奖励可写成“前进距离 − 能耗”；③ 要求“把红色杯子放到蓝色盘子左边”，物体种类开放；④ 十步桌面整理，需要预测“先收杯子还是先收盘子”的后果。分别选 IL / RL / VLA / 世界模型中的哪一个，并说明理由。</p>
+                        <div class="answer-section">
+                            <p>① <strong>模仿学习</strong>：有示教、试错代价高、任务步骤固定，直接用示教轨迹做行为克隆/序列模型最划算；不需要先写奖励。</p>
+                            <p>② <strong>强化学习</strong>：仿真可并行、奖励明确、允许大量试错；RL 能在接触/扰动中优化长期回报，这是 IL 难以覆盖的。</p>
+                            <p>③ <strong>VLA</strong>：输入是自然语言 + 图像，输出动作；VLA 的视觉-语言预训练能把“红色杯子/蓝色盘子” grounding 到未见过的物体。</p>
+                            <p>④ <strong>世界模型</strong>：难点是长程后果预测与顺序选择；学一个预测模型做 rollout，比较不同顺序的结局，再交给规划器/策略执行。</p>
+                            <p>注意：真实系统常常组合使用——IL 做基线、RL 做微调、VLA 做指令接口、世界模型做高层预测。题目问的是“先用哪个”，不是“只能用哪个”。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5：10/10 的代码换一个点就失败</h3>
+                        <p>同一套状态机在 10 个随机位置 10/10 成功；换成 $(0.80,0,0.78)$ 后连续失败。列出至少三条可能原因，并按“先几何、后感知、再控制”的顺序给出排查步骤。</p>
+                        <div class="answer-section">
+                            <p>① <strong>先查几何</strong>：$r=0.80$ m，已经大于最大半径 $0.790$ m，更大于桌面高度处的可达半径 $0.774$ m；这个点根本不可达，<code>ik_analytic_2r</code> 很可能返回 <code>None</code>。先确认 IK 是否无解，再谈其他。</p>
+                            <p>② <strong>再查限位/奇异</strong>：即使某组解存在，也可能要求 $q_2$ 超过 $\pm1.75$ rad 或 $q_3$ 超过 $\pm2.60$ rad，或者在完全伸直附近雅可比降秩；检查 IK 的多解过滤与关节限位。</p>
+                            <p>③ <strong>再查感知/标定</strong>：如果目标在可达范围内仍失败，检查物块坐标是否来自旧标定、相机是否被遮挡、$(c_x,c_y)$ 与基座系是否一致；用已知点验证 $1$ cm 级误差。</p>
+                            <p>④ <strong>最后查控制</strong>：看是否力矩饱和、跟踪滞后、吸附阈值没触发；但不要一上来就调 $k_p$——几何不可达时，调增益只会让手臂顶到限位。</p>
+                            <p>正确修复：把目标移回 $r&lt;0.774$ m 的桌面可达区，或旋转基座/移动底座；然后重新跑 10 次随机测试，确认不是“只对旧点过拟合”。</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 19 结论 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章结论：任务层是学习层的底座</h2>
+                <div class="conclusion">
+                    <p><span class="highlight">三句话带走本章</span>：① 任务 = 位姿序列 + 事件 + 失败处理，成功由物体状态判定；② 抓取高度、接近方向、标定误差都是<strong>几何与误差预算</strong>问题，不是“调参”问题；③ 纯位置控制在接触时会用力代替柔顺，阻抗控制把“力-位关系”显式写出来。</p>
+                    <p>本章的 10/10 只覆盖了一个很窄的分布：位置随机、接触被抽象、指令是坐标、任务只有一步。桥接页的五个缺口——感知不确定、接触动力学、物体/场景泛化、语言指令、长程任务——才是后面章节的主线。学习方法不是把这套状态机扔掉，而是在它之上补“没见过的分布”。</p>
+                    <p><strong>下一章：<a href="arm-6-ros.html">真实工具链：ROS 2 + Gazebo + MoveIt</a></strong>。你已经在 MuJoCo 里把任务跑通；下一步是把同一台臂、同一套任务接到工业/科研常用的系统栈里：URDF 怎么描述、ros2_control 怎么接线、Gazebo 怎么加载、MoveIt 怎么规划与执行。先学会“把系统接起来”，再回到第 6 章学“策略怎么学出来”。</p>
+                </div>
+                <p>如果你现在还不能用一句话说清“为什么 10/10 不能宣称 90%”，回评测页；如果不能把五个缺口各举一个本课现象，回桥接页。这两页是本章与后续章节的接口。</p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / 20</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

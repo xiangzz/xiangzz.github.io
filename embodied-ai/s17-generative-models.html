@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S17 · 生成模型：VAE、扩散与流匹配</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>S17 · 生成模型：VAE、扩散与流匹配</h1>
+            <p>具身智能（Embodied AI）· 32 讲</p>
+            <strong>动作分布是多峰的，回归会平均掉它</strong>
+            <p class="annotation" style="margin-top:18px;font-size:.92em;"><a href="./sessions.html">← 32 讲目录</a>　·　<a href="./s16-act.html">← S16</a>　·　<a href="./s18-rl-basics.html">S18 →</a></p>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲目标与路线</h2>
+                <div style="display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:1 1 380px;">
+                        <p style="margin:0 0 14px 0;color:#4B5563;"><strong>为什么现在学：</strong>动作分布是多峰的，回归会平均掉它</p>
+                        <h3>学完你能</h3>
+                        <ul>
+                        <li>写出 ELBO 与重参数化</li>
+                        <li>解释扩散的前向/反向过程</li>
+                        <li>比较 DDPM、DDIM 与流匹配的步数</li>
+                        </ul>
+                        <p class="annotation">前置：第 15 讲　·　配套：第 7 章 Diffusion 训练</p>
+                    </div>
+                    <div style="flex:1 1 300px;">
+                        <h3>本讲路线</h3>
+                        <ol style="margin:0;padding-left:1.2em;line-height:1.95;color:#4B5563;">
+                            <li>Diffusion Policy（Chi e…</li>
+                            <li>Flow Matching 与少步生成</li>
+                            <li>VAE 与 ELBO：世界模型为什么先学压缩</li>
+                            <li>扩散与流匹配：训练目标与采样成本</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>Diffusion Policy（Chi et al. 2023, RSS）</h2>
+                <figure class="concept-figure">
+                <img src="./images/7-diffusion-denoise.svg" alt="从左到右五个动作序列状态：彩色噪声 aT 经三个中间状态逐步去噪成整齐的 a0；观测图像特征与语言指令经条件编码器形成 c，注入每个去噪步；右侧对比 DDPM 100 步、DDIM 10 到 16 步、flow matching 约 10 步及其延迟。" loading="lazy">
+                <figcaption>
+                <span class="fig-tag">图 7-2</span>
+                从左到右是动作序列的去噪过程：纯噪声 $a_T$ 经三个中间状态逐步变得整齐，最终得到可执行的 $a_0$；下方观测与语言指令经条件编码器形成 $c$，注入每个去噪步。右侧三种采样器的步数直接对应延迟。对应本章结论：扩散/flow 用生成式建模避免 MSE 在多种合理动作间取平均；步数是延迟预算里的硬约束。
+                </figcaption>
+                </figure>
+                <p>核心思想：把动作序列生成建模为<strong>条件去噪扩散过程</strong>——从纯高斯噪声出发，以观测为条件迭代去噪出一段动作轨迹，天然表达多模态分布。本节 $x$ 指动作序列（不是机器人状态）：$x_0$ 是干净动作，$x_T$ 是纯噪声。</p>
+                <div class="eq-block"><span class="eq-label">式 7-13 · 前向加噪过程</span>
+                    $$ x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\epsilon,\qquad \epsilon\sim\mathcal{N}(0,I) $$
+                </div>
+                <p>其中 $\bar\alpha_t=\prod_{s=1}^{t}(1-\beta_s)$ 是累积噪声系数（$\beta_s$ 为第 $s$ 步的噪声方差），$t$ 越大 $\bar\alpha_t$ 越小、噪声越重。</p>
+                <div class="eq-block"><span class="eq-label">式 7-14 · 噪声预测目标（DDPM）</span>
+                    $$ \mathcal{L}=\mathbb{E}_{t,x_0,\epsilon}\big[\|\epsilon-\epsilon_\theta(x_t,t,c)\|^{2}\big] $$
+                </div>
+                <p>DDPM（去噪扩散概率模型）的训练方式：随机抽一个噪声步 $t$，让网络从加噪样本 $x_t$ 预测所加噪声 $\epsilon$；推理时从 $x_T$ 逐步去噪到 $x_0$。</p>
+                <div class="eq-block"><span class="eq-label">式 7-15 · DDIM 确定性更新</span>
+                    $$ x_{t-1}=\sqrt{\bar\alpha_{t-1}}\,\hat x_0+\sqrt{1-\bar\alpha_{t-1}}\,\epsilon_\theta(x_t,t,c) $$
+                </div>
+                <p>其中 $\hat x_0=(x_t-\sqrt{1-\bar\alpha_t}\,\epsilon_\theta)/\sqrt{\bar\alpha_t}$ 是由当前噪声预测反解出的干净动作估计：把式 7-13 中的 $\epsilon$ 换成网络预测 $\epsilon_\theta$，再对 $x_0$ 移项即得。DDIM 是一种确定性采样器：每步不再注入新噪声，因此可用 10–16 步近似 DDPM 的 100 步。</p>
+                <pre><code class="language-python"># 训练：DDPM 噪声预测目标（Ho et al. 2020）
+o   = get_observation()                    # 历史 T_o 步观测
+A   = get_groundtruth_action_chunk()       # 未来 T_a 步动作（真值）
+k   = torch.randint(0, K, (B,))            # 随机去噪步 k，K≈100
+eps = torch.randn_like(A)                  # 高斯噪声
+A_k = sqrt_alpha_bar[k]*A + sqrt_one_minus_alpha_bar[k]*eps   # 前向加噪
+eps_hat = model(A_k, k, obs=o)             # 网络预测所加噪声
+loss  = F.mse_loss(eps_hat, eps)           # 就这么简单
+
+# 推理：DDIM 加速采样（K=100 训练 → 10~16 步推理）
+A_k = torch.randn(B, T_a, action_dim)      # 从纯噪声出发
+for k in reversed(ddim_steps):             # 反向去噪，每步以 obs 为条件
+    eps_hat = model(A_k, k, obs=get_observation())
+    A_k = ddim_update(A_k, eps_hat, k)     # DDIM 确定性更新
+action_chunk = A_k                         # 得到 T_a 步动作块</code></pre>
+                <h3>三个 horizon 的关系（receding-horizon 控制）</h3>
+                <p>receding-horizon（滚动时域）指每次只执行动作块的前 $T_p$ 步，然后重新规划。</p>
+                <table>
+                    <thead>
+                        <tr><th>符号</th><th>含义</th><th>典型值（Push-T）</th><th>权衡</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>$T_o$ 观测历史</td><td>喂给网络的过去观测步数</td><td>2</td><td>太短缺运动信息，太长增加计算与过拟合</td></tr>
+                        <tr><td>$T_a$ 预测 horizon</td><td>一次去噪生成的动作长度</td><td>16</td><td>越长越平滑，但开环风险大</td></tr>
+                        <tr><td>$T_p$ 执行 horizon</td><td>实际执行多少步后重新规划</td><td>8</td><td>$T_p&lt;T_a$：只执行块的前半段，丢弃尾部不确定预测</td></tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">式 7-16 · 扩散推理的延迟模型</span>
+                    $$ T_{\text{infer}}=N_{\text{step}}\,t_{\text{net}}+t_{\text{enc}},\qquad N_{\text{step}}\le\frac{1/f_{\text{ctrl}}-t_{\text{enc}}}{t_{\text{net}}} $$
+                </div>
+                <p>其中 $t_{\text{net}}$ 为单步去噪耗时、$t_{\text{enc}}$ 为观测编码耗时；第二式由 $T_{\text{infer}}\le 1/f_{\text{ctrl}}$ 移项得到。把数字代进去（以下为项目实测的典型值，第 17 页表按同一组数展开）：RTX 4090 上 1D U-Net 单步约 2 ms、图像编码器约 4 ms。50 Hz 控制预算 20 ms，扣掉编码后只剩 16 ms，最多 8 步（再扣相机 3 ms、通信 1 ms 为 6 步，第 17 页）；30 Hz 预算 33 ms，同口径最多 14 步（计入相机与通信为 12 步）。<strong>10 步 DDIM 在 50 Hz 同步闭环下仍然超预算（24 ms &gt; 20 ms）</strong>，必须靠动作块把“重规划周期”拉长到 100–200 ms，或者换更小的网络。Jetson Orin 上单步 6 ms、编码 8 ms，50 Hz 不计相机与通信只剩 2 步（计入后为 1 步，见第 17 页）——扩散策略在边缘端必须分块或蒸馏。</p>
+                <ul>
+                    <li><strong>CNN 版</strong>：1D temporal U-Net 对动作序列做卷积去噪，配 FiLM 层（按条件对特征逐通道缩放与偏置）注入观测条件——论文中<strong>多数任务上优于 Transformer 版</strong>且更快。</li>
+                    <li><strong>Transformer 版</strong>：把（观测 token + 噪声动作 token）拼成序列，GPT 式因果注意力预测噪声；长 $T_a$、多相机场景更有优势。</li>
+                    <li><strong>推理延迟</strong>：DDPM 100 步约 204–608 ms（$100\times2$–$100\times6$ 加 4–8 ms 编码），换 <strong>DDIM 10 步</strong>约 24–68 ms、16 步约 36–104 ms；代价是轻微精度损失与确定性采样带来的多样性下降。</li>
+                    <li><strong>效果</strong>：论文在 15 个任务（含 Push-T、Sauce Pour、多模态绕行）上大幅超越 BC/ACT/IBRL（implicit BC 系列基线）等基线，尤其在高多模态、高精度接触任务上。</li>
+                </ul>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>Flow Matching 与少步生成</h2>
+                <table>
+                    <thead>
+                        <tr><th>维度</th><th>扩散（DDPM/DDIM）</th><th>Flow Matching</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>学什么</td><td>每步的噪声 $\epsilon$（或分数函数 $\nabla_x\log p(x)$，指向密度上升方向）</td><td><strong>速度场</strong> $v_\theta(x_t,t)$：从噪声到数据的瞬时方向</td></tr>
+                        <tr><td>路径</td><td>随机 SDE / 弯曲概率流 ODE（SDE 为随机微分方程，ODE 为常微分方程）</td><td>条件路径取<strong>直线插值</strong> $x_t=(1-t)x_0+t x_1$（rectified flow 思想：把噪声到数据的路径尽量拉直）</td></tr>
+                        <tr><td>训练目标</td><td>$\|\hat\epsilon-\epsilon\|^{2}$</td><td>$\|\hat v-(x_1-x_0)\|^{2}$，同样是一次回归</td></tr>
+                        <tr><td>采样步数</td><td>DDPM 100 / DDIM 10–16</td><td>直线路径曲率小，<strong>约 10 步甚至更少</strong>即可高质量采样</td></tr>
+                        <tr><td>代表</td><td>Diffusion Policy、Octo 动作头</td><td><strong>π0 的 action expert</strong>、GR00T N1 的 System 1</td></tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">式 7-17 · 直线插值路径</span>
+                    $$ x_t=(1-t)\,x_0+t\,x_1,\qquad x_0\sim p_{\text{data}},\quad x_1\sim\mathcal{N}(0,I) $$
+                </div>
+                <p>其中 $p_{\text{data}}$ 是示范动作块的分布。本节把时间轴归一化到 $t\in[0,1]$：$t=0$ 是数据、$t=1$ 是纯噪声，与第 8 页 $t\in[0,T]$、$x_T$ 为噪声的写法只是刻度不同，含义一致。</p>
+                <div class="eq-block"><span class="eq-label">式 7-18 · Flow Matching 回归目标</span>
+                    $$ \mathcal{L}_{\text{FM}}=\mathbb{E}_{t,x_0,x_1}\big[\|v_\theta(x_t,t,c)-(x_1-x_0)\|^{2}\big] $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 7-19 · Euler 采样</span>
+                    $$ x_{t+\Delta t}=x_t+\Delta t\,v_\theta(x_t,t,c),\qquad \Delta t=\frac{1}{N} $$
+                </div>
+                <p>采样与训练方向相反：从 $x_1\sim\mathcal{N}(0,I)$ 出发，沿 $t$ 减小的方向积分到 $x_0$；若用式 7-19 的正向写法，取 $\Delta t=-1/N$。直线路径的优点是“速度场接近常向量”：如果 $x_1-x_0$ 在整条路径上不变，Euler 积分一步就精确；实际分布下速度场仍有曲率，$N$ 步 Euler 的局部截断误差是 $O(1/N^{2})$、全局误差与 $1/N$ 成正比；比例常数取 1 时，$N=10$ 的误差约 10%，所以 flow matching 常配 10 步；rectified flow 再用 reflow 把路径拉直，可压到 1–4 步。</p>
+                <ul>
+                    <li><strong>π0 的做法</strong>：PaliGemma（Google 的视觉语言模型）3B 骨干输出语义特征，一个独立的 flow-matching <strong>action expert</strong>（动作专家子网络，约 3 亿参数）以这些特征为条件，去噪生成 50 Hz 的连续动作块，推理约 10 步。整个前向约 100 ms，配合 1 秒动作块，重规划频率约 10 Hz——证明 flow matching 在机器人动作生成上<strong>训练更快、步数更少</strong>（Physical Intelligence, 2024）。</li>
+                    <li><strong>一致性模型（Consistency Models, Song et al. 2023）</strong>：直接学“ODE 轨迹上任意点 → 终点”的映射，理论上<strong>一步生成</strong>；机器人上用于把扩散策略蒸馏到 1–4 步推理。</li>
+                    <li><strong>为什么步数等于延迟</strong>：控制频率 30–50 Hz 意味着预算 20–33 ms/次。若每次重规划需 100 步去噪 $\times$ 5 ms/步 $=500$ ms，只能靠动作块缓存硬撑；把去噪降到 10 步（约 50 ms）配合块状执行，才能真正闭环。这也是 <a href="8-vla-models.html">8 · VLA 大模型</a> 里双系统架构的动机之一。</li>
+                </ul>
+                <p class="conclusion"><span class="highlight">生成模型选型的工程标尺只有两条：分布表达力（够不够多模态）与推理步数（延迟预算装不装得下）。</span></p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>VAE 与 ELBO：世界模型为什么先学压缩</h2>
+                <p>潜变量模型假设观测 $x$ 由不可见的 $z$ 生成：先验 $p(z)=\mathcal{N}(0,I)$，解码器 $p_\psi(x\mid z)$。这里的 $x$ 就是前面页的观测 $o_t$，$z$ 是单帧压缩码（$q_\phi(o_t)$ 的输出，去掉下标 $t$；本页让同一个 $q_\phi$ 输出均值与方差，即 $q_\phi(z\mid x)$），不要与式 12-1 的潜<em>状态</em> $z_t$（会随动力学演化）混用。真实后验 $p(z\mid x)$ 不可解（要对 $z$ 积分），于是用一个可解的高斯编码器 $q_\phi(z\mid x)$ 去近似它。ELBO（evidence lower bound，证据下界）就是把“不可算的边缘似然”换成“可算的下界”的标准手法。</p>
+                <div class="eq-block"><span class="eq-label">式 12-3 · 从边缘似然到 ELBO</span>
+                    $$ \begin{aligned}
+                    \log p(x)&=\log\mathbb{E}_{q_\phi(z\mid x)}
+                    \Big[\frac{p_\psi(x,z)}{q_\phi(z\mid x)}\Big]\\
+                    &\ge\mathbb{E}_{q_\phi(z\mid x)}\big[\log p_\psi(x\mid z)\big]
+                    -D_{\mathrm{KL}}\big(q_\phi(z\mid x)\,\|\,p(z)\big)
+                    \end{aligned} $$
+                </div>
+                <p>第一步只是把 $p(x)=\int p(x,z)\,\mathrm{d}z$ 写成对 $q$ 的期望；第二步用 Jensen 不等式（$\log$ 是凹函数）。中间那一步只做一次代数拆分：$\log\frac{p(x,z)}{q_\phi(z\mid x)}=\log p_\psi(x\mid z)+\log p(z)-\log q_\phi(z\mid x)$，取 $\mathbb{E}_{q}$ 后，前一项是重建项，后两项合起来正是 $-D_{\mathrm{KL}}(q_\phi(z\mid x)\,\|\,p(z))$。等价地，$\log p(x)=\mathrm{ELBO}+D_{\mathrm{KL}}(q_\phi(z\mid x)\,\|\,p(z\mid x))$，所以最大化 ELBO 同时在最小化后验近似误差；<strong>等号成立当且仅当 $q_\phi(z\mid x)=p(z\mid x)$</strong>。重参数化 $z=\mu_\phi(x)+\sigma_\phi(x)\odot\epsilon,\ \epsilon\sim\mathcal{N}(0,I)$ 让梯度穿过采样。</p>
+                <div class="eq-block"><span class="eq-label">式 12-4 · 高斯后验的 KL 闭式与 β-VAE</span>
+                    $$ \begin{aligned}
+                    D_{\mathrm{KL}}&=\tfrac12\sum_{j=1}^{d}
+                    \big(\mu_j^2+\sigma_j^2-\log\sigma_j^2-1\big),\\
+                    \mathcal{L}_{\beta}&=-\mathbb{E}_{q_\phi(z\mid x)}
+                    \big[\log p_\psi(x\mid z)\big]+\beta\,D_{\mathrm{KL}}
+                    \end{aligned} $$
+                </div>
+                <p>式 12-4 第一行假设 $q=\mathcal{N}(\mu,\operatorname{diag}(\sigma^2))$、$p=\mathcal{N}(0,I)$。数值感受一下：$q=\mathcal{N}(0.5,0.5^2)$ 时，$D_{\mathrm{KL}}=\tfrac12(0.25+0.25-\log0.25-1)=\tfrac12(0.886)=0.443$ nat。$\beta=1$ 是标准 VAE；$\beta>1$ 压得更狠，换取解耦表征；$\beta\lt1$ 更重视重建。</p>
+                <h3>后验坍塌：KL 项赢了，潜变量却废了</h3>
+                <ul>
+                    <li><strong>现象</strong>：训练后期 $D_{\mathrm{KL}}\to0$，$q_\phi(z\mid x)\approx p(z)$ 与 $x$ 无关；把 $z$ 打乱或置零，重建几乎不变。此时 ELBO 不低（解码器靠自身容量硬记数据），但 $z$ 不含信息。</li>
+                    <li><strong>成因</strong>：解码器太强（自回归像素解码、大感受野、skip connection），或 KL 权重升得太快；优化器发现“忽略 $z$”是局部最优。</li>
+                    <li><strong>诊断</strong>：逐维统计 KL，若大量维度低于 $0.01$ nat 即疑似；再算互信息 $I(x;z)$ 的估计（互信息：知道 $z$ 后关于 $x$ 的不确定性减少多少，$z$ 无用则为 0），或做潜变量 swap 测试。</li>
+                    <li><strong>对策</strong>：free bits（每维 KL 低于阈值 $\lambda$ 时不罚）、KL warm-up（$\beta$ 从 0 线性升到目标值）、减弱解码器、dropout、离散潜变量 + commitment loss（编码器输出拉向所选码本向量的惩罚）。</li>
+                </ul>
+                <p class="warning"><strong>对世界模型的特殊风险</strong>：重建损失按像素平均，任务相关的小物体贡献极小。$16\times16$ 的杯子在 $256\times256$ 画面里只占 $256/65{,}536=0.39\%$ 的像素，即使完全预测错，重建损失也只增加千分之几。必须额外加 reward/value 预测头、任务相关区域加权，或用对比学习把“杯子在哪”压进 $z$，否则世界模型会<strong>重建得很像、控制得很瞎</strong>。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>扩散与流匹配：训练目标与采样成本</h2>
+                <p>视频世界模型的主流生成器是扩散模型（DDPM：去噪扩散概率模型；DiT：Diffusion Transformer）或流匹配（rectified flow）。它们都把“生成一段未来”拆成“从噪声逐步去噪”，区别在<strong>前向过程与训练目标</strong>：扩散学噪声，流匹配学速度场。</p>
+                <div class="eq-block"><span class="eq-label">式 12-5 · 扩散模型的去噪目标</span>
+                    $$ \begin{aligned}
+                    x_t&=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\epsilon,
+                    \qquad \epsilon\sim\mathcal{N}(0,I),\\
+                    \mathcal{L}_{\mathrm{den}}&=\mathbb{E}_{t,x_0,\epsilon}
+                    \big[\|\epsilon-\epsilon_\theta(x_t,t)\|_2^2\big]
+                    \end{aligned} $$
+                </div>
+                <p>$\bar\alpha_t=\prod_{s=1}^{t}(1-\beta_s)$ 是噪声日程的累计保留率：$t=0$ 是干净视频，$t=T$ 是纯噪声。式 12-5 的等价视角是<strong>分数匹配</strong>——$\epsilon_\theta$ 在估计 $\nabla_{x_t}\log p_t(x_t)$，所以它既能去噪，也能给能量模型（用 $p(x)\propto e^{-E(x)}$ 定义的模型，其 score 恰为 $-\nabla_xE$）提供梯度。采样时每步调用一次网络，步数 $N$ 就是<strong>推理成本的主开关</strong>。</p>
+                <div class="eq-block"><span class="eq-label">式 12-6 · 流匹配 / rectified flow 目标</span>
+                    $$ \begin{aligned}
+                    x_t&=(1-t)\,x_0+t\,x_1,\qquad t\in[0,1],\\
+                    \mathcal{L}_{\mathrm{fm}}&=\mathbb{E}_{t,x_0,x_1}
+                    \big[\|v_\theta(x_t,t)-(x_1-x_0)\|_2^2\big]
+                    \end{aligned} $$
+                </div>
+                <p>流匹配直接回归“从 $x_0$ 指向 $x_1$ 的速度”，采样是解 ODE：$x_{t+\Delta}=x_t+\Delta\,v_\theta(x_t,t)$。相比扩散的随机微分方程，ODE 路径更直、步数更少；rectified flow 再用“重流”把路径拉直，$4$–$10$ 步即可出可用的视频。代价是训练目标对<strong>路径端点配对</strong>敏感，配对质量差时速度场会学到平均方向、画面变糊。</p>
+                <div class="eq-block"><span class="eq-label">式 12-7 · 采样步数与推理成本</span>
+                    $$ T_{\text{gen}}(N)=t_{\text{ctx}}+N\,t_{\text{step}},\qquad
+                    C_{\text{gen}}(N)\approx N\,C_{\text{step}} $$
+                </div>
+                <p>第一式是墙钟延迟（上下文编码 + $N$ 次去噪），第二式是算力（FLOPs 或 GPU 秒）。两者都对 $N$ <strong>线性</strong>，而质量随 $N$ 边际递减——工程上找“质量拐点”，不要盲目堆步数。</p>
+                <table>
+                    <thead><tr><th>采样步数 $N$</th><th>FVD（↓，量级估计；Fréchet 视频距离：真实/生成视频特征分布的差异，越低越好，式 12-15）</th><th>单帧延迟（$t_{\text{step}}=40$ ms）</th><th>相对算力</th><th>典型用途</th></tr></thead>
+                    <tbody>
+                        <tr><td>1</td><td>~220</td><td>40 ms</td><td>$1\times$</td><td>实时闭环草稿，仅看趋势</td></tr>
+                        <tr><td>4</td><td>~95</td><td>160 ms</td><td>$4\times$</td><td>交互式推演、数据增广粗筛</td></tr>
+                        <tr><td>10</td><td>~48</td><td>0.40 s</td><td>$10\times$</td><td>离线数据工厂的默认档</td></tr>
+                        <tr><td>25</td><td>~35</td><td>1.0 s</td><td>$25\times$</td><td>高质量视频、评测素材</td></tr>
+                        <tr><td>50</td><td>~33</td><td>2.0 s</td><td>$50\times$</td><td>研究对照、质量上限参照</td></tr>
+                    </tbody>
+                </table>
+                <p>表里的数字是<strong>量级估计</strong>（$512\times512$ DiT 级模型、单卡），不是某个具体模型的 benchmark；读法是看趋势：$N$ 从 10 加到 50，延迟 $5\times$，FVD 只降约 30%。对 10 Hz 的闭环控制，单帧预算 100 ms，$N=1$–$2$ 已是极限；这也是“视频世界模型很难直接进实时 MPC”的算力根源——每想象一步都要一次完整采样。</p>
+                <p class="warning"><strong>不要把训练损失当质量指标</strong>：式 12-5 的 $\mathcal{L}_{\mathrm{den}}$ 在 $t$ 上均匀采样，训练损失下降只说明“平均噪声水平上去噪更准”，不保证少步采样（$N$ 小）的轨迹误差小。少步蒸馏、一致性模型（consistency model）之所以难，就是要把“任意 $t$ 的去噪能力”压进“从 $t=T$ 直接跳到 $t=0$ 的映射”，而不是简单把训练损失再降一点。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。页码按本课件当前顺序（标题页算第 1 页），式号不变。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>写出 BC 的最大似然目标，并说出 MSE 与交叉熵各自隐含的分布假设</td><td>第 4 页 · 式 7-1/7-2</td><td>分别用“高斯”和“类别分布”写一遍似然，再对照该页三条损失</td></tr>
+                        <tr><td>☐</td><td>用双峰例子算出 MSE 解为 0、误差 1.0 而任选一峰只有 0.5，并解释均值为什么物理上无效</td><td>第 6 页 · 式 7-8/7-9</td><td>重画该页的双峰图，把均值位置与两条绕行路线标在同一张图上</td></tr>
+                        <tr><td>☐</td><td>写出偏离概率递推，并算出 $\varepsilon=0.01,T=100$ 的复合损失 36.6 步</td><td>第 15 页 · 式 7-22~7-24</td><td>从 $q_{t+1}=q_t+(1-q_t)\varepsilon$ 起，先手算到 $T=5$ 找规律</td></tr>
+                        <tr><td>☐</td><td>解释 DAgger 为什么把 $T^{2}$ 降到 $T$，并说出它在真机上的两个代价</td><td>第 5 页 · 式 7-4；第 15 页 · 式 7-25</td><td>重读“为什么工业界很少真跑 DAgger”三条，各配一个场景</td></tr>
+                        <tr><td>☐</td><td>写出 ACT 的 CVAE 损失，并解释 $\beta=10$ 与 32 维 $z$ 各防什么</td><td>第 7 页 · 式 7-10/7-11</td><td>重读该页“训练时看真值、推理时采样”两段</td></tr>
+                        <tr><td>☐</td><td>由 $k,s,f$ 算出重叠步数、推理占空比与响应延迟，并判断单卡能否每步重规划</td><td>第 16 页 · 式 7-26/7-27</td><td>用 $k=100,s=10$ 重算表中一行，核对 16.5% 与 233 ms</td></tr>
+                        <tr><td>☐</td><td>说出扩散训练目标与 DDIM 推理的区别，并算出 10 步 DDIM 在 50 Hz 下超预算多少</td><td>第 8 页 · 式 7-14/7-15；第 17 页表</td><td>把 $N=10$ 代进 $T_{\text{total}}$，逐项加相机、编码、通信</td></tr>
+                        <tr><td>☐</td><td>比较 diffusion 与 flow matching 的路径、回归目标与采样步数</td><td>第 9 页 · 式 7-17~7-19</td><td>重读该页对比表前两行，自己举一个“路径更直”的例子</td></tr>
+                        <tr><td>☐</td><td>写出动作归一化/反归一化，并解释统计量为什么必须随 checkpoint 保存</td><td>第 12 页 · 式 7-20</td><td>重读“归一化统计量随数据集走”一条，写出部署端要加载的三个量</td></tr>
+                        <tr><td>☐</td><td>解释按帧划分验证集为什么会泄漏，并给出按 episode 划分的做法</td><td>第 12 页；第 14 页失败表</td><td>用“50 条 × 300 帧”的例子算一次孪生帧概率</td></tr>
+                        <tr><td>☐</td><td>由 $n$、$\hat p$ 判断置信区间宽度，并说明“20 次 90%”为什么不能宣称 90% 可信</td><td>第 13 页 · 式 7-21</td><td>代入 $n=20,\hat p=0.9$ 算半宽 0.13，再想 $n=138$ 的来历</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 5 道题；做错 2 道以上，回到清单里对应的两条重读，不要直接翻答案。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自测</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>Q1：为什么 BC 的复合误差是 $O(\varepsilon T^{2})$ 而 RL 不是？</h3>
+                        <div class="answer-section">
+                            <p>BC 只在专家状态分布 $d_{\pi^{*}}$ 上训练，策略自己 rollout 时访问的是 $d_{\pi_\theta}$：每步以 $O(\varepsilon)$ 概率偏离，一旦偏离就进入未训练过的状态，误差在剩余 $O(T)$ 步中持续复合，regret 达 $O(\varepsilon T^{2})$。RL 是 on-policy 优化——价值与策略始终在<strong>自己产生的状态分布</strong>上评估和改进，单步误差直接累加，是 $O(\varepsilon T)$。DAgger 通过在线专家标注把训练分布拉回策略分布，从而恢复 $O(\varepsilon T)$。注意这个 $T^{2}$ 只在 $\varepsilon T\ll1$ 时成立；$\varepsilon T$ 接近 1 时 BC 会饱和到“每步都错”。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>Q2：扩散策略推理慢（100 步去噪），有哪些优化手段？各付出什么代价？</h3>
+                        <div class="answer-section">
+                            <p>① DDIM 把采样降到 10–16 步：代价是轻微精度损失与确定性采样多样性下降；② 一致性模型/蒸馏到 1–4 步：需要额外蒸馏训练，极端少步时质量下降；③ 换 flow matching（直线路径，约 10 步）：需要重新训练；④ 系统层面：action chunk 缓存 + 异步推理（执行旧块的同时生成新块），代价是动作滞后约一个块长；⑤ 减小去噪网络（U-Net 通道数/层数）或量化：精度换延迟。按 50 Hz、20 ms 预算算，10 步 DDIM 在 4090 上仍要 24 ms，单靠换采样器不够，必须叠加动作块。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>Q3：ACT 的 chunk size 从 100 降到 10 会发生什么？temporal ensemble 能完全补救吗？</h3>
+                        <div class="answer-section">
+                            <p>开环段变短、反应更快，但逐步决策的抖动与模态间来回切换回来了，误差复合更接近 $O(\varepsilon T^{2})$。temporal ensemble 通过加权平均相邻块预测能显著平滑轨迹，但它只是“事后平均”，无法恢复长块带来的“一次规划、模态内一致”的性质；对需要长程一致性的任务（如绕障路线选择），小 chunk 仍会在模态边界处犹豫。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>Q4：50 Hz、$k=100$、单次推理 33 ms，若每 10 步重规划，重叠多少？推理占空比多少？</h3>
+                        <div class="answer-section">
+                            <p>重叠 $k-s=90$ 步，即 $90\times20=1800$ ms；占空比 $33/(10\times20)=16.5\%$。此时窗口内有 10 个 chunk，按 $m=0.01$ 的指数权重，有效融合样本数 $N_{\text{eff}}\approx9.25$。若改成每步重规划，占空比 165%，单卡推理跟不上控制周期，队列会持续积压。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>Q5：$\varepsilon=0.005$、$T=400$ 时，BC 的期望错步数是多少？近似式还能用吗？</h3>
+                        <p>① 用闭式 7-24 算；② 用 $\varepsilon T^{2}/2$ 算；③ 两者差多少、说明什么；④ DAgger 的 $\varepsilon T$ 是多少？</p>
+                        <div class="answer-section">
+                            <p>① $(1-\varepsilon)^{T}=0.995^{400}=e^{400\ln0.995}=e^{-2.005}\approx0.1346$；$\mathbb{E}[C]=400-(1-0.1346)/0.005=400-173.1=226.9$ 步。② $0.005\times400^{2}/2=400$ 步。③ 近似高估 $400-226.9=173.1$ 步（约 43%）；因为 $\varepsilon T=2$，已不在 $\varepsilon T\ll1$ 的区间，$q_t$ 很快饱和，真实曲线趋近 $T$，不会按 $T^{2}/2$ 继续涨。④ DAgger 为 $0.005\times400=2$ 步，BC/DAgger $\approx113$ 倍。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="conclusion"><span class="highlight">模仿学习的工程闭环 = 高质量示范（<a href="11-data-teleoperation.html">11 · 数据采集与遥操作</a>）+ 生成式动作头（CVAE/扩散/flow）+ 分块执行 + 可信评测。</span>四者缺一，成功率都会在真机上现出原形。下一章把这些策略装上语义大脑：<a href="8-vla-models.html">8 · VLA 大模型</a>。</p>
+            </div>
+        </section>
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

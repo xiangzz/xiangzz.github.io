@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>具身本体与硬件</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <!-- Slide 1: Title -->
+        <section class="slide title-slide active">
+            <h1>具身本体与硬件</h1>
+            <p>具身智能（Embodied AI）</p>
+            <strong>身体不是算法的容器，而是算法的先验：形态、执行器、传感器与总线</strong>
+        </section>
+
+        <!-- Slide 2: 本体决定算法 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>为什么“本体决定算法”：形态计算</h2>
+                <div class="intro-block">
+                    <p><strong>形态计算（Morphological Computation）</strong>：身体的机械属性（弹性、几何、欠驱动耦合等，其中欠驱动指驱动器数量少于关节数）被动地完成了一部分本该由控制器做的“计算”。控制器的任务是<strong>与形态协作</strong>，而不是对抗它。</p>
+                </div>
+                <ul>
+                    <li><strong>经典证据</strong>：McGeer 1990 的被动动态行走器（passive dynamic walker）无任何驱动与传感，仅靠腿部几何与重力就能沿缓坡稳定行走——“步态”被形态编码了。</li>
+                    <li><strong>现代证据</strong>：ETH 的 ANYmal RL（Hwangbo 2019）必须训练<strong>执行器网络（actuator network）</strong>来建模电机+减速器的非线性扭矩特性，否则 sim-to-real 失败——即硬件特性直接进入策略的观测模型；足端弹性元件吸收了触地冲击，让学习到的策略无需高频反射。</li>
+                    <li><strong>迁移难度</strong>：同一个 RL/IL 算法从 12 自由度（DoF，独立关节数）四足迁到 27+ 自由度人形，动作空间、惯量矩阵（质量分布决定的转动惯性）、接触模式（2 点→可能 0 点支撑）、失稳时间常数（四足约百 ms 级，人形更高但支撑多边形更小）全变，策略必须重训并重新设计域随机化（训练时随机扰动质量、摩擦、延迟等参数）范围。</li>
+                    <li><strong>跨本体学习是补丁而非豁免</strong>：RT-X/Octo/π0 用本体编码（embodiment embedding）共享数据，但结论是<strong>同形态族内迁移有效、跨形态（轮式↔腿式、夹爪↔灵巧手）收益有限</strong>。</li>
+                </ul>
+                <p class="conclusion"><span class="highlight">自由度、关节限位、执行器扭矩-速度包络（各转速下能输出的最大扭矩曲线）、传感器布置，共同定义了策略的观测空间与动作空间。</span>选型错误无法用算法弥补——这就是本章要给出的全部数字的意义。</p>
+            </div>
+        </section>
+
+        <!-- Slide: 前置知识 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学这一章之前：你需要什么</h2>
+                <div class="intro-block">
+                    <p>本章只依赖第 0 章的“力矩、单位、编码器”三件工具和第 1 章的“频率-相位”概念；转动惯量（质量分布对旋转的抵抗）$J\alpha$ 与减速器折算会从第 6 页起现场推导，不用提前学。下面 3 道热身题 5 分钟内做完。</p>
+                </div>
+                <table>
+                    <thead>
+                        <tr><th style="width:18%">前置知识</th><th style="width:31%">具体到哪一步</th><th style="width:19%">在哪补</th><th style="width:32%">本章哪里会用到</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>力矩 = 力 × 力臂</td><td>能算 3 kg 负载在 0.5 m 处的静力矩 14.7 N·m</td><td>0 章「先修知识定量自测」Q4</td><td>式 2-1 的 24.8 N·m 与负载/连杆拆分</td></tr>
+                        <tr><td>编码器位数 ↔ 角度</td><td>会把 $360^\circ/2^{19}$ 换成 2.47 arcsec，再除以减速比 100</td><td>0 章「先修知识定量自测」Q3</td><td>式 2-12 与分辨率表</td></tr>
+                        <tr><td>角分 / 角秒换算</td><td>记得 $1^\circ=60'=3600''$，能把 2 arcmin 写成 120 arcsec</td><td>本页热身 2</td><td>迟滞 1-2 arcmin、式 2-14 的误差合成</td></tr>
+                        <tr><td>延迟 ↔ 相位</td><td>会用 $\Delta\phi=2\pi f\tau$ 算 2 ms 在 50 Hz 的 36°</td><td>0 章「先修知识定量自测」Q6</td><td>式 2-16 与总线抖动</td></tr>
+                        <tr><td>效率与折算</td><td>知道 80% 效率意味着输出扭矩 $=\eta\,i\,\tau_m$，不是 $i\tau_m$</td><td>0 章 Q4 的 $14.7/(100\times0.8)$</td><td>式 2-4 与式 2-8</td></tr>
+                    </tbody>
+                </table>
+                <p>谐波、RV、QDD、SEA 这些名词本章「关节与执行器」页会逐个定义；不用提前背，只要知道它们都是“电机 + 某种传动”。</p>
+                <h3>热身自测（3 题，5 分钟；答不出就看对应章节）</h3>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>热身 1：水平伸展的静力矩</h3>
+                        <p>3 kg 负载水平伸在 0.5 m 处，肩关节需要多少静力矩？</p>
+                        <div class="answer-section">
+                            <p>① 力臂 0.5 m，力 $mg=3\times9.81=29.4\ \text{N}$；② $\tau=29.4\times0.5=14.7\ \text{N}\cdot\text{m}$。本章算例把连杆质量也加进来，得到 24.8 N·m；算不出 → 回 0 章「先修知识定量自测」Q4。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 2：19 位编码器有多细</h3>
+                        <p>$2^{19}\approx5.24\times10^{5}$，一周是 $1.296\times10^{6}$ 角秒。19 位编码器本身的分辨率约多少角秒？经 100:1 减速器后呢？</p>
+                        <div class="answer-section">
+                            <p>① 每格 $360^\circ/2^{19}=6.87\times10^{-4}{}^\circ$；② 换成角秒：$1.296\times10^{6}/(5.24\times10^{5})\approx2.47''$；③ 经 100:1 后输出端 $2.47/100=0.0247''$。注意这是理论值，机械迟滞通常是它的几千倍。算不出 → 回 0 章 Q3。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 3：2 ms 延迟的相位</h3>
+                        <p>2 ms 纯延迟在 50 Hz 处造成多少度相位滞后？</p>
+                        <div class="answer-section">
+                            <p>① $\Delta\phi=2\pi f\tau=2\pi\times50\times0.002=0.628\ \text{rad}$；② 换度：$0.628\times180/\pi=36^\circ$。相位裕度通常只有 30-60°，2 ms 就能吃掉大半。算不出 → 回 0 章 Q6。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning"><strong>如果热身 3 题错 2 题以上</strong>：先回 <a href="0-preliminary.html">0 · 预备知识</a> 的「先修知识定量自测」页重做 Q3、Q4、Q6，再回来读本章算例；只错 1 题，按表中「在哪补」那一列补 15 分钟即可。</p>
+            </div>
+        </section>
+
+        <!-- Slide 3: 形态分类 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>形态分类对比</h2>
+                <figure class="concept-figure">
+                <img src="./images/2-embodiment-forms.svg" alt="四种本体形态并排对比：六轴机械臂 6 到 7 自由度、负载 5 到 20 公斤、固定工位；四足 12 自由度、负载 10 到 20 公斤、非结构化地形；双足人形 20 到 40 以上自由度、负载 5 到 15 公斤、适应楼梯与人类环境；移动底盘加臂为底盘 2 到 3 自由度加臂、负载 50 公斤以上（整机）、平坦地面。底部结论为固定工位选机械臂、非结构化地形选腿式、轮式最省能。" loading="lazy">
+                <figcaption>
+                <span class="fig-tag">图 2-1</span>
+                四列把四种本体放在同一组标尺上：上方是几何线稿，下方是自由度、负载、地形能力与典型任务四组数字。读图时先看<strong>地形能力</strong>——固定工位用机械臂、非结构化地形用腿式、平坦地面长时作业用轮式；自由度决定动作空间维度，负载决定任务上限。
+                这正是本章的选型结论：<strong>形态选择先于算法</strong>，先把接触模式与可达空间定下来，再谈策略。
+                </figcaption>
+                </figure>
+                <table>
+                    <thead>
+                        <tr><th>形态</th><th>典型自由度</th><th>负载</th><th>重复定位精度</th><th>成本量级</th><th>适合任务</th><th>控制难度</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>固定工业臂（6/7 轴）</td><td>6-7</td><td>3-500 kg（常用 5-20）</td><td>±0.02-0.05 mm</td><td>10-100 万元</td><td>结构化单元：焊接、装配、码垛</td><td>低（位置控制成熟）</td></tr>
+                        <tr><td>协作臂（cobot）</td><td>6-7 + 关节力控</td><td>3-35 kg</td><td>±0.03-0.1 mm</td><td>10-50 万元</td><td>人机共存装配、科研操作平台</td><td>中</td></tr>
+                        <tr><td>复合移动操作（底盘+臂）</td><td>底盘 2-3 + 臂 6-7（+ 升降）</td><td>臂 3-10 kg</td><td>底盘 ±10-50 mm</td><td>20-100 万元</td><td>室内物流、货架补货、移动操作研究</td><td>中高（底盘-臂耦合）</td></tr>
+                        <tr><td>四足</td><td>12-16（每腿 3）+ 可选臂</td><td>通常无臂，驮载 5-15 kg</td><td>—</td><td>2-100 万元（Go2 消费级至 ANYmal 工业级）</td><td>非结构化地形巡检、RL 研究标准平台</td><td>高（动态平衡）</td></tr>
+                        <tr><td>双足人形</td><td>23-50+（腿 10-12、腰 1-3、臂 12-14、手 12-20+）</td><td>单臂 3-20 kg</td><td>—</td><td>10 万-200 万元</td><td>通用场景的“人类环境适配”叙事</td><td>极高（欠驱动浮动基座）</td></tr>
+                        <tr><td>轮式人形</td><td>底盘 2-3 + 上身 10-20</td><td>单臂 3-10 kg</td><td>—</td><td>10-100 万元</td><td>平地物流/零售/科研，续航与稳定性优于腿式</td><td>中（无动态平衡问题，但有倾倒约束）</td></tr>
+                        <tr><td>灵巧手</td><td>关节 16-24，驱动 6-20（欠驱动）</td><td>捏持 1-5 kg</td><td>指尖 ±1 mm 级</td><td>2 千-100 万元</td><td>手内操作、工具使用</td><td>极高</td></tr>
+                        <tr><td>软体机器人</td><td>理论无限（连续体）</td><td>小</td><td>低</td><td>研究级</td><td>易碎物、医疗、极端环境</td><td>高（建模本身是难题）</td></tr>
+                    </tbody>
+                </table>
+                <p>表头的<strong>重复定位精度</strong>指多次往返同一点的一致性，不是“指哪到哪”的绝对精度（两者区别见第 9 页）。</p>
+                <p>选型第一问不是“哪个先进”，而是<strong>任务需要哪种接触模式与可达空间</strong>：桌面操作选臂，跨障碍选腿式，平地长时作业选轮式。形态细节见 <a href="1-introduction.html">1 · 具身智能概论</a> 的路线讨论。</p>
+            </div>
+        </section>
+
+        <!-- Slide 4: 关节与执行器 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>关节与执行器：从减速器到准直驱</h2>
+                <table>
+                    <thead>
+                        <tr><th>方案</th><th>构成</th><th>减速比</th><th>反向可驱动性</th><th>力控特性</th><th>代表应用</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>无刷电机 + 谐波减速器（harmonic / strain wave）</td><td>柔轮弹性变形传动</td><td>50-160:1</td><td>差</td><td>背隙（backlash，齿轮换向空程）小（&lt;1 arcmin），传动精度最高；效率约 70-85%，柔轮为疲劳寿命瓶颈</td><td>工业臂腕部、多数人形旋转关节</td></tr>
+                        <tr><td>无刷电机 + RV 减速器</td><td>摆线针轮 + 行星两级</td><td>30-200:1</td><td>差</td><td>刚度高、抗冲击、效率约 85-90%，但重、贵</td><td>工业臂基座/大关节</td></tr>
+                        <tr><td>无刷电机 + 行星减速器</td><td>齿轮级联</td><td>3-100:1</td><td>中</td><td>便宜、背隙中等（几 arcmin 至十几 arcmin）</td><td>电动缸、轮式底盘、低成本关节</td></tr>
+                        <tr><td>准直驱 QDD（quasi-direct drive）</td><td>低减速比行星（单级）+ 大扭矩密度（单位质量能输出的扭矩，N·m/kg）电机</td><td>4-10:1</td><td><strong>好</strong></td><td>力控透明度高：电机侧电流≈关节扭矩；代价是扭矩密度低，同扭矩下电机更大更重</td><td>MIT Mini Cheetah、宇树、多数腿式/部分人形关节</td></tr>
+                        <tr><td>串联弹性驱动 SEA（series elastic actuator）</td><td>电机-减速器-<strong>串联弹簧</strong>-负载，测弹簧形变得力</td><td>高</td><td>中（弹簧解耦冲击）</td><td>力测量精度高、天然柔顺；弹簧限制力控带宽（典型 &lt;10 Hz 力闭环）</td><td>外骨骼、双足脚踝（如早期 Cassie）、仿人平台</td></tr>
+                        <tr><td>直驱（direct drive）</td><td>无减速器</td><td>1:1</td><td>极好</td><td>零背隙、带宽最高；同等扭矩下体积重量不可接受</td><td>少数轻载高动态关节</td></tr>
+                    </tbody>
+                </table>
+                <h3>读关节规格表必须分清的指标</h3>
+                <ul>
+                    <li><strong>额定（连续）扭矩 vs 峰值扭矩</strong>：峰值通常是额定的 2-3 倍，只允许持续数秒（受绕组 $I^{2}R$ 发热限制）；选型按额定、验证动态按峰值。</li>
+                    <li><strong>扭矩密度</strong>（N·m/kg）：QDD 关节约 20-50 N·m/kg，谐波方案模组可达 50-150 N·m/kg——这解释了人形机器人为什么离不开谐波/行星组合。</li>
+                    <li><strong>扭矩-速度包络</strong>：峰值扭矩只在低速段可用，高速段受反电动势与功率限制恒功率下降。</li>
+                    <li><strong>背隙、反向可驱动性（负载能否反推电机）、力控带宽（力闭环能跟踪的最高频率）、效率</strong>：决定该关节能否用于接触任务——谐波关节做力控要靠电流观测+摩擦补偿，QDD 可以直接透传。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 5: 扭矩选型算例 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>数值算例：肩俯仰关节峰值扭矩选型（完整代入）</h2>
+                <p>工况：7 自由度臂的肩俯仰关节，手臂水平完全伸展，末端负载 3 kg，最大角加速度 20 rad/s²，重力与惯性扭矩同向叠加。初选谐波减速器 $i=100$、效率 $\eta=0.80$，电机扭矩常数 $K_t=0.12\ \text{N}\cdot\text{m/A}$，安全系数 $S_f=1.5$。</p>
+                <p>已知：连杆 $m=2.5\ \text{kg}$、$L=0.70\ \text{m}$（均质细杆，质心在 $L/2=0.35\ \text{m}$）；末端负载 $m_p=3.0\ \text{kg}$、力臂 $r_p=0.55\ \text{m}$；$\alpha=20\ \text{rad/s}^2$（约 0.3 s 内从 0 到 6 rad/s）；转子 $J_r=4\times10^{-5}\ \text{kg}\cdot\text{m}^2$；谐波减速器脂润滑。</p>
+                <h3>第 1 步：重力扭矩</h3>
+                <div class="eq-block"><span class="eq-label">式 2-1 · 水平伸展位的重力扭矩</span>
+                    $$ \tau_g=g\left(m\frac{L}{2}+m_p r_p\right) $$
+                </div>
+                <p>代入：$(2.5\times0.35+3.0\times0.55)\times9.81=(0.875+1.65)\times9.81=24.8\ \text{N}\cdot\text{m}$。其中负载贡献 16.2 N·m，连杆贡献 8.6 N·m。</p>
+                <h3>第 2 步：负载侧惯量与惯性扭矩</h3>
+                <div class="eq-block"><span class="eq-label">式 2-2 · 绕肩轴的转动惯量</span>
+                    $$ J_{\text{load}}=\frac{1}{3}mL^{2}+m_p r_p^{2} $$
+                </div>
+                <p>细杆绕端点用 $mL^2/3$，不是 $mL_{\text{com}}^2/3$——把质心距离当全长会把惯量低估 4 倍。代入：$2.5\times0.49/3+3.0\times0.3025=0.408+0.908=1.316\ \text{kg}\cdot\text{m}^2$。惯性扭矩 $\tau_a=J_{\text{load}}\alpha=1.316\times20=26.3\ \text{N}\cdot\text{m}$。</p>
+                <h3>第 3 步：关节侧峰值扭矩与安全系数</h3>
+                <div class="eq-block"><span class="eq-label">式 2-3 · 关节侧设计扭矩</span>
+                    $$ \tau_{\text{joint}}=S_f\left(\tau_g+\tau_a\right) $$
+                </div>
+                <p>$\tau_{\text{joint}}=1.5\times(24.8+26.3)=76.6\ \text{N}\cdot\text{m}$。校验：在 0.55 m 处等效静载 $76.6/(0.55\times9.81)=14.2\ \text{kg}$，大于实际 5.5 kg 的臂+负载，安全系数可见。</p>
+                <h3>第 4 步：折算到电机轴</h3>
+                <div class="eq-block"><span class="eq-label">式 2-4 · 电机侧扭矩（含转子惯量）</span>
+                    $$ \tau_m=\frac{\tau_{\text{joint}}}{i\,\eta}+J_r\,i\,\alpha $$
+                </div>
+                <p>电机转速是关节的 $i$ 倍，角加速度也是 $i\alpha=2000\ \text{rad/s}^2$。代入：$76.6/(100\times0.8)+4\times10^{-5}\times2000=0.958+0.080=1.04\ \text{N}\cdot\text{m}$。峰值电流 $I=\tau_m/K_t=1.04/0.12=8.7\ \text{A}$。</p>
+                <h3>第 5 步：工作循环与热校核</h3>
+                <div class="eq-block"><span class="eq-label">式 2-5 · 周期均方根扭矩</span>
+                    $$ \tau_{\text{rms}}=\sqrt{\frac{1}{T}\sum_k\tau_k^{2}\Delta t_k} $$
+                </div>
+                <p>循环为 0.3 s @ 51.1 N·m（即 $\tau_g+\tau_a=24.8+26.3=51.1$，不含安全系数）、0.7 s @ 24.8 N·m、0.3 s @ 1.5 N·m、1.7 s @ 24.8 N·m，周期 $T=3.0$ s，代入式 2-5：$\tau_{\text{rms}}=\sqrt{\frac{51.1^2\times0.3+24.8^2\times0.7+1.5^2\times0.3+24.8^2\times1.7}{3.0}}=27.5\ \text{N}\cdot\text{m}$；折算到电机侧 $27.5/(100\times0.8)=0.344\ \text{N}\cdot\text{m}$，$I_{\text{rms}}=0.344/0.12=2.9\ \text{A}$。</p>
+                <p>峰值/均方根 = 1.86。铜损按 $I^2R$ 计，峰值电流 8.7 A 的发热是均方根 2.9 A 的 9 倍——所以峰值只能持续数秒，连续搬运必须按 S1（连续工作制；S2 为短时工作制）额定（≥0.35 N·m）选电机。再校核转速：关节 2 rad/s 对应电机 200 rad/s（约 1910 rpm），若电机在高速段扭矩下降，峰值包络还要打折。</p>
+                <p class="conclusion"><span class="highlight">三条选型纪律：</span>按最恶劣位形算峰值、按 S1 工作制算均方根、按 $J_{\text{load}}/i^2$ 检查反射惯量（折算到电机侧的负载惯量，下一页式 2-8 推导）。反射惯量 $1.316/100^2=1.32\times10^{-4}\ \text{kg}\cdot\text{m}^2$，是转子 $4\times10^{-5}$ 的 3.3 倍——高减速比让电机“感觉不到”负载，也同时屏蔽了外力，这是力控差的根源。</p>
+            </div>
+        </section>
+
+        <!-- Slide 6: 扭矩估算的通用推导 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>从单关节到整臂：扭矩估算的通用推导</h2>
+                <p>上一页是单关节手算。真实选型要把“重力、惯性、耦合、摩擦、效率”逐项拆开；结论是：<strong>静载估算只能定数量级，准静态 + 惯性可定型号，最终必须用 RNEA（递推牛顿-欧拉法，第 3 章展开）沿真实轨迹校核。</strong></p>
+                <p>对 $n$ 关节串联臂，第 $i$ 个连杆的重力经雅可比映射到各关节：</p>
+                <div class="eq-block"><span class="eq-label">式 2-6 · 重力项的雅可比形式</span>
+                    $$ \tau_g(q)=\sum_{i=1}^{n}J_{v_i}^{\mathsf T}(q)\,m_i g $$
+                </div>
+                <p>$J_{v_i}$ 是第 $i$ 个质心的平动雅可比（$3\times n$），$g$ 为重力向量。它等价于动力学方程中的 $g(q)$；区别只是写法——前者按连杆求和，后者由拉格朗日法整体导出。完整动力学还要加惯性项与科氏项：</p>
+                <div class="eq-block"><span class="eq-label">式 2-7 · 惯性、科氏与重力</span>
+                    $$ \tau=M(q)\ddot q+C(q,\dot q)\dot q+g(q) $$
+                </div>
+                <p>选型时不必每次都算 $M(q)$：取最恶劣位形，用 $M_{ii}(q)\alpha_i$ 近似第 $i$ 关节的惯性扭矩，再把耦合项乘以 1.2-1.3 的系数。最终用 RNEA（第 3 章）沿真实轨迹复核，误差可压到 5% 以内。</p>
+                <h3>减速器为什么除以 $i\eta$</h3>
+                <p>从功率守恒出发：电机侧功率 $P_m=\tau_m\omega_m$，经减速器后 $P_l=\eta P_m$，且 $\omega_m=i\omega_l$。代入得</p>
+                <div class="eq-block"><span class="eq-label">式 2-8 · 减速器的扭矩与惯量折算</span>
+                    $$ \tau_l=\eta\,i\,\tau_m,\qquad \tau_m=\frac{\tau_l}{i\,\eta},\qquad J_{\text{ref}}=\frac{J_l}{i^{2}} $$
+                </div>
+                <p>惯量折算来自动能：$\tfrac12J_l\omega_l^2=\tfrac12J_l(\omega_m/i)^2$，所以等效到电机侧是 $J_l/i^2$。代入上一页：$1.316/100^2=1.32\times10^{-4}\ \text{kg}\cdot\text{m}^2$，仅为转子 $4\times10^{-5}$ 的 3.3 倍；若改用 $i=9$ 的 QDD，反射惯量 0.0163，是转子的 406 倍；若直驱 $i=1$，反射惯量 1.316，是转子的 3.3 万倍。这就是“高减速比好控制、难力控”的定量解释。</p>
+                <h3>扭矩-速度包络：峰值不是常数</h3>
+                <div class="eq-block"><span class="eq-label">式 2-9 · 恒扭矩区与恒功率区</span>
+                    $$ \tau(\omega)=\min\left(\tau_{\text{peak}},\ \frac{P_{\max}}{\omega}\right),\qquad \omega_b=\frac{P_{\max}}{\tau_{\text{peak}}} $$
+                </div>
+                <p>低速段受绕组电流与磁饱和限制，输出恒扭矩；超过基速 $\omega_b$ 后受反电动势与功率限制，扭矩按 $1/\omega$ 下降。上一页电机在 1910 rpm 处若已过基速，峰值 1.04 N·m 要打折——选型时必须同时看扭矩-速度曲线，不能只看峰值扭矩一个数。</p>
+                <table>
+                    <thead><tr><th>估算层级</th><th>输入</th><th>典型误差</th><th>用途</th></tr></thead>
+                    <tbody>
+                        <tr><td>静载</td><td>一个最恶劣位形 + 重力</td><td>20%-40%</td><td>初选减速比与电机系列</td></tr>
+                        <tr><td>准静态 + 惯性</td><td>加 $J\alpha$、负载、安全系数</td><td>10%-20%</td><td>确定型号与峰值电流</td></tr>
+                        <tr><td>全动力学 RNEA</td><td>真实 $q,\dot q,\ddot q$ 轨迹</td><td>&lt;5%（相对模型）</td><td>热校核、寿命、控制器增益</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>安全系数怎么取</strong>：科研臂 1.3-1.5，人形/协作 1.5-2.0，载人/医疗 2.0 以上。安全系数不是“拍脑袋的余量”，它要覆盖四类不确定性：负载参数偏差、模型误差、磨损与润滑退化、碰撞冲击。取 1.5 意味着 76.6 N·m 的设计峰值对应 51.1 N·m 的实际峰值。</p>
+            </div>
+        </section>
+
+        <!-- Slide 7: 减速器定量对比 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>减速器定量对比：谐波、RV、行星与 QDD</h2>
+                <p>结论先行：<strong>谐波赢在零背隙与扭矩密度，RV 赢在刚度与抗冲击，行星赢在效率与成本，QDD 赢在背驱与力控透明度。</strong>没有一种减速器同时赢四项，选型就是选“哪项指标可以牺牲”。</p>
+                <table>
+                    <thead>
+                        <tr><th>类型</th><th>减速比</th><th>背隙 / 迟滞</th><th>扭转刚度 (N·m/rad)</th><th>效率</th><th>寿命</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>谐波（CSF/CSG）</td><td>50-150</td><td>背隙 0；迟滞 1-2 arcmin</td><td>$10^{4}$-$10^{5}$</td><td>70%-85%</td><td>5k-10k h</td></tr>
+                        <tr><td>RV（摆线针轮）</td><td>30-200</td><td>≤1 arcmin</td><td>$10^{5}$-$10^{6}$</td><td>85%-90%</td><td>10k-20k h</td></tr>
+                        <tr><td>行星</td><td>3-100</td><td>3-15 arcmin</td><td>$10^{4}$-$10^{5}$</td><td>90%-97%</td><td>5k-20k h</td></tr>
+                        <tr><td>QDD（低减速行星）</td><td>4-10</td><td>5-15 arcmin</td><td>$10^{3}$-$10^{4}$</td><td>90%-95%</td><td>5k-10k h</td></tr>
+                        <tr><td>蜗轮蜗杆</td><td>10-100</td><td>5-20 arcmin</td><td>$10^{4}$-$10^{5}$</td><td>30%-70%</td><td>2k-10k h</td></tr>
+                    </tbody>
+                </table>
+                <table>
+                    <thead>
+                        <tr><th>类型</th><th>扭矩密度 (N·m/kg)</th><th>单关节成本</th><th>背驱</th><th>典型位置</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>谐波（CSF/CSG）</td><td>50-150</td><td>0.3-1.5 万元</td><td>差</td><td>腕、肘、人形旋转关节</td></tr>
+                        <tr><td>RV（摆线针轮）</td><td>40-100</td><td>0.5-3 万元</td><td>差</td><td>工业臂基座、大臂</td></tr>
+                        <tr><td>行星</td><td>20-60</td><td>200-2000 元</td><td>中</td><td>轮式底盘、电动缸、低成本关节</td></tr>
+                        <tr><td>QDD（低减速行星）</td><td>20-50</td><td>500-3000 元</td><td>好</td><td>四足/人形腿、需要力控的关节</td></tr>
+                        <tr><td>蜗轮蜗杆</td><td>10-30</td><td>300-2000 元</td><td>自锁</td><td>低速升降、自锁支撑</td></tr>
+                    </tbody>
+                </table>
+                <p>数据为厂商目录与文献的<strong>典型区间</strong>（Harmonic Drive CSF/CSG 2023、Nabtesco RV 2022、Neugart 2023、宇树 QDD 规格 2024），随尺寸、润滑与负载变化，不能当精确值用。</p>
+                <div class="eq-block"><span class="eq-label">式 2-10 · 效率的定义</span>
+                    $$ \eta=\frac{P_{\text{out}}}{P_{\text{in}}}=\frac{\tau_l\,\omega_l}{\tau_m\,\omega_m} $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 2-11 · 反向驱动的突破扭矩</span>
+                    $$ \tau_l^{\text{break}}\approx i\,\eta_{\text{rev}}T_{f,m}+T_{f,g} $$
+                </div>
+                <p>$T_{f,m}$ 为电机侧静摩擦与齿槽转矩，$T_{f,g}$ 为减速器自身摩擦，$\eta_{\text{rev}}$ 为反向传动效率；式 2-11 就是把电机侧摩擦按 $i\eta_{\text{rev}}$ 折算到输出端，再加 $T_{f,g}$。取 $T_{f,m}=0.02\ \text{N}\cdot\text{m}$、$i=100$、$\eta_{\text{rev}}=0.8$，输出端需要约 1.6 N·m 才能推动电机；$i=9$ 的 QDD 只需 0.14 N·m。人手臂轻推末端就能带动关节，靠的正是低减速比与低摩擦，而不是“电机更大力”。</p>
+                <h3>三个容易被混淆的精度指标</h3>
+                <ul>
+                    <li><strong>背隙（backlash）</strong>：齿轮间隙，换向时输出不动而输入先走的角度。谐波标称零背隙，但仍有<strong>迟滞（hysteresis loss）</strong> 1-2 arcmin，来自柔轮弹性与摩擦。</li>
+                    <li><strong>扭转刚度</strong>：$50\ \text{N}\cdot\text{m}$ 负载下，$k=10^{5}\ \text{N}\cdot\text{m/rad}$ 的谐波扭 0.5 mrad（0.029°），$k=10^{4}$ 则扭 5 mrad（0.29°）。刚度不足会让末端在受力时“软下去”，力控与定位都受影响。</li>
+                    <li><strong>重复定位精度</strong>：多次往返到同一点的一致性，通常 0.02-0.1 mm；<strong>绝对精度</strong>是“指哪到哪”，未标定时可差 1-5 mm。厂商常把前者当后者宣传。</li>
+                </ul>
+                <p class="conclusion"><span class="highlight">选型口诀：</span>腕部要轻要准 → 谐波；基座要大要抗冲击 → RV；腿式要背驱要便宜 → QDD；低速自锁 → 蜗轮蜗杆。人形关节的常见组合是“髋/膝 QDD 或行星 + 肘/腕谐波”，在扭矩密度与力控透明度之间折中。</p>
+            </div>
+        </section>
+
+        <!-- Slide 8: 编码器分辨率与重复定位 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>编码器分辨率、背隙与重复定位精度</h2>
+                <p>结论先行：<strong>19 位编码器经 100:1 减速后，理论分辨率 0.025 arcsec、在 0.5 m 处 0.06 μm；但谐波迟滞 1 arcmin 就有 146 μm。</strong>精度瓶颈几乎从不在编码器位数，而在减速器迟滞、结构柔度与热漂移。</p>
+                <div class="eq-block"><span class="eq-label">式 2-12 · 编码器角分辨率</span>
+                    $$ \Delta\theta=\frac{360^\circ}{2^{n}},\qquad \Delta\theta_o=\frac{\Delta\theta}{i} $$
+                </div>
+                <p>$n$ 为位数，$i$ 为减速比。若编码器直接装在关节输出端（$i=1$），分辨率就是 $\Delta\theta$；装在电机侧，输出端还要除以 $i$。</p>
+                <table>
+                    <thead>
+                        <tr><th>位数</th><th>分辨率<br>(arcsec)</th><th>关节直连：1 kHz 测速噪声<br>(rad/s)</th><th>电机侧 + 100:1<br>输出分辨率 (arcsec)</th><th>0.5 m 处<br>位置量化 (μm)</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>12</td><td>316</td><td>1.53</td><td>3.16</td><td>7.7</td></tr>
+                        <tr><td>14</td><td>79.1</td><td>0.383</td><td>0.791</td><td>1.92</td></tr>
+                        <tr><td>17</td><td>9.89</td><td>0.0479</td><td>0.0989</td><td>0.24</td></tr>
+                        <tr><td>19</td><td>2.47</td><td>0.0120</td><td>0.0247</td><td>0.060</td></tr>
+                        <tr><td>21</td><td>0.618</td><td>0.0030</td><td>0.00618</td><td>0.015</td></tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">式 2-13 · 差分测速的量化噪声</span>
+                    $$ \sigma_{\dot q}\approx\frac{\Delta\theta_o}{\Delta t} $$
+                </div>
+                <p>$\Delta t=1\ \text{ms}$ 时，14 位关节直连编码器的测速噪声高达 0.38 rad/s——比很多关节的真实速度还大，必须靠滤波、更高位数或电机侧编码器（除以 $i$ 后只剩 0.0038 rad/s）。这也解释了为什么“14 位够用”只对慢速大关节成立，对 1 kHz 力控不够。</p>
+                <h3>重复定位精度的误差堆叠</h3>
+                <div class="eq-block"><span class="eq-label">式 2-14 · 独立误差的均方根合成</span>
+                    $$ \delta_{\text{total}}=\sqrt{\delta_g^2+\delta_e^2+\delta_s^2+\delta_T^2} $$
+                </div>
+                <p>$\delta_g$ 为减速器迟滞，$\delta_e$ 为编码器，$\delta_s$ 为结构柔度，$\delta_T$ 为热漂移。取谐波迟滞 60 arcsec、编码器 0.03 arcsec、结构 30 arcsec、热 20 arcsec：$\delta_{\text{total}}=\sqrt{3600+900+400}\approx70\ \text{arcsec}=0.019^\circ$，在 0.5 m 处约 170 μm。若厂商宣称“重复 ±0.05 mm”，在 0.5 m 处对应总角度 20.6 arcsec——比单一项谐波迟滞还小，必须确认测试臂长、负载与温度条件。</p>
+                <table>
+                    <thead><tr><th>指标</th><th>典型值</th><th>定义与测法</th></tr></thead>
+                    <tbody>
+                        <tr><td>重复定位精度</td><td>±0.02-0.1 mm</td><td>同一点往返 30 次，看分布宽度（通常 3σ）</td></tr>
+                        <tr><td>绝对定位精度</td><td>±0.1-0.5 mm（标定后）；±2-5 mm（未标定）</td><td>指令位姿与实测位姿的偏差，需激光跟踪仪</td></tr>
+                        <tr><td>背隙</td><td>谐波 0；行星 3-15 arcmin</td><td>换向时输出不动、输入先走的角度</td></tr>
+                        <tr><td>迟滞</td><td>谐波 1-2 arcmin</td><td>加载-卸载循环中同扭矩下的角度差</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>工程含义</strong>：做抓取时，重复定位精度决定“每次能否回到同一点”，绝对精度决定“第一次能否到正确点”。前者靠机械与闭环，后者靠运动学标定（第 3 章）与手眼标定（本章后文）。把重复精度当绝对精度用，是新手最常见的 10 倍误差来源。</p>
+            </div>
+        </section>
+
+        <!-- Slide 9: 执行器带宽与背驱 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>执行器带宽与背驱：为什么力控差一个数量级</h2>
+                <p>结论先行：<strong>谐波关节的力控带宽通常 10-50 Hz，QDD 50-200 Hz，直驱可到数百 Hz。</strong>差别不在“电机快不快”，而在减速器的摩擦、迟滞、反射惯量与背驱死区。</p>
+                <p>把关节看作“惯量-阻尼-刚度”二阶系统，外力矩 $\tau_{\text{ext}}$ 与输出角 $\theta$ 的关系为</p>
+                <div class="eq-block"><span class="eq-label">式 2-15 · 关节的二阶模型</span>
+                    $$ J\ddot\theta+b\dot\theta+k\theta=\tau_{\text{ext}},\qquad \omega_n=\sqrt{\frac{k}{J}},\quad \zeta=\frac{b}{2\sqrt{kJ}} $$
+                </div>
+                <p>刚度 $k$ 越大，固有频率越高，位置越“硬”；但力控要的是“柔”，并且要能测出外力。谐波的 $k$ 高，固有频率可到 100 Hz 以上，然而摩擦与迟滞让<strong>可辨识的外力矩</strong>在小信号下被淹没，实际力闭环只能做到 10-50 Hz。</p>
+                <div class="eq-block"><span class="eq-label">式 2-16 · 延迟给出的带宽上限</span>
+                    $$ f_{\text{bw}}\approx\frac{1}{2\pi\tau_d} $$
+                </div>
+                <p>把纯延迟近似为一阶惯性环节 $1/(1+\tau_d s)$，它的 $-3$ dB 带宽就是 $1/(2\pi\tau_d)$——表中“一阶近似”即此意；延迟翻倍，可用带宽减半。</p>
+                <table>
+                    <thead><tr><th>纯延迟 $\tau_d$</th><th>1 ms</th><th>2 ms</th><th>5 ms</th><th>10 ms</th></tr></thead>
+                    <tbody>
+                        <tr><td>一阶近似带宽</td><td>159 Hz</td><td>79.6 Hz</td><td>31.8 Hz</td><td>15.9 Hz</td></tr>
+                    </tbody>
+                </table>
+                <table>
+                    <thead>
+                        <tr><th>方案</th><th>力矩带宽</th><th>刚度 (N·m/rad)</th><th>背隙 / 迟滞</th><th>背驱突破扭矩</th><th>典型用途</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>直驱</td><td>200-500 Hz</td><td>电磁刚度，无机械弹簧</td><td>0</td><td>&lt;0.05 N·m</td><td>高动态轻载、触觉研究</td></tr>
+                        <tr><td>QDD</td><td>50-200 Hz</td><td>$10^{3}$-$10^{4}$</td><td>5-15 arcmin</td><td>0.1-0.5 N·m</td><td>四足/人形腿、协作关节</td></tr>
+                        <tr><td>谐波 + 电流估力</td><td>10-50 Hz</td><td>$10^{4}$-$10^{5}$</td><td>迟滞 1-2 arcmin</td><td>2-5 N·m</td><td>工业臂、低成本人形</td></tr>
+                        <tr><td>谐波 + 关节力矩传感器</td><td>20-100 Hz</td><td>$10^{4}$-$10^{5}$</td><td>迟滞 1-2 arcmin</td><td>2-5 N·m</td><td>协作臂、精密装配</td></tr>
+                        <tr><td>SEA（串联弹性）</td><td>5-20 Hz</td><td>$500$-$5000$</td><td>弹簧无背隙</td><td>由弹簧决定</td><td>外骨骼、双足脚踝、仿人</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>一个反直觉的算例</strong>：谐波取 $k=5\times10^{4}$、$J=0.1$，$\omega_n=\sqrt{5\times10^{5}}=707\ \text{rad/s}=112\ \text{Hz}$；QDD 取 $k=2\times10^{3}$、$J=0.1$，$\omega_n=141\ \text{rad/s}=22\ \text{Hz}$。按固有频率，谐波更“快”；但实测力控带宽反而是 QDD 更高——因为 QDD 摩擦小、背隙小、电流与力矩近似成正比，而谐波要在 1-2 arcmin 的迟滞和 30% 的摩擦里“找”外力。带宽不是单一刚度决定的。</p>
+                <p><strong>背驱怎么测</strong>：断电，用测力计在末端缓慢推拉，记录“开始动”的力矩（突破扭矩）与往返的力矩-角度回环。回环面积就是摩擦损耗，回环宽度就是迟滞。谐波关节的突破扭矩常为额定扭矩的 3%-10%；QDD 可低到 1% 以下。这个数直接决定“拖动示教”与“碰撞柔顺”能不能做。</p>
+                <p class="warning"><strong>选型建议</strong>：需要与人/环境频繁接触、要求透明力反馈 → QDD 或直驱；需要高刚度、高精度、低背隙 → 谐波/RV + 关节力矩传感器；需要天然柔顺与冲击缓冲 → SEA，但接受 5-20 Hz 的力带宽。不要用“电流估力”去承诺精密力控——摩擦与温漂会把 10 N 的指令变成 7-13 N 的实际输出。</p>
+            </div>
+        </section>
+
+        <!-- Slide 10: 人形参数对比 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="人形参数对比">人形机器人典型参数对比（公开规格，可能有出入）</h2>
+                <table>
+                    <thead>
+                        <tr><th>型号</th><th>身高</th><th>体重</th><th>总自由度</th><th>单臂负载</th><th>续航</th><th>机载算力</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>宇树 Unitree G1</td><td>约 1.27 m</td><td>约 35 kg</td><td>23（可选至 43，含灵巧手）</td><td>约 2-3 kg</td><td>约 2 h</td><td>Jetson Orin 可选</td></tr>
+                        <tr><td>宇树 Unitree H1</td><td>约 1.8 m</td><td>约 47 kg</td><td>腿+腰为主，臂为选配</td><td>—</td><td>约 2-4 h（工况相关）</td><td>Jetson Orin 可选；行走速度曾达 3.3 m/s+</td></tr>
+                        <tr><td>宇树 Unitree R1</td><td>约 1.2 m</td><td>约 25 kg</td><td>26</td><td>—</td><td>—</td><td>面向教育科研的轻量平台，价格降至数万元级</td></tr>
+                        <tr><td>傅利叶 Fourier GR-1 / GR-2</td><td>1.65 / 约 1.75 m</td><td>55 / 63 kg</td><td>44 / 53</td><td>约 3 / 5 kg</td><td>换电设计</td><td>Jetson 级模组</td></tr>
+                        <tr><td>Agility Digit</td><td>约 1.75 m</td><td>约 65 kg</td><td>约 16-20（按版本）</td><td>约 16 kg（整机搬运负载）</td><td>2-4 h（工况）</td><td>机载 GPU + 云端混合</td></tr>
+                        <tr><td>Figure 02 / 03</td><td>约 1.68 m</td><td>约 70 kg</td><td>未完整公开（手约 16 DoF）</td><td>约 20 kg（整机）</td><td>约 2.25 kWh 电池</td><td>自研计算单元，运行 Helix（S2 7B + S1 80 Hz）</td></tr>
+                        <tr><td>Tesla Optimus（Gen 2）</td><td>约 1.73 m</td><td>约 57 kg</td><td>手 11 执行器（Gen 3 计划增至 22）</td><td>约 11 kg（搬运演示口径）</td><td>2.3 kWh 电池</td><td>复用 FSD 芯片路线</td></tr>
+                        <tr><td>Boston Dynamics Atlas（电动版）</td><td colspan="6">官方未公开完整规格；以超大关节活动范围（肩部超 360°）与全身力控著称，2024 年发布电动版取代液压版</td></tr>
+                        <tr><td>智元远征 A2</td><td>约 1.69 m</td><td>约 55 kg（口径不一）</td><td>全身 40+（含灵巧手选配）</td><td>约 3 kg</td><td>换电/快充</td><td>运行 GO-1（ViLLA 架构）</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">厂商指标的<strong>三个常见虚标点</strong>：① 把<strong>峰值扭矩当额定扭矩</strong>宣传（“关节扭矩 360 N·m”往往是 3 秒峰值，S1 连续值可能只有 1/3）；② <strong>续航标称工况</strong>是静立或低速平走，带载作业功耗可翻倍，续航减半；③ 精度指标是<strong>重复定位精度（repeatability）</strong>而非<strong>绝对精度（accuracy）</strong>——重复 ±0.05 mm 不代表指哪到哪，绝对误差可能大一个数量级，未经运动学标定（kinematic calibration）的臂尤其如此。</p>
+            </div>
+        </section>
+
+        <!-- Slide 7: 传感器体系 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>传感器体系：每种传感都有系统性失效场景</h2>
+                <table>
+                    <thead>
+                        <tr><th>传感器</th><th>原理与典型指标</th><th>主要失效场景</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>RGB 相机</td><td>被动成像；30-60 fps，注意全局快门 vs 卷帘快门</td><td>低光/逆光/过曝；卷帘快门在运动中产生几何畸变</td></tr>
+                        <tr><td>结构光深度</td><td>投射红外散斑+三角测量；室内 mm 级精度</td><td><strong>室外阳光</strong>（红外被淹没）；玻璃、镜面、黑色吸光物体</td></tr>
+                        <tr><td>iToF 深度（如 Kinect v2 / Azure）</td><td>连续波相位测距；0.25-5 m，cm 级</td><td>多径干扰（墙角、凹槽处“飞点”）；强阳光饱和；运动物体相位混叠</td></tr>
+                        <tr><td>dToF / 固态 LiDAR（如手机 LiDAR）</td><td>单光子飞行时间；抗多径好于 iToF</td><td>分辨率低；远距精度下降；同样怕透明/吸光表面</td></tr>
+                        <tr><td>双目立体（如 RealSense D435）</td><td>视差测距；室外可用（自带红外投射补纹理）</td><td>无纹理表面（白墙）；测距误差随距离<strong>平方</strong>增长；暗光</td></tr>
+                        <tr><td>IMU（惯性测量单元）</td><td>陀螺+加速度计，200-1000 Hz；姿态由积分得到</td><td>陀螺<strong>零偏（bias）</strong>导致姿态漂移：消费级漂移每分钟数度量级；用 <strong>Allan 方差</strong>从静态数据辨识角度随机游走 ARW、零偏不稳定性等噪声参数；必须有外部观测（视觉/腿式里程计）校正</td></tr>
+                        <tr><td>激光雷达</td><td>机械旋转（360°、寿命受轴承限制）vs 固态（MEMS/转镜/Flash：便宜、抗振，视场较小）</td><td>雨雾灰尘散射；玻璃透射；低反射率表面丢点</td></tr>
+                        <tr><td>关节编码器</td><td>增量式（断电丢位置，需回零）vs 绝对式（单圈/多圈，上电即知）；14-21 bit</td><td>增量式断电重启的位置歧义；多圈绝对编码器电池耗尽退化为单圈</td></tr>
+                        <tr><td>六维力/力矩传感器</td><td>应变片惠斯通电桥，腕部/踝部；量程数十-数百 N·m</td><td>过载损坏（需机械限位保护）；温漂；价格高（万元级）</td></tr>
+                        <tr><td>触觉</td><td>视触觉（GelSight、DIGIT：弹性体+内置相机，微米级形变分辨率，能测剪切力）；电容/压阻阵列（空间分辨率粗，覆盖大面积）</td><td>视触觉弹性体磨损、光照衰减；阵列式难以测切向力</td></tr>
+                        <tr><td>关节电流估扭矩</td><td>$\tau\approx K_t I$，零成本</td><td>摩擦是主要误差源：谐波减速器摩擦可占输出扭矩 30%+，且随速度方向突变（Stribeck 效应）；温度与磨损改变 $K_t$；低速区几乎不可用——力控透明度远逊 QDD+电流环</td></tr>
+                    </tbody>
+                </table>
+                <p>选型原则：<strong>为失效场景配冗余</strong>——室外作业放弃结构光，动态平衡不能只信 IMU，接触任务不能只靠电流估力。融合方法见 <a href="5-perception-state.html">5 · 感知与状态估计</a>。</p>
+            </div>
+        </section>
+
+        <!-- Slide 8: 时间同步与标定 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>时间同步与标定：多传感器系统的第一工程难题</h2>
+                <ul>
+                    <li><strong>硬件触发 vs 软件时间戳</strong>：硬件触发（相机闪光灯信号接控制板 GPIO）把曝光时刻钉在控制周期上，误差 μs 级；软件时间戳记录的是“数据到达驱动的时刻”，含传输与调度延迟，抖动可达 ms-10 ms 级——对 1 m/s 运动的末端就是厘米级位置误差。</li>
+                    <li><strong>PTP / gPTP</strong>：IEEE 1588 PTP（gPTP 为 802.1AS 车载/机器人变体）通过交换时间戳报文估计链路延迟，局域网内可同步到 &lt;1 μs（需网卡与交换机支持硬件打戳）；NTP（网络时间协议，纯软件同步）只有 ms 级，不够用。</li>
+                    <li><strong>相机标定</strong>：内参（focal、principal point）+ 畸变系数（Brown-Conrady 模型 $k_1,k_2,p_1,p_2,k_3$；鱼眼用等距/KB 模型）。棋盘格 ≥15 姿态，重投影误差应 &lt;0.3 px。</li>
+                    <li><strong>手眼标定（hand-eye calibration）</strong>：求解 $AX=XB$（A、B 是两次运动的已知变换，X 是待求的手眼变换）。<strong>eye-in-hand</strong>（相机装法兰）：X 是手→相机变换，机械臂运动提供约束；<strong>eye-to-hand</strong>（相机固定外部）：X 是基座→相机变换。典型残差 1-3 mm，决定抓取精度的天花板。</li>
+                    <li><strong>多传感器外参</strong>：相机-LiDAR-IMU 两两外参 + 时间偏移（td）联合在线估计（如 Kalibr 工具），移动机器人必需。</li>
+                </ul>
+                <pre><code class="language-python">import numpy as np
+
+def align_by_interp(t_target, t_src, data_src):
+    """把异步源（500 Hz 关节状态）插值对齐到目标时间戳（30 Hz 相机触发）"""
+    return np.column_stack([np.interp(t_target, t_src, data_src[:, d])
+                            for d in range(data_src.shape[1])])
+
+t_cam   = np.arange(0, 5, 1/30)              # 相机帧时刻，150 帧
+t_joint = np.arange(0, 5, 1/500) + 0.0013    # 关节流，注意 1.3 ms 系统性偏移
+q       = np.sin(2*np.pi*0.5*t_joint)[:, None]
+q_at_cam = align_by_interp(t_cam, t_joint, q)</code></pre>
+                <p>三个坑：① <code>np.interp</code> 只适合标量/欧氏量，<strong>四元数必须 slerp</strong>（球面线性插值）、旋转矩阵不能在笛卡尔空间插值；② 插值隐含“数据已到”假设，实时系统里目标时刻晚于最新源样本时必须外推或延迟一拍（延迟本身就是控制设计变量）；③ 先估时间偏移 td 再插值，否则系统性错位。ROS 2 工具链与 tf2 见 <a href="4-simulation-ros.html">4 · 仿真与 ROS 2</a>。</p>
+            </div>
+        </section>
+
+        <!-- Slide 9: 末端执行器 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>末端执行器选型</h2>
+                <table>
+                    <thead>
+                        <tr><th>类型</th><th>适用物体</th><th>动作速度</th><th>成本</th><th>典型失败模式</th><th>控制接口</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>平行夹爪（parallel gripper）</td><td>规则、尺寸已知的物体</td><td>快（开合 &lt;0.5 s）</td><td>0.5-5 万元</td><td>物体超行程/太薄捏不住；偏心抓取滑落</td><td>位置（mm）+ 电流/力限</td></tr>
+                        <tr><td>自适应欠驱动爪（Robotiq 2F-85/140 类）</td><td>形状多样的通用抓取</td><td>中</td><td>2-4 万元</td><td>包络抓取（power grasp）好但指尖捏取（pinch）精度差；指垫磨损</td><td>位置 + 力百分比，Modbus/RS485</td></tr>
+                        <tr><td>真空吸盘</td><td>光滑平整、不透气的表面（纸箱、玻璃、金属板）</td><td>极快（吸附 &lt;0.2 s）</td><td>0.3-2 万元</td><td>多孔/曲面/褶皱表面漏气；需真空度反馈判断成败</td><td>开关量 + 真空度传感</td></tr>
+                        <tr><td>磁吸（电磁/永磁）</td><td>铁磁性材料</td><td>快</td><td>0.2-1 万元</td><td>非铁磁无效；残留吸附力导致释放不干净；薄件多吸</td><td>开关量/力可调</td></tr>
+                        <tr><td>软体/气动爪</td><td>易碎、不规则物（食品、生物样本）</td><td>中</td><td>1-5 万元</td><td>定位精度差；气路复杂；疲劳寿命</td><td>气压 + 形变传感（少）</td></tr>
+                        <tr><td>灵巧手</td><td>需要手内操作、工具使用的任务</td><td>慢（受欠驱动耦合与触觉闭环限制）</td><td>10-100 万元</td><td>见下页专题</td><td>关节位置/力矩 + 触觉</td></tr>
+                    </tbody>
+                </table>
+                <p>科研界 80% 的操作论文用平行夹爪不是偶然：<strong>它把“抓什么”和“怎么抓”解耦</strong>，抓取点可由解析方法（force closure，力闭合：靠接触力约束住物体）或学习（GraspNet 类）给出，动作空间只有 1 维。引入灵巧手会把动作空间扩大一个数量级且数据稀缺——这是 <a href="9-manipulation.html">9 · 操作</a> 中抓取章节的前提设定。</p>
+            </div>
+        </section>
+
+        <!-- Slide 10: 灵巧手专题 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>灵巧手专题：为什么手内操作仍是最难问题之一</h2>
+                <table>
+                    <thead>
+                        <tr><th>驱动方式</th><th>优点</th><th>缺点</th><th>代表</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>腱绳驱动（tendon）</td><td>电机可置于前臂，手指轻、惯量小；行程大</td><td>腱绳蠕变/磨损需定期张紧；摩擦与迟滞使力控失真</td><td>Shadow Hand（24 关节、20 驱动）</td></tr>
+                        <tr><td>连杆驱动（linkage）</td><td>刚性好、免维护、力传递直接</td><td>关节活动范围受限；电机在掌内导致手掌厚</td><td>Allegro（16 DoF 全驱动）、Inspire 因时（连杆/混合，6-12 DoF）</td></tr>
+                        <tr><td>直驱（每关节一个微电机）</td><td>结构最简单、控制最透明</td><td>扭矩密度受限，指尖力小</td><td>LEAP Hand（16 DoF，开源，约 2000 美元级）</td></tr>
+                        <tr><td>形状记忆合金 / 气动人工肌肉</td><td>扭矩密度极高、仿生柔顺</td><td>响应慢（热循环）、控制模型难、寿命短</td><td>实验室原型为主</td></tr>
+                    </tbody>
+                </table>
+                <ul>
+                    <li><strong>驱动自由度数 &lt; 关节自由度数（underactuation，欠驱动）</strong>：人手约 21+ 关节自由度但靠肌腱协同；机器人欠驱动手用一个电机驱动多关节联动，形状自适应好，但<strong>无法独立控制每根手指</strong>——手内重定向（in-hand reorientation）因此必须依赖物体与手指的接触动力学，而非纯运动学。</li>
+                    <li><strong>触觉布置难点</strong>：指尖空间以 cm² 计，视触觉相机塞不进每根手指；走线随关节运动疲劳断裂；弹性体寿命以万次计。国产方向：帕西尼（PaXini）主推视触觉指尖+阵列，傲意（OYMotion）做肌电+灵巧手。</li>
+                    <li><strong>为什么最难</strong>：① 接触模式离散切换（滑动/滚动/脱离）构成混合动态系统，梯度信息几乎为零；② 手内操作数据采集困难——遥操作映射（如 AnyTeleop、DexCap 类手套/视觉重建）本身误差大于任务容差；③ 动作空间 20+ 维而成功轨迹稀疏，模仿学习样本效率不足，RL 又依赖不真实的仿真接触。</li>
+                </ul>
+                <p>数据侧的应对（视频重定向、手套遥操作、仿真手内 RL）见 <a href="11-data-teleoperation.html">11 · 数据与遥操作</a>。</p>
+            </div>
+        </section>
+
+        <!-- Slide 11: 供电与热管理 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>供电与热管理：续航是一个可计算的谎言</h2>
+                <ul>
+                    <li><strong>能量密度</strong>：21700 锂电芯约 240-300 Wh/kg，成组（pack，含结构与电池管理系统 BMS）后约 150-200 Wh/kg。70 kg 人形带 2.3 kWh 电池约占体重 15-20%。</li>
+                    <li><strong>峰值功率与电压跌落</strong>：全关节同时加速的瞬时功率可达平均功率 2-3 倍，触发 BMS 限流或母线电压跌落（sag），表现为关节扭矩“莫名”降额——控制软件必须做功率预算（power-aware control）。</li>
+                    <li><strong>关节过热降额</strong>：绕组绝缘等级（如 F 级 155 °C）决定温度上限；驱动器按绕组温度模型实时降额输出。连续搬载工况下，标称峰值扭矩可能只允许 10-30% 占空比。</li>
+                </ul>
+                <pre><code class="language-python"># 续航估算：工况加权平均功耗 → 可用能量 / 平均功耗
+V_bat, C_bat, dod = 48.0, 20.0, 0.85      # 母线电压 V；容量 Ah；放电深度
+E_usable = V_bat * C_bat * dod             # 48*20*0.85 = 816 Wh
+
+power_profile = {"待机/站立": (120, 0.3),  # (功耗 W, 时间占比)
+                 "行走":      (550, 0.4),
+                 "双臂操作":  (350, 0.3)}
+p_avg = sum(p * w for p, w in power_profile.values())   # ≈ 361 W
+print(f"可用能量 {E_usable:.0f} Wh | 平均功耗 {p_avg:.0f} W | 续航 {E_usable/p_avg:.1f} h")
+# → 约 2.3 h；若工况变为连续搬载（行走占比 0.7、操作 0.3），平均功耗升到约 490 W，续航降到约 1.7 h</code></pre>
+                <p class="warning">厂商续航标称几乎都对应<strong>最轻工况</strong>（静立或慢速平走）。评估一台人形的作业能力，正确的问法是：<strong>“带 X kg 负载、以 Y 周期连续作业时，能撑多久，关节温度到多少度开始降额？”</strong>热管理（风冷/液冷、导热路径）直接决定 duty cycle（占空比），而散热系统又是重量——与电池重量争夺同一份预算。</p>
+            </div>
+        </section>
+
+        <!-- Slide 12: 机载算力与总线 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>机载算力与通信总线</h2>
+                <table>
+                    <thead>
+                        <tr><th>平台</th><th>AI 算力（厂商标称）</th><th>功耗</th><th>重量</th><th>能否跑 3B / 7B VLA</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>Jetson Orin NX 16GB（Super 模式）</td><td>157 TOPS INT8</td><td>10-25 W</td><td>模组级 &lt;100 g</td><td>3B（INT4/INT8）可到数 Hz；7B 勉强、帧率不足以闭环</td></tr>
+                        <tr><td>Jetson AGX Orin 64GB</td><td>275 TOPS INT8</td><td>15-60 W</td><td>约 1.4 kg（含载板散热）</td><td>3B 流畅（10 Hz 级）；7B INT4 可跑但数 Hz，需把慢系统放 3-7 Hz 档</td></tr>
+                        <tr><td>Jetson AGX Thor（Blackwell）</td><td>约 2000 TFLOPS FP4</td><td>40-130 W</td><td>数 kg</td><td>7B 级双系统流畅，GR00T N 类模型的参考部署平台</td></tr>
+                        <tr><td>x86 + RTX 4090/5090</td><td>330-500+ TOPS INT8</td><td>450-575 W（仅 GPU）</td><td>2 kg+（不含电源）</td><td>什么都能跑，但功耗/重量使它只能“拴线”离线部署（tethered）</td></tr>
+                        <tr><td>地平线征程 6P 等车规 NPU</td><td>560 TOPS</td><td>车规散热预算</td><td>—</td><td>面向智驾，机器人生态工具链较薄</td></tr>
+                        <tr><td>黑芝麻 A2000 等车规 NPU</td><td>数百 TOPS 级</td><td>—</td><td>—</td><td>同上，人形厂商有采用案例</td></tr>
+                        <tr><td>高通 RB5（无人机/机器人套件）</td><td>约 15 TOPS</td><td>&lt;15 W</td><td>极轻</td><td>只能跑感知小模型与低层策略，跑不动 VLA</td></tr>
+                    </tbody>
+                </table>
+                <p>TOPS 是每秒万亿次整数运算、TFLOPS 是每秒万亿次浮点运算，都用于衡量 NPU（神经网络处理器）算力；INT8/INT4/FP4 是量化位宽，位宽越低算力数字越大、精度越差，厂商标称值通常按最优位宽给出。</p>
+                <table>
+                    <thead>
+                        <tr><th>总线</th><th>带宽</th><th>周期 / 同步质量</th><th>典型用途</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>EtherCAT</td><td>100 Mbps</td><td>250 μs-1 ms 周期；分布式时钟（DC）同步抖动 &lt;1 μs</td><td>1 kHz 全关节伺服，人形/协作臂主流</td></tr>
+                        <tr><td>CAN-FD</td><td>仲裁 1 Mbps + 数据段 5-8 Mbps，帧 ≤64 B</td><td>ms 级周期，抖动随负载上升</td><td>低成本四足/机械臂（宇树系）、非关键传感</td></tr>
+                        <tr><td>RS485</td><td>短距最高约 10 Mbps</td><td>主从轮询，延迟不确定</td><td>灵巧手、末端工具、低成本传感链</td></tr>
+                        <tr><td>EtherNet/IP（CIP Sync）</td><td>100M/1G</td><td>ms 级，可 PTP 同步</td><td>与工厂 PLC/产线集成</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>抖动对力控的影响</strong>：力闭环的稳定裕度随采样延迟增加而缩小——延迟 $\tau$ 在频域相当于相位滞后 $\omega\tau$；500 Hz 力控环里 2 ms 抖动在 50 Hz 带宽处吃掉约 36° 相位，足以把临界阻尼变成振荡。这就是 EtherCAT 的 DC 同步（μs 级抖动）对全身力控人形几乎是必选项，而 CAN-FD 平台通常把力控带宽压低到 &lt;50 Hz。部署细节见 <a href="13-deployment-safety.html">13 · 部署与安全</a>。</p>
+            </div>
+        </section>
+
+        <!-- Slide 13: URDF 与 MJCF -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>机器人描述文件：URDF 与 MJCF</h2>
+                <pre><code class="language-xml">&lt;!-- URDF：ROS 生态的机器人描述，SI 单位（kg / m / kg·m²），rpy 为横滚-俯仰-偏航角，树形结构 --&gt;
+&lt;robot name="arm_x"&gt;
+  &lt;link name="base_link"&gt;
+    &lt;inertial&gt;
+      &lt;mass value="2.5"/&gt;
+      &lt;origin xyz="0 0 0.05" rpy="0 0 0"/&gt;
+      &lt;inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.005"/&gt;
+    &lt;/inertial&gt;
+    &lt;visual&gt;
+      &lt;geometry&gt;&lt;mesh filename="package://arm_x/meshes/base.dae"/&gt;&lt;/geometry&gt;
+    &lt;/visual&gt;
+    &lt;collision&gt;
+      &lt;geometry&gt;&lt;cylinder radius="0.06" length="0.1"/&gt;&lt;/geometry&gt;
+    &lt;/collision&gt;
+  &lt;/link&gt;
+  &lt;joint name="shoulder_pan" type="revolute"&gt;
+    &lt;parent link="base_link"/&gt;  &lt;child link="upper_arm"/&gt;
+    &lt;origin xyz="0 0 0.1" rpy="0 0 0"/&gt;
+    &lt;axis xyz="0 0 1"/&gt;
+    &lt;limit lower="-3.14" upper="3.14" effort="80" velocity="2.0"/&gt;
+    &lt;dynamics damping="0.5" friction="0.1"/&gt;
+  &lt;/joint&gt;
+  &lt;!-- transmission / ros2_control 段把 joint 映射到硬件接口 --&gt;
+&lt;/robot&gt;</code></pre>
+                <pre><code class="language-xml">&lt;!-- MJCF：MuJoCo 原生格式，支持闭链、执行器与精细接触参数 --&gt;
+&lt;mujoco model="arm_x"&gt;
+  &lt;option timestep="0.001" gravity="0 0 -9.81"/&gt;
+  &lt;default&gt;
+    &lt;joint damping="0.5" armature="0.01"/&gt;  &lt;!-- armature：转子惯量折算 --&gt;
+    &lt;geom friction="0.8 0.005 0.001"/&gt;       &lt;!-- 滑动/扭转/滚动摩擦 --&gt;
+  &lt;/default&gt;
+  &lt;worldbody&gt;
+    &lt;body name="base_link"&gt;
+      &lt;inertial pos="0 0 0.05" mass="2.5" diaginertia="0.01 0.01 0.005"/&gt;
+      &lt;geom type="cylinder" size="0.06 0.05"/&gt;
+      &lt;body name="upper_arm" pos="0 0 0.1"&gt;
+        &lt;joint name="shoulder_pan" type="hinge" axis="0 0 1" range="-3.14 3.14"/&gt;
+        &lt;!-- ... 其余连杆 ... --&gt;
+      &lt;/body&gt;
+    &lt;/body&gt;
+  &lt;/worldbody&gt;
+  &lt;actuator&gt;
+    &lt;motor name="shoulder_pan_motor" joint="shoulder_pan"
+           ctrllimited="true" ctrlrange="-80 80"/&gt;
+  &lt;/actuator&gt;
+&lt;/mujoco&gt;</code></pre>
+                <p><strong>四个高频错误</strong>：① 惯量张量写错——必须满足三角不等式（$i_{xx}+i_{yy}\ge i_{zz}$ 等），CAD 导出顺序错位会让仿真器发散或机器人“自发抽搐”；② <code>collision</code> 直接复用高面数 visual 网格——接触检测既慢又失真，应换凸包（convex hull）或原语组合；③ <code>joint limit</code> 与真机不符——仿真里学到的策略在真机上撞限位，限位必须留安全裕度并与驱动器配置一致；④ 缺 <code>transmission</code>/<code>actuator</code>——URDF 本身没有执行器概念，忘了映射则 Gazebo/Isaac 里关节无法驱动。仿真工作流见 <a href="4-simulation-ros.html">4 · 仿真与 ROS 2</a>。</p>
+            </div>
+        </section>
+
+        <!-- Slide 14: 成本拆解 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>成本拆解：一台人形的钱花在哪</h2>
+                <p>结论先行：<strong>40 自由度科研人形的小批量 BOM（物料清单成本）约 17-58 万元，加 15% 装配测试余量后 20-67 万元。</strong>关节总成占 30%-40%，力传感器与灵巧手是“按需加价”的两项；量产降本靠规模摊薄 NRE，不靠把谐波换成塑料齿轮。</p>
+                <table>
+                    <thead><tr><th>部件</th><th>数量</th><th>单价区间</th><th>小计</th><th>占比</th></tr></thead>
+                    <tbody>
+                        <tr><td>腿部 QDD 关节</td><td>12</td><td>0.2-0.5 万元</td><td>2.4-6 万元</td><td>12%-15%</td></tr>
+                        <tr><td>臂/腰谐波关节</td><td>14</td><td>0.3-0.8 万元</td><td>4.2-11.2 万元</td><td>20%-25%</td></tr>
+                        <tr><td>手/小关节</td><td>10</td><td>0.1-0.3 万元</td><td>1-3 万元</td><td>5%-8%</td></tr>
+                        <tr><td>灵巧手</td><td>2</td><td>0.5-5 万元</td><td>1-10 万元</td><td>5%-15%</td></tr>
+                        <tr><td>六维力/力矩传感器</td><td>8</td><td>0.3-1 万元</td><td>2.4-8 万元</td><td>8%-12%</td></tr>
+                        <tr><td>机载计算平台</td><td>1</td><td>0.5-3 万元</td><td>0.5-3 万元</td><td>3%-8%</td></tr>
+                        <tr><td>电池 + BMS</td><td>1</td><td>0.5-1.5 万元</td><td>0.5-1.5 万元</td><td>3%-5%</td></tr>
+                        <tr><td>结构件 / 壳体</td><td>1</td><td>2-6 万元</td><td>2-6 万元</td><td>8%-12%</td></tr>
+                        <tr><td>线束 / 连接器</td><td>1</td><td>1-3 万元</td><td>1-3 万元</td><td>3%-6%</td></tr>
+                        <tr><td>组装 / 测试 / 标定</td><td>1</td><td>2-6 万元</td><td>2-6 万元</td><td>8%-12%</td></tr>
+                    </tbody>
+                </table>
+                <p>表中为 2025-2026 年公开报价与行业拆机估算的<strong>量级</strong>，不含研发、软件与售后；不同厂商的采购价可差 2-3 倍。对照：宇树 G1 以 9.9 万元起售，靠的是 23 自由度、QDD 低成本关节、消费级供应链与较少力传感器——不是“同样配置更便宜”。</p>
+                <div class="eq-block"><span class="eq-label">式 2-17 · BOM 成本模型</span>
+                    $$ C_{\text{BOM}}=\sum_{j=1}^{m}n_j\,c_j $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 2-18 · 规模如何摊薄一次性成本</span>
+                    $$ C(N)=C_{\text{BOM}}+\frac{C_{\text{NRE}}}{N} $$
+                </div>
+                <p>$C_{\text{NRE}}$ 为模具、治具、标定台、测试设备等一次性投入。取 300-1000 万元：100 台时每台摊 3-10 万元，1 万台时每台只摊 300-1000 元——<strong>规模差 100 倍，单台 NRE 摊薄差 100 倍</strong>。这就是“实验室样机 50 万、量产目标 10 万”的主要算术，而不是关节本身降价 5 倍。</p>
+                <p>学习曲线可用 $C(N)=C_1N^{-\alpha}$ 描述：80% 学习率（学习曲线率，不是机器学习中的学习率）对应 $\alpha=\log_2(1/0.8)\approx0.322$，产量翻倍成本降 20%。从 100 台到 1 万台（100 倍），成本降到 $100^{-0.322}\approx0.227$，约 23%——与 NRE 摊薄叠加后，才接近“数量级降本”的叙事。</p>
+                <p class="warning"><strong>成本与性能的取舍</strong>：把谐波换成行星，单关节省 0.2-1 万元，但背隙从 0 变 3-15 arcmin，末端在 0.5 m 处多 0.4-2 mm 的空程；把六维力传感器去掉，省 2.4-8 万元，但接触任务只能靠电流估力，力控带宽从 20-100 Hz 掉到 10-50 Hz。降本必须回答“哪项性能可以牺牲”，否则只是把问题推给算法。</p>
+            </div>
+        </section>
+
+        <!-- Slide: 自检清单 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。带式号的条目要求能在纸上写出代入过程。</p>
+                <table>
+                    <thead>
+                        <tr><th style="width:6%">✓</th><th style="width:56%">我能否……</th><th style="width:19%">对应页/式</th><th style="width:19%">答不出时怎么办</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>☐</td><td>用形态计算解释“本体决定算法”，并举被动行走器与 actuator net 两个例子</td><td>「形态计算」</td><td>重读该页四条证据</td></tr>
+                        <tr><td>☐</td><td>给定桌面 / 跨障碍 / 平地长时三种任务，各选一种形态并说出自由度与负载量级</td><td>「形态分类对比」</td><td>遮住表格，按接触模式重选</td></tr>
+                        <tr><td>☐</td><td>写出式 2-1 并代入得 24.8 N·m，说出负载 16.2、连杆 8.6 各占多少</td><td>式 2-1</td><td>重算 $(0.875+1.65)\times9.81$</td></tr>
+                        <tr><td>☐</td><td>解释细杆绕端点为何用 $mL^2/3$ 而不是 $mL_{\text{com}}^2/3$，并算得 1.316 kg·m²</td><td>式 2-2</td><td>重读该页“低估 4 倍”那段</td></tr>
+                        <tr><td>☐</td><td>把关节侧 76.6 N·m 折算到电机侧 1.04 N·m，并算峰值电流 8.7 A</td><td>式 2-4</td><td>重算 $76.6/(100\times0.8)$</td></tr>
+                        <tr><td>☐</td><td>说出三条选型纪律：最恶劣位形算峰值、S1 算均方根、用 $J_l/i^2$ 查反射惯量</td><td>「数值算例」结论</td><td>重读三条纪律与 1.32×10⁻⁴ 的来历</td></tr>
+                        <tr><td>☐</td><td>区分背隙 / 迟滞 / 重复定位 / 绝对精度，并说明“谐波零背隙”为何不等于零误差</td><td>「减速器定量对比」</td><td>重读三个精度指标</td></tr>
+                        <tr><td>☐</td><td>算 19 位 + 100:1 的 0.0247 arcsec 与 0.5 m 处 0.06 μm，并说出瓶颈在迟滞</td><td>式 2-12 与分辨率表</td><td>重算两次除法与弧长换算</td></tr>
+                        <tr><td>☐</td><td>解释 QDD 力控带宽为何高于谐波，尽管谐波的扭转刚度更高</td><td>式 2-15、2-16</td><td>重读“一个反直觉的算例”</td></tr>
+                        <tr><td>☐</td><td>用式 2-16 算 2 ms → 79.6 Hz，并说出 50 Hz 处的 36° 相位如何吃掉裕度</td><td>式 2-16 与总线页</td><td>重算 $1/(2\pi\tau_d)$ 与 $\omega\tau$</td></tr>
+                        <tr><td>☐</td><td>为室外 / 动态平衡 / 接触任务各选一种传感器，并说出它的系统性失效场景</td><td>「传感器体系」</td><td>按失效场景重排一遍</td></tr>
+                        <tr><td>☐</td><td>用 816 Wh ÷ 361 W 算 2.3 h，并说出厂商标称续航的三个虚标点</td><td>「供电与热管理」</td><td>重读功耗占比与 warning</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，做下一页的 5 道题；做错 2 道以上，回到清单中对应的那一条重读对应页与式。</p>
+            </div>
+        </section>
+
+        <!-- Slide: 本章习题 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章习题：2 道判断 + 2 道计算 + 1 道排错</h2>
+                <p>计算题沿用本章的电机与减速器参数；先写答案再展开，代入的数字、单位与中间结果都要写出来。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1（概念判断）：峰值 360 N·m 就能连续搬 20 kg？</h3>
+                        <p>某厂商标称关节峰值扭矩 360 N·m，销售说“连续搬 20 kg 没问题”。负载质心距关节 0.5 m。判断这句话是否成立，并给出你的核算。</p>
+                        <div class="answer-section">
+                            <p>不成立，错在把峰值当额定。① 20 kg 在 0.5 m 的静力矩约 $20\times9.81\times0.5=98.1\ \text{N}\cdot\text{m}$；② 本章给出的经验是峰值约为额定的 2-3 倍，360 N·m 对应的 S1 连续扭矩只有约 120 N·m；静载 98.1 N·m 已占 82%，再加加速度项与安全系数必然超过；③ 峰值只允许持续数秒（受 $I^2R$ 发热限制），连续搬运必须按均方根扭矩与温度降额选型，不能按峰值。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2（概念判断）：背隙为零，精度就只由编码器决定？</h3>
+                        <p>“谐波减速器标称背隙为 0，所以末端精度只取决于编码器位数，换更高位编码器就能提升精度。”判断并说明。</p>
+                        <div class="answer-section">
+                            <p>错。① 谐波“零背隙”指换向空程，但仍有 1-2 arcmin 的迟滞（柔轮弹性与摩擦），即 60-120 arcsec；19 位编码器经 100:1 后只有 0.0247 arcsec，差三个数量级；② 末端误差还要叠加结构柔度与热漂移，本章按式 2-14 的例子（60 / 0.03 / 30 / 20 arcsec）合成得到约 70 arcsec，在 0.5 m 处约 170 μm，编码器项可忽略；③ 换 21 位编码器对总误差几乎没有改善，应先降迟滞（预紧、双编码器、标定）与提结构刚度。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3（计算）：换一组负载，重做肩关节选型</h3>
+                        <p>同款 7 自由度臂：连杆 $m=2.5\ \text{kg}$、$L=0.70\ \text{m}$（均质细杆）；末端负载 $m_p=2.0\ \text{kg}$、$r_p=0.60\ \text{m}$；$\alpha=15\ \text{rad/s}^2$；谐波 $i=100$、$\eta=0.80$、$S_f=1.5$；$K_t=0.12\ \text{N}\cdot\text{m/A}$、$J_r=4\times10^{-5}\ \text{kg}\cdot\text{m}^2$。求 $\tau_g$、$J_{\text{load}}$、$\tau_a$、$\tau_{\text{joint}}$、$\tau_m$ 与峰值电流 $I$。</p>
+                        <div class="answer-section">
+                            <p>① 重力项（式 2-1）：$9.81\times(2.5\times0.35+2.0\times0.60)=9.81\times(0.875+1.2)=20.4\ \text{N}\cdot\text{m}$。<br>
+                               ② 绕肩惯量（式 2-2）：$2.5\times0.70^{2}/3+2.0\times0.60^{2}=0.408+0.72=1.128\ \text{kg}\cdot\text{m}^2$；惯性扭矩 $\tau_a=1.128\times15=16.9\ \text{N}\cdot\text{m}$。<br>
+                               ③ 设计扭矩（式 2-3）：$\tau_{\text{joint}}=1.5\times(20.4+16.9)=1.5\times37.3=56.0\ \text{N}\cdot\text{m}$。<br>
+                               ④ 电机侧（式 2-4）：$56.0/(100\times0.8)+4\times10^{-5}\times(100\times15)=0.700+0.060=0.760\ \text{N}\cdot\text{m}$。<br>
+                               ⑤ 峰值电流：$I=0.760/0.12=6.3\ \text{A}$。比本章原例（76.6 N·m、1.04 N·m、8.7 A）小，是因为负载从 3 kg@0.55 m 降到 2 kg@0.60 m，且角加速度从 20 降到 15 rad/s²。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 4（计算）：误差堆叠与换编码器的收益</h3>
+                        <p>某关节：谐波迟滞 $\delta_g=90$ arcsec、编码器 $\delta_e=0.05$ arcsec、结构 $\delta_s=40$ arcsec、热漂移 $\delta_T=30$ arcsec。① 按式 2-14 合成总误差；② 在 0.6 m 臂展处折成 mm；③ 哪一项主导？把编码器换成 21 位（0.006 arcsec）能把总误差降多少？</p>
+                        <div class="answer-section">
+                            <p>① $\delta_{\text{total}}=\sqrt{90^{2}+0.05^{2}+40^{2}+30^{2}}=\sqrt{8100+0.0025+1600+900}\approx103$ arcsec。<br>
+                               ② $103/3600=0.0286^\circ=5.0\times10^{-4}\ \text{rad}$，在 0.6 m 处 $0.6\times5.0\times10^{-4}=3.0\times10^{-4}\ \text{m}=0.30\ \text{mm}$。<br>
+                               ③ 迟滞项 $90^2=8100$ 占总平方和 10600 的 76%，是主导项；21 位编码器使 $\delta_e$ 从 0.05 降到 0.006 arcsec，平方项从 0.0025 降到 $4\times10^{-5}$，总误差仍是 $103$ arcsec，几乎没有变化。结论：先把迟滞与结构刚度降下来，再谈编码器位数。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5（工程排错）：低速时速度读数在跳</h3>
+                        <p>一台机械臂把 14 位绝对编码器直接装在关节输出端，用 1 kHz 差分测速。现象：静止时速度读数在 ±0.4 rad/s 跳动，力控环一开就啸叫；换成 19 位后仍不理想。① 用式 2-13 算 14 位与 19 位的测速噪声；② 为什么只换位数不够？③ 给出两条工程改法。</p>
+                        <div class="answer-section">
+                            <p>① 14 位：$\Delta\theta_o=360^\circ/2^{14}=0.02197^\circ=3.83\times10^{-4}\ \text{rad}$，$\sigma_{\dot q}=3.83\times10^{-4}/10^{-3}=0.383\ \text{rad/s}$；19 位：$\Delta\theta_o=1.20\times10^{-5}\ \text{rad}$，$\sigma_{\dot q}=0.012\ \text{rad/s}$；只降 32 倍。<br>
+                               ② 19 位仍剩 0.012 rad/s，若真实速度是 0.05 rad/s，噪声占 24%，力控仍会被淹没；位数每加 1 位只降一半，靠换位数是线性游戏。<br>
+                               ③ 改法一：把编码器移到电机侧，经 100:1 减速器后输出端噪声 $0.012/100=1.2\times10^{-4}\ \text{rad/s}$；改法二：把差分窗口从 1 ms 拉长到 10 ms（或用速度观测器/低通），噪声再降一个数量级，代价是引入 5-10 ms 延迟，按式 2-16 会压缩力控带宽——两条要一起权衡。</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Slide 15: Conclusion -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章要点</h2>
+                <p class="conclusion">
+                    <span class="highlight">① 本体是先验</span>：形态计算决定控制器边界，跨本体迁移必须重建观测/动作空间，选型错误算法救不回来。<br>
+                    <span class="highlight">② 执行器三选一</span>：谐波/RV 要精度与扭矩密度、QDD 要力控透明度、SEA 要柔顺——先看任务需要哪种接触，再看指标。<br>
+                    <span class="highlight">③ 数字要会算</span>：峰值扭矩 = 惯性 + 重力最恶劣叠加工况折算到电机轴；峰值 ≠ 额定（S1/S2 工作制与热降额）；续航 = 可用能量 ÷ 工况加权功耗。<br>
+                    <span class="highlight">④ 传感器按失效场景配冗余</span>：结构光怕阳光、iToF 怕多径、双目怕无纹理、IMU 必漂移（Allan 方差辨识）、电流估扭矩败于摩擦。<br>
+                    <span class="highlight">⑤ 同步与标定是多传感系统的生死线</span>：硬件触发/PTP 到 μs 级，手眼标定 $AX=XB$ 残差决定抓取精度上限；总线抖动直接吃相位裕度。<br>
+                    <span class="highlight">⑥ 对厂商指标保持怀疑</span>：峰值当额定、标称工况续航、重复精度冒充绝对精度。
+                </p>
+                <table>
+                    <thead>
+                        <tr><th>下一步</th><th>内容</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td><a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a></td><td>用 URDF 里的这些参数写出正逆运动学、雅可比与动力学方程</td></tr>
+                        <tr><td><a href="4-simulation-ros.html">4 · 仿真与 ROS 2</a></td><td>把描述文件跑进 MuJoCo / Isaac，处理 tf 与时间同步</td></tr>
+                        <tr><td><a href="13-deployment-safety.html">13 · 部署与安全</a></td><td>算力预算、实时性、功率与热管理的落地约束</td></tr>
+                        <tr><td><a href="index.html">课程目录</a></td><td>全部章节索引</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- UI Elements -->
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

@@ -7,6 +7,7 @@
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📖</text></svg>">
     <link rel="stylesheet" href="../../minimind/tutorial/references/style.css">
     <link rel="stylesheet" href="../../../prism/prism.css">
+    <link rel="stylesheet" href="../../minimind/tutorial/vendor/katex/katex.min.css">
 </head>
 <body>
     <main id="presentation">
@@ -201,6 +202,73 @@
             </div>
         </section>
 
+
+
+
+        <!-- ======== notes-part: part_tokenizer 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>三种分词粒度：词表 |V| 与序列长度 T 的权衡</h3>
+                <table>
+                    <thead><tr><th>粒度</th><th>词表规模 $|V|$</th><th>平均序列长度 $T$</th><th>未登录词（OOV）</th><th>核心问题</th></tr></thead>
+                    <tbody>
+                        <tr><td><strong>词粒度（Word）</strong></td><td>极大（数十万+）</td><td>最短</td><td>严重</td><td>Embedding 矩阵参数爆炸，稀有词欠拟合</td></tr>
+                        <tr><td><strong>字符粒度（Char）</strong></td><td>极小（几十~数千）</td><td>最长</td><td>基本无</td><td>单字符语义稀疏，注意力成本呈 $O(T^2)$ 暴涨</td></tr>
+                        <tr><td><strong>子词粒度（Subword）</strong></td><td>可控（$3\text{k}\sim 150\text{k}$）</td><td>适中</td><td>可组合消除</td><td><strong>LLM 标准方案</strong>（BPE / WordPiece / Unigram）</td></tr>
+                    </tbody>
+                </table>
+                <div class="intro-block">
+                    <p><strong>为什么大模型不用 HMM / CRF 分词？</strong>因为 LLM 不仅要编码（<code>encode</code>），还要把生成的 ID 序列无歧义地还原成文本（<code>decode</code>），必须要求词表与切分规则满足<strong>确定性、可逆性</strong>。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>BPE vs WordPiece：合并准则的数学差异</h3>
+                <h4>1. BPE：按相邻共现频率合并</h4>
+                <p>每轮迭代选取语料中出现次数最多的相邻符号对 $(a,b)$：</p>
+                <p>$$(a^*,b^*)=\arg\max_{(a,b)}\operatorname{freq}(a,b)$$</p>
+                <p>推理分词时<strong>按训练生成的 <code>merge_rules</code> 优先级顺序全局合并</strong>，而不是查词表做贪心匹配。</p>
+                <h4>2. WordPiece（BERT 采用）：按点互信息（PMI）合并</h4>
+                <p>WordPiece 不只看 $(a,b)$ 出现了多少次，还要除以它们各自独立出现的概率，衡量“抱团”有多紧密：</p>
+                <p>$$\operatorname{PMI}(a,b)=\log\frac{P(a,b)}{P(a)\,P(b)}\quad\Longleftrightarrow\quad \text{合并得分 }\frac{\operatorname{freq}(ab)}{\operatorname{freq}(a)\cdot\operatorname{freq}(b)}$$</p>
+                <p>如果“我”“是”各自频率极高，“我是”即使常一起出现，得分也未必高——WordPiece 会优先合并真正强绑定的词根与词缀；推理时用词表做<strong>前向最大匹配</strong>。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>Unigram LM：自顶向下的概率剪枝</h3>
+                <h4>与 BPE 相反：先建大词表，再按困惑度损失裁剪</h4>
+                <p>Unigram（常配合 SentencePiece 使用）假设子词之间独立生成，一个切分方案 $(x_1,\dots,x_k)$ 的概率为 $P(s)=\prod_{i=1}^k P(x_i)$。训练目标是找到词表 $\mathcal{V}$，使全语料最优切分的负对数似然之和最小：</p>
+                <p>$$\min_{\mathcal{V}}\sum_{s\in\text{Corpus}}\min_{(x_1,\dots,x_k)\in\operatorname{Seg}(s,\mathcal{V})}\Big(-\sum_{i=1}^k\log P(x_i)\Big)$$</p>
+                <h4>迭代剪枝三步走</h4>
+                <ol>
+                    <li>初始化一个包含大量候选子串的超大词表。</li>
+                    <li>用 EM 算法估计每个子词概率 $P(x_i)$，并用 Viterbi 算法求出每句话的最大概率切分。</li>
+                    <li>计算删掉某个子词后语料总损失（PPL）的增量 $\Delta\mathcal{L}$，丢掉增量最小的 $10\%\sim 20\%$ 子词，重复直到 $|\mathcal{V}|$ 达标。</li>
+                </ol>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>BBPE 与主流子词算法对比总结</h3>
+                <h4>BBPE：把基础单元从字符降到字节（Byte）</h4>
+                <p>UTF-8 编码下任何文本都能无损表示成 $0\sim 255$ 的字节序列。BBPE 以这 $256$ 个字节为初始词表做 BPE 合并，<strong>理论上彻底消除 <code>&lt;UNK&gt;</code></strong>（生僻汉字、Emoji 都能拆成几个字节编码，MiniMind 词表仅 $6400$ 也能覆盖任意文本）。</p>
+                <table>
+                    <thead><tr><th>算法</th><th>构建方向</th><th>核心指标</th><th>解码切分方式</th><th>典型模型</th></tr></thead>
+                    <tbody>
+                        <tr><td><strong>BPE / BBPE</strong></td><td>自底向上合并</td><td>二元组频率 $\operatorname{freq}(a,b)$</td><td>按 <code>merges.txt</code> 优先级依次合并</td><td>GPT 系列、Qwen、MiniMind</td></tr>
+                        <tr><td><strong>WordPiece</strong></td><td>自底向上合并</td><td>似然增益 / $\frac{P(a,b)}{P(a)P(b)}$</td><td>基于词表前向最大匹配</td><td>BERT</td></tr>
+                        <tr><td><strong>Unigram LM</strong></td><td>自顶向下剪枝</td><td>删词后的语料 PPL 增量</td><td>Viterbi 最优概率切分</td><td>T5、ALaBERT、部分 LLaMA 工具链</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_tokenizer 结束 ======== -->
+
         <section class="slide">
             <div class="slide-content">
                 <h3>特殊 Token</h3>
@@ -353,6 +421,36 @@ vectors = embedding(token_ids)              # 形状: [3, 768]
                 </div>
             </div>
         </section>
+
+
+
+
+        <!-- ======== notes-part: part_v_embedding 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>词嵌入的数学本质：从正交 One-Hot 到语义向量</h3>
+                <h4>1. One-Hot 为什么无法表达语义相似度</h4>
+                <p>设词表大小为 $|V|$，第 $i$ 个词的 One-Hot 向量 $\mathbf{o}_i\in\{0,1\}^{|V|}$ 只有第 $i$ 维为 $1$。任意两个不同词 $i\neq j$ 的内积恒为零：</p>
+                <p>$$\mathbf{o}_i^{\top}\mathbf{o}_j=0,\qquad \|\mathbf{o}_i-\mathbf{o}_j\|_2=\sqrt{2}$$</p>
+                <p>在 One-Hot 空间里，任意两个词的距离完全一样——“猫”和“狗”与“猫”和“冰箱”同样正交。</p>
+                <h4>2. 查表本质上就是 One-Hot 矩阵乘法</h4>
+                <p><code>nn.Embedding(|V|, d)</code> 维护权重矩阵 $W_E\in\mathbb{R}^{|V|\times d}$，取第 $i$ 行的操作等价于线性映射 $\mathbf{e}_i=W_E^{\top}\mathbf{o}_i\in\mathbb{R}^d$。分布式表示（如 Word2Vec Skip-gram 最大化 $\sum\log P(w_{t+j}\mid w_t)$）让共现语义相近的词拥有更大的余弦相似度 $\frac{\mathbf{e}_i\cdot\mathbf{e}_j}{\|\mathbf{e}_i\|\|\mathbf{e}_j\|}$。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>权重共享（Weight Tying）的数学意义</h3>
+                <h4>输入 Embedding 与输出 <code>lm_head</code> 共用同一矩阵 $W_E$</h4>
+                <p>Decoder 最后一层的隐藏向量 $\mathbf{h}_t\in\mathbb{R}^d$ 经输出层映射回词表 logits 并做 Softmax：</p>
+                <p>$$P(y_t=k\mid \mathbf{h}_t)=\frac{\exp(\mathbf{w}_k^{\top}\mathbf{h}_t)}{\sum_{j=1}^{|V|}\exp(\mathbf{w}_j^{\top}\mathbf{h}_t)},\qquad \text{若权重共享则 }W_{\text{lm\_head}}=W_E^{\top}\ (\mathbf{w}_k=\mathbf{e}_k)$$</p>
+                <ul>
+                    <li><strong>几何直观</strong>：输出概率正比于隐状态 $\mathbf{h}_t$ 与词向量 $\mathbf{e}_k$ 的点积——隐状态离哪个词的输入向量越近，就越倾向于输出那个词。</li>
+                    <li><strong>参数节省（以 MiniMind $|V|=6400,d=768$ 为例）</strong>：直接省掉一份 $6400\times 768\approx 4.92\text{M}$ 参数，且输入端与输出端双向梯度共同塑造词向量空间，缓解稀有词欠拟合。</li>
+                </ul>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_v_embedding 结束 ======== -->
 
         <section class="slide">
             <div class="slide-content">
@@ -739,6 +837,26 @@ shift_labels:   [爱, 猫, end]                              # 去掉第一个
 
     <script src="../../../prism/prism.js"></script>
     <script src="../../../prism/prism-autoloader.min.js"></script>
+    <script src="../../minimind/tutorial/vendor/katex/katex.min.js"></script>
+    <script src="../../minimind/tutorial/vendor/katex/auto-render.min.js"></script>
+    <script>
+        // 公式渲染：$$…$$ 块级，$…$ 与 \(…\) 行内；跳过代码块
+        document.addEventListener('DOMContentLoaded', function () {
+            if (typeof renderMathInElement !== 'function') return;
+            renderMathInElement(document.body, {
+                delimiters: [
+                    { left: '$$', right: '$$', display: true },
+                    { left: '\\[', right: '\\]', display: true },
+                    { left: '$', right: '$', display: false },
+                    { left: '\\(', right: '\\)', display: false }
+                ],
+                throwOnError: false,
+                errorColor: '#C2410C',
+                strict: false,
+                ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option']
+            });
+        });
+    </script>
     <script src="../../minimind/tutorial/references/slide-nav.js"></script>
     <script src="../../minimind/tutorial/references/slide-toc.js"></script>
     <script src="../../../shared/ai-chat/js/chat-with-ai.js" data-subject="MiniMind-V 视觉语言大模型教程"></script>

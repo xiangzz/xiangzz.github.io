@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="../../../prism/prism.css">
     <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
     <script>mermaid.initialize({ startOnLoad: true, theme: 'neutral' });</script>
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
 </head>
 <body>
     <main id="presentation">
@@ -517,6 +518,70 @@ parse_tool_calls(
                 </div>
             </div>
         </section>
+
+
+
+
+        <!-- ======== notes-part: part_agent 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>为什么 Tool Return 必须 Mask：四条严格依据</h3>
+                <h4>Agent 损失只在模型生成集合 $\mathcal{M}_{\mathrm{gen}}$ 上计算</h4>
+                <p>$$\mathcal{L}_{\mathrm{Agent}}=-\sum_{t\in\mathcal{M}_{\mathrm{gen}}}\log\pi_\theta(y_t\mid y_{&lt;t},x)\quad\text{（SFT）}$$
+                    $$r_t(\theta)=\frac{\pi_\theta(y_t\mid \cdot)}{\pi_{\theta_{\text{old}}}(y_t\mid \cdot)}\cdot\mathbb{I}(t\in\mathcal{M}_{\mathrm{gen}})\quad\text{（RL）}$$</p>
+                    <table>
+                        <thead><tr><th>依据</th><th>核心原因</th></tr></thead>
+                        <tbody>
+                            <tr><td><strong>1. 信用归属</strong></td><td><code>tool return</code> 来自外部 API/环境，不是策略 $\pi_\theta$ 生成的动作，不该对环境返回担责</td></tr>
+                            <tr><td><strong>2. 分布错位</strong></td><td>工具返回多为 JSON、HTML、报错堆栈，强行拟合会污染语言建模能力</td></tr>
+                            <tr><td><strong>3. 训推一致</strong></td><td>推理时工具输出由外部系统直接拼进上下文，模型永远不需要自己预测工具返回值</td></tr>
+                            <tr><td><strong>4. Off-Policy 发散</strong></td><td>PPO/GRPO 依赖“动作由当前策略采样”；对非策略生成的工具 token 算重要性比值会导致梯度发散</td></tr>
+                        </tbody>
+                    </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>从单步 GRPO 到多步 Agentic RL 的三大难题</h3>
+                <h4>教程用的是整条轨迹级优势：所有轮次吃同一份奖惩</h4>
+                <p>在普通 GRPO 中，即使一条多轮轨迹 $\tau_i$ 总共有 5 次工具调用，所有生成 token 也共享同一个 Episode 级优势：</p>
+                <p>$$A^E(\tau_i)=\frac{R(\tau_i)-\mathrm{mean}\big(\{R(\tau_j)\}_{j=1}^N\big)}{\mathrm{std}\big(\{R(\tau_j)\}_{j=1}^N\big)}$$</p>
+                <ul>
+                    <li><strong>信用分配粗粒化</strong>：第 1 步写错了搜索词、靠第 3 步侥幸绕回最终拿了 $R=1$，错误的第 1 步也会拿到正优势。</li>
+                    <li><strong>稀疏终端奖励</strong>：通常只有最后一步结束时才能核对标准答案，中间步没有过程信号。</li>
+                    <li><strong>探索崩溃</strong>：工具返回陌生报错或长网页后，策略容易保守重复已知套路，陷入局部最优。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>多步改进（一）：GiGPO 与 Tree-GRPO 的细粒度信用分配</h3>
+                <h4>1. GiGPO：在相同中间状态 $\tilde{\mathbf{s}}$ 上“组内再分组”</h4>
+                <p>把不同轨迹经过同一锚点状态 $\tilde{\mathbf{s}}$ 的动作收集成 Step 级分组 $G^S(\tilde{\mathbf{s}})$，融合轨迹级与步骤级优势：</p>
+                <p>$$A(\mathbf{a}_t^{(i)})=A^E(\tau_i)+\omega\cdot A^S(\mathbf{a}_t^{(i)}),\qquad A^S(\mathbf{a}_t^{(i)})=\frac{R_t^{(i)}-\mathrm{mean}(G^S(\tilde{\mathbf{s}}))}{F_{\mathrm{norm}}(G^S(\tilde{\mathbf{s}}))}$$</p>
+                <h4>2. Tree-GRPO：把链式采样改成树形前缀复用</h4>
+                <p>从 $M$ 条初始轨迹的中间节点分叉扩展 $L$ 轮（共 $G=M(LN+1)$ 条路径），期望总预算仅 $\mathbb{E}[B_{\text{tree}}]=M\cdot B+L\cdot N\cdot B/2$，同预算产出约 $1.5\times$ 轨迹，并结合树内/跨树双层优势：</p>
+                <p>$$\hat{A}_{\mathrm{tree}}(\mathcal{H}^i)=\hat{A}_{\mathrm{Intra\text{-}tree}}(\mathcal{H}^i)+\hat{A}_{\mathrm{Inter\text{-}tree}}(\mathcal{H}^i)$$</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>多步改进（二）：ARPO 在高熵工具返回后分叉探索</h3>
+                <h4>为什么不能像 Tree-GRPO 那样随机选节点分叉</h4>
+                <p>在工具调用<strong>之前</strong>模型按自身策略决定参数，熵较低；一旦拿到外部 <strong>Tool Return</strong>（陌生结果或报错），模型下一个 token 的预测不确定性（策略熵）会急剧飙升：</p>
+                <p>$$H_t=-\sum_{j=1}^{V}p_{t,j}\log p_{t,j},\qquad P_t=\alpha+\beta\,\Delta H_t\ \ \Longrightarrow\ \ P_t&gt;\tau\text{ 时分叉 }Z\text{ 条分支}$$</p>
+                <h4>共享前缀的优势怎么算</h4>
+                <ul>
+                    <li><strong>分叉后的独立 token</strong>：直接用该分支所在组内的标准化优势 $\hat{A}_{i,t}$。</li>
+                    <li><strong>分叉前的共享前缀 token</strong>：对从该节点长出的 $d$ 条子分支优势取平均，避免被单条偶然成败带偏：</li>
+                </ul>
+                <p>$$\hat{A}_{i,t}^{\mathrm{shared}}=\frac{1}{d}\sum_{k=1}^{d}\hat{A}_{k,t}$$</p>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_agent 结束 ======== -->
 
         <!-- ==================== 奖励设计理念总览 ==================== -->
         <section class="slide">
@@ -1185,6 +1250,26 @@ total = 0 + 0.5 + 2.5 + 0 + 0 = 3.0</code></pre>
 
     <script src="../../../prism/prism.js"></script>
     <script src="../../../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script>
+        // 公式渲染：$$…$$ 块级，$…$ 与 \(…\) 行内；跳过代码块
+        document.addEventListener('DOMContentLoaded', function () {
+            if (typeof renderMathInElement !== 'function') return;
+            renderMathInElement(document.body, {
+                delimiters: [
+                    { left: '$$', right: '$$', display: true },
+                    { left: '\\[', right: '\\]', display: true },
+                    { left: '$', right: '$', display: false },
+                    { left: '\\(', right: '\\)', display: false }
+                ],
+                throwOnError: false,
+                errorColor: '#C2410C',
+                strict: false,
+                ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option']
+            });
+        });
+    </script>
     <script src="./references/slide-nav.js"></script>
     <script src="./references/slide-toc.js"></script>
     <script src="../../../shared/ai-chat/js/chat-with-ai.js" data-subject="MiniMind 大语言模型从零训练教程"></script>

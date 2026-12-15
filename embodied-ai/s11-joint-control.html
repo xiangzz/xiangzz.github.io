@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S11 · 关节控制与重力补偿</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>S11 · 关节控制与重力补偿</h1>
+            <p>具身智能（Embodied AI）· 32 讲</p>
+            <strong>PD 只负责误差，前馈负责重力</strong>
+            <p class="annotation" style="margin-top:18px;font-size:.92em;"><a href="./sessions.html">← 32 讲目录</a>　·　<a href="./s10-dynamics.html">← S10</a>　·　<a href="./s12-classical-control.html">S12 →</a></p>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲目标与路线</h2>
+                <div style="display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:1 1 380px;">
+                        <p style="margin:0 0 14px 0;color:#4B5563;"><strong>为什么现在学：</strong>PD 只负责误差，前馈负责重力</p>
+                        <h3>学完你能</h3>
+                        <ul>
+                        <li>选定 kp/kd 并解释阻尼比</li>
+                        <li>用 qfrc_bias 做重力补偿</li>
+                        <li>解释饱和、极限环与稳态误差</li>
+                        </ul>
+                        <p class="annotation">前置：第 9、10 讲　·　配套：A3 lab3 + A4 lab4</p>
+                    </div>
+                    <div style="flex:1 1 300px;">
+                        <h3>本讲路线</h3>
+                        <ol style="margin:0;padding-left:1.2em;line-height:1.95;color:#4B5563;">
+                            <li>实验方法：一次只改一个量</li>
+                            <li>实验 1 · 增益：20、80、320 三组…</li>
+                            <li>实验 1 的解释：为什么 320 反而更慢</li>
+                            <li>PD 的物理意义：一根弹簧加一个阻尼器</li>
+                            <li>临界阻尼：$k_d$ 该取多少</li>
+                            <li>重力补偿：让 PD 只管“误差”，不管“举手…</li>
+                            <li>代码：一个 20 行的关节空间控制器</li>
+                            <li>实验 5 · 重力补偿：PD 为什么必须靠误…</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>实验方法：一次只改一个量</h2>
+                <div class="intro-block">
+                    <p>固定初始条件与目标，只改一个量，记录四个指标。这样曲线变好或变坏，才能归因到那一个参数。</p>
+                </div>
+                <ul>
+                    <li><strong>固定</strong>：$q(0)=0$、$\dot q(0)=0$；目标 $q_2=0.6\ \text{rad}$（34.4°），其余关节目标 0。</li>
+                    <li><strong>基线</strong>：$k_p=80$、$k_d=8$，重力补偿开，<code>timestep=0.002 s</code>，每个仿真步更新一次控制。</li>
+                    <li><strong>只改一个量</strong>：增益、质量、力矩上限、控制周期、重力补偿开关、关节阻尼，一次只动一处。</li>
+                </ul>
+                <table>
+                    <thead><tr><th>指标</th><th>定义与读法</th></tr></thead>
+                    <tbody>
+                        <tr><td>2% 稳定时间</td><td>从阶跃开始，到曲线进入并一直留在目标 ±2% 带内所需的时间；越短越快</td></tr>
+                        <tr><td>超调</td><td>峰值超过目标的百分比；反映阻尼够不够</td></tr>
+                        <tr><td>稳态误差</td><td>最后一段的平均值与目标之差；反映前馈、积分或摩擦死区</td></tr>
+                        <tr><td>峰值力矩</td><td>整个过程中 $|\tau_2|$ 的最大值；用来判断有没有撞上力矩上限</td></tr>
+                    </tbody>
+                </table>
+                <figure class="concept-figure">
+                <img src="./arm/figs/fig_step.png" alt="左图是 j2 在 kp 等于 20、80、320 三组增益下的阶跃响应曲线，右图是同一阶跃在开、关重力补偿时的对比；两条图的横轴都是时间，纵轴是 j2 角度" loading="lazy">
+                <figcaption>
+                <span class="fig-tag">图 A3-1</span>
+                左：三组增益的阶跃响应，对应实验 1；右：重力补偿开与关，对应实验 5。本章后面不再重复这张图，而是反复回到它读形状——<strong>四个指标就是把“形状”翻译成可比较的数字</strong>。注意 11.9%（$k_p=20$）与 1.2%（$k_p=80$，实验 1，第 7 页）在缩略图上几乎看不出差别，所以不要用眼睛代替指标。
+                </figcaption>
+                </figure>
+                <p>代码上只需要在循环里取一次极值和一个时间窗，指标就能自动算出来：</p>
+                <pre><code class="language-python"># A 是实验脚本导入的工具模块别名；step_response 返回 (2% 稳定时间, 超调, 稳态误差)
+settle, overshoot, ss = A.step_response(ts, qs, TARGET)
+# taus 是每一步记录的全部关节力矩；峰值与 80 N·m 上限比较，判断饱和
+peak_tau = float(np.abs(taus).max())</code></pre>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>实验 1 · 增益：20、80、320 三组性格</h2>
+                <p><strong>① 假设：</strong>提高 $k_p$ 会让弹簧更硬、响应更快；$k_d$ 按 1:10 同比例提高，保持“刹车”跟得上。</p>
+                <p><strong>② 改哪一行：</strong>只改 j2 的两个数，其余关节增益不动：</p>
+                <pre><code class="language-python"># lab3_params.py 的 run() 里，kp、kd 是长度 6 的数组
+- kp2, kd2 = 80, 8
++ kp2, kd2 = 320, 32    # 另一组是 20, 2</code></pre>
+                <p><strong>③ 看图：</strong>回到图 A3-1 左图，三条曲线的颜色对应下面三行；重点看“谁先到、谁冲过头、谁最后还在动”。</p>
+                <table>
+                    <thead><tr><th>条件</th><th>2% 稳定时间</th><th>超调 / 稳态误差</th><th>峰值力矩</th></tr></thead>
+                    <tbody>
+                        <tr><td>$k_p=20,\ k_d=2$</td><td>798 ms</td><td>11.9% / 0.00°</td><td>9.8 N·m</td></tr>
+                        <tr><td>$k_p=80,\ k_d=8$</td><td>276 ms</td><td>1.2% / 0.01°</td><td>43.6 N·m</td></tr>
+                        <tr><td>$k_p=320,\ k_d=32$</td><td>372 ms</td><td>0.0% / 0.00°</td><td>80.0 N·m（饱和）</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>基线：</strong>本页 $k_p=80,\ k_d=8$ 这一行（276 ms、1.2%、0.01°、43.6 N·m）就是后文的“基线”，后面每个实验只改一个量、与它对照。</p>
+                <p><strong>④ 结论：</strong></p>
+                <ul>
+                    <li>从 20 到 80，稳定时间从 798 ms 降到 276 ms，超调从 11.9% 降到 1.2%：这一段的“加增益”确实又快又稳。</li>
+                    <li>从 80 到 320，增益又加了 4 倍，稳定时间却回到 372 ms；峰值力矩恰好等于 80.0 N·m 上限。这不是“调得更好”，而是<strong>饱和</strong>。</li>
+                    <li>低增益时 11.9% 的超调来自阻尼不足；高增益时 0.0% 的超调来自高阻尼加饱和。同一个“0 超调”可能是好事，也可能是坏事的伪装。</li>
+                </ul>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>实验 1 的解释：为什么 320 反而更慢</h2>
+                <p>把关节近似成“弹簧 + 阻尼 + 质量”的二阶系统，两个公式给出调参的直觉：</p>
+                <div class="eq-block"><span class="eq-label">式 A3-1 · 自然频率与阻尼比</span>
+                    $$ \omega_n=\sqrt{\frac{k_p}{m}},\qquad
+                    \zeta=\frac{k_d}{2\sqrt{k_p m}} $$
+                </div>
+                <p><strong>符号约定：</strong>$m$ 为折算到 j2 的等效质量（kg，教学上取上臂 1.2 kg；严格转动形式应把 $m$ 换成转动惯量），$k_p$ 单位 N·m/rad，$k_d$ 单位 N·m·s/rad。</p>
+                <p>$\omega_n$ 决定“想多快”，$\zeta$ 决定“冲不冲过头”。取 $m=1.2$：$k_p=80,\ k_d=8$ 时 $\omega_n\approx8.2\ \text{rad/s}$、$\zeta\approx0.41$；$k_p=320,\ k_d=32$ 时 $\omega_n\approx16.3\ \text{rad/s}$、$\zeta\approx0.82$。增益加大、阻尼比也加大，所以高增益组反而没有超调。</p>
+                <p class="warning"><strong>但这是教学简化：</strong>真实关节有阻尼、摩擦、多体耦合，不要把 0.41 当成精确预测；它只用来看趋势——<strong>$\omega_n$ 随 $\sqrt{k_p}$ 增长，$\zeta$ 随 $k_d$ 线性增长、随 $\sqrt{k_p}$ 下降</strong>。</p>
+                <p>那为什么 320 的稳定时间反而比 80 长？因为峰值力矩撞上了 80.0 N·m：</p>
+                <ul>
+                    <li><strong>线性区</strong>：$k_p=80$ 的峰值 43.6 N·m，离上限还有余量，系统基本按二阶规律走。初始误差 0.6 rad，比例项的需求还没有被削掉。</li>
+                    <li><strong>饱和区（saturation）</strong>：$k_p=320$ 的比例项一开始就超过 80 N·m，力矩被硬削成常数。此时加速度由 $\tau_{\max}/J$ 决定（$J$ 为折算到 j2 的转动惯量），<strong>再增大 $k_p$ 也不能让加速更快</strong>。</li>
+                    <li><strong>刹车也饱和</strong>：高增益在接近目标时需要很大的反向力矩，反向也被削掉，系统只能“慢慢蹭过去”；372 ms 是饱和动力学的结果，不是二阶系统的结果。</li>
+                    <li><strong>0% 超调是伪装的</strong>：高阻尼加饱和把峰值压住了，代价是尾巴变长。看到峰值精确等于上限，第一反应应该是“查饱和”，而不是“调得真准”。</li>
+                </ul>
+                <p>工程规则：<strong>先看峰值力矩，再看稳定时间</strong>。峰值贴限时，$k_p$ 不再是速度旋钮；要更快，应该降低增益、放缓轨迹起点、加前馈，或在硬件允许范围内提高力矩上限。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>PD 的物理意义：一根弹簧加一个阻尼器</h2>
+                <p>先只看 PD，不管重力。令 $\dot q_{\text{des}}=0$，控制律就是“把关节拉向目标、同时刹车”：</p>
+                <div class="eq-block"><span class="eq-label">式 A4-2 · 关节 PD 控制律</span>
+$$ \tau_{\text{PD}} = k_p(q_{\text{des}}-q)-k_d\dot q $$
+                </div>
+                <p><strong>比例项（P）像弹簧。</strong>偏差 $e=q_{\text{des}}-q$ 越大，回正力矩越大；$k_p=80$、偏差 0.1 rad 时出力 $80\times0.1=8$ N·m。只有 P 时，关节会像弹簧一样在目标附近来回振荡，因为没有东西消耗动能。</p>
+                <p><strong>微分项（D）像阻尼器（dashpot）。</strong>它不关心偏差多大，只关心“现在动得多快”，总是反着速度方向出力；$k_d=8$、速度 1 rad/s 时出力 8 N·m。D 把动能变成热，压住超调（冲过目标），但不会改变最终的弹簧平衡点。</p>
+                <table>
+                    <thead><tr><th>项</th><th>物理类比</th><th>量纲</th><th>调大以后</th></tr></thead>
+                    <tbody>
+                        <tr><td>$k_p$</td><td>弹簧</td><td>N·m/rad</td><td>更硬、响应更快；太大易超调、饱和（需求超过上限被削平）</td></tr>
+                        <tr><td>$k_d$</td><td>阻尼器</td><td>N·m·s/rad</td><td>更黏、超调更小；太大变迟钝、发热</td></tr>
+                        <tr><td>$g(q)$</td><td>重力前馈（feedforward）</td><td>N·m</td><td>消掉静差（稳态误差），不改变刚度与阻尼</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>两个符号事故</strong>：① $k_d$ 写成负数，等于<strong>负阻尼</strong>，速度越大越推，关节越跑越飞；② 把 $k_p$ 当成直线弹簧的 N/m，数值上看似“差不多”，实际差一个力臂，换到真机会明显偏软或偏硬。先检查单位，再检查 <code>tau</code> 的符号，最后才调增益。</p>
+                <p>那么“多大算合适”？下一页把 PD 与二阶系统对照，给出一个可手算的起点：临界阻尼。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>临界阻尼：$k_d$ 该取多少</h2>
+                <p>在目标附近，把单个关节看成质量–弹簧–阻尼系统。重力已补偿、摩擦忽略，偏差 $e=q_{\text{des}}-q$（与第 6 页同号）满足：</p>
+                <div class="eq-block"><span class="eq-label">式 A4-3 · 误差的二阶系统与标准形式</span>
+$$ m\ddot e+k_d\dot e+k_pe=0
+\quad\Longleftrightarrow\quad
+\ddot e+2\zeta\omega_n\dot e+\omega_n^2e=0 $$
+                </div>
+                <p>推导每一步：</p>
+                <ol>
+                    <li>对 $m\ddot e+k_d\dot e+k_pe=0$ 两边同除以 $m$，得到 $\ddot e+\dfrac{k_d}{m}\dot e+\dfrac{k_p}{m}e=0$。</li>
+                    <li>与标准式 $\ddot e+2\zeta\omega_n\dot e+\omega_n^2e=0$ 逐项对照：常数项给出 $\omega_n^2=k_p/m$，所以 $\omega_n=\sqrt{k_p/m}$。</li>
+                    <li>一次项给出 $2\zeta\omega_n=k_d/m$。把 $\omega_n=\sqrt{k_p/m}$ 代进去：$2\zeta\sqrt{k_p/m}=k_d/m$。</li>
+                    <li>两边乘 $m$，并把 $m$ 移进根号（$m\sqrt{k_p/m}=\sqrt{k_pm}$），得到 $2\zeta\sqrt{k_pm}=k_d$。令 $\zeta=1$（临界阻尼，刚好不振荡），就得到 $k_d=2\sqrt{k_pm}$。</li>
+                </ol>
+                <div class="eq-block"><span class="eq-label">式 A4-4 · 阻尼比与临界阻尼增益</span>
+$$ \zeta=\frac{k_d}{2\sqrt{k_pm}},\qquad k_d\big|_{\zeta=1}=2\sqrt{k_pm} $$
+                </div>
+                <p>本课取 $m=1.2$（折算到关节的等效惯量，数值与上臂质量同值，便于心算），$k_p=80$：</p>
+                <table>
+                    <thead><tr><th>$k_p$</th><th>$k_d$</th><th>$\zeta$</th><th>说明（简化模型）</th></tr></thead>
+                    <tbody>
+                        <tr><td>20</td><td>2</td><td>0.20</td><td>欠阻尼，容易振荡</td></tr>
+                        <tr><td>80</td><td>8</td><td>0.41</td><td>本课默认，欠阻尼</td></tr>
+                        <tr><td>80</td><td>19.6</td><td>1.00</td><td>临界阻尼，不振荡</td></tr>
+                        <tr><td>320</td><td>32</td><td>0.82</td><td>接近临界，但实测峰值 80 N·m 饱和（第 10 页）</td></tr>
+                    </tbody>
+                </table>
+                <p>代入手算：$2\sqrt{80\times1.2}=2\sqrt{96}=2\times9.798=19.596\approx19.6$。反过来，$k_d=8$ 时 $\zeta=8/19.596=0.408\approx0.41$，所以本课默认增益在简化模型里是<strong>欠阻尼</strong>的。</p>
+                <p class="warning"><strong>$\zeta$ 只用来选初值，不用来预测超调。</strong>按线性二阶系统，$\zeta=0.41$ 理论上会有约 24% 的超调，但实测 $k_p=80,k_d=8$ 只有 1.2%（第 10 页）。差别来自：$m=1.2$ 只是数量级估算，真实等效惯量随位形变化；重力、摩擦、力矩限幅都在简化模型之外。想知道真实超调，看第 10 页的实测表，不要拿 $\zeta$ 当预言机。</p>
+                <p><strong>量纲注记</strong>：严格的转动形式是 $k_d=2\zeta\sqrt{k_pI}$，$I$ 是折算惯量（kg·m²）。本课沿用记号 $m$、数值取 1.2，只用于选初值和看趋势；实际调参仍以阶跃曲线为准。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>重力补偿：让 PD 只管“误差”，不管“举手臂”</h2>
+                <p>PD 单独工作时，稳态下必须靠偏差产生力矩来对抗重力：$k_pe=g(q)$，所以一定留下静差。补偿的办法是直接把重力项加到控制律里，让 PD 的误差项在稳态可以为零。</p>
+                <div class="eq-block"><span class="eq-label">式 A4-5 · PD + 重力补偿</span>
+$$ \tau=k_pe+k_d\dot e+g(q),\qquad g(q)=\text{qfrc\_bias}[:6] $$
+                </div>
+                <p>在 MuJoCo 里，<code>data.qfrc_bias</code> 是逆动力学中的偏置力，等于科氏/离心项 $C(q,\dot q)\dot q$ 加真正的重力项：它已经包含重力，也包含科氏/离心项。所以式 A4-5 里的 $g(q)$ 是这一整项偏置力的简写，不是动力学式里单独的重力项；低速时科氏项很小，两者才近似相等，此时可以把它当重力用；高速时它顺便提供了科氏前馈，反而更好。<code>arm_lib.gravity_torque()</code> 会先把 <code>qvel</code> 置零再 <code>mj_forward</code>，得到<strong>纯重力</strong>；<code>pd_torque()</code> 则直接加当前的 <code>qfrc_bias</code>，包含科氏项。</p>
+                <p><strong>差多少？</strong>同样 $k_p=80$、$k_d=8$、j2 从 0 到 0.6 rad（34.4°），数据与 A3 实验 5 同源：</p>
+                <table>
+                    <thead><tr><th>条件</th><th>稳态误差</th><th>超调</th><th>峰值力矩</th></tr></thead>
+                    <tbody>
+                        <tr><td>关掉重力补偿</td><td>5.56°（不收敛：停在残差上，永远到不了目标）</td><td>17.3%</td><td>48.0 N·m</td></tr>
+                        <tr><td>开启重力补偿</td><td>0.01°</td><td>1.2%</td><td>43.6 N·m</td></tr>
+                    </tbody>
+                </table>
+                <p>5.56° 的静差可以反推重力矩的量级：$5.56^\circ=0.097$ rad，重力矩 $g\approx k_p\times0.097=80\times0.097\approx7.8$ N·m。也就是说，PD 一直在用“歪 5.56°”换取这 7.8 N·m；把这 7.8 N·m 前馈进去，误差就回到 0.01°。</p>
+                <img src="./arm/figs/fig_step.png" alt="阶跃响应：不同 PD 增益与重力补偿开关的对比曲线" loading="lazy">
+                <p class="annotation">图 4-1　阶跃响应：左图为 $k_p/k_d=20/2$、$80/8$、$320/32$ 的对比；右图为 $k_p=80,k_d=8$ 时重力补偿开/关。关掉补偿后 j2 停在 5.56° 的残差上，永远进不了 2% 带。</p>
+                <p class="warning"><strong>符号与刷新</strong>：<code>qfrc_bias</code> 要<strong>加</strong>到 PD 上；写成减号等于把重力算了两遍，静差会更大。它还必须每个控制周期重新算，因为 $q$ 变了重力矩就变了——缓存初始位形的值，只在小角度附近勉强可用。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="20 行控制器">代码：一个 20 行的关节空间控制器</h2>
+                <p>下面这段就是本章的“最小可用控制器”，与 <code>lab4_control.py</code> 的阶跃实验同构：加载、PD、重力补偿、限幅、推进、打印。先读懂每一行，再谈调参。</p>
+                <pre><code class="language-python">import numpy as np
+import mujoco
+import arm_lib as A
+
+model, data = A.load()
+ee = A.site_id(model)
+q_des = np.array([0.0, 0.6, 0.0, 0.0, 0.0, 0.0])
+kp = np.array([60, 80, 60, 20, 15, 10.0])
+kd = np.array([6, 8, 6, 2, 1.5, 1.0])
+
+mujoco.mj_forward(model, data)                        # 更新 site_xpos 等派生量
+for i in range(int(2.0 / model.opt.timestep)):        # 2 s = 1000 步
+    q, qd = data.qpos[:6], data.qvel[:6]
+    tau = kp * (q_des - q) + kd * (0.0 - qd) + data.qfrc_bias[:6]
+    data.ctrl[:] = np.clip(tau, -80.0, 80.0)
+    mujoco.mj_step(model, data)
+    if i % 100 == 0:                                 # 每 0.2 s 打印
+        err = np.degrees(np.max(np.abs(q_des - data.qpos[:6])))
+        print(f"t={data.time:4.2f}s  max|e|={err:5.2f}deg  tau={np.abs(data.ctrl).max():5.1f}Nm")
+print("q  =", np.round(data.qpos[:6], 4))
+print("ee =", np.round(data.site_xpos[ee], 4))</code></pre>
+                <p>逐块解释：</p>
+                <ul>
+                    <li><code>A.load()</code> 读 <code>arm6.xml</code>，返回 <code>model</code> 与 <code>data</code>；<code>A.site_id()</code> 把末端 site 名 <code>"ee"</code> 换成整数 id，后面取 <code>site_xpos</code>（末端 site 的三维世界坐标）用。</li>
+                    <li><code>kp</code>、<code>kd</code> 是<strong>逐关节</strong>数组：大关节（j1–j3）刚度高，腕部（j4–j6）力矩上限只有 20 N·m，增益必须小。</li>
+                    <li><code>q_des - q</code> 是位置误差，<code>0.0 - qd</code> 是速度误差（目标速度设为零）；加上 <code>data.qfrc_bias[:6]</code> 抵消重力与科氏项。</li>
+                    <li><code>np.clip(tau, -80, 80)</code> 是简化写法；严格应按每个关节的 <code>actuator_ctrlrange</code> 分别限幅（第 19 页修正）。</li>
+                    <li><code>mj_step</code> 既积分物理也推进 <code>data.time</code>；打印放在 step 之后，读到的才是新状态。</li>
+                </ul>
+                <p class="warning"><strong>顺序不能反</strong>：先读 <code>q</code> 再算 <code>tau</code>，先写 <code>ctrl</code> 再 <code>mj_step</code>。如果先 <code>mj_step</code> 再算力矩，你用的永远是上一拍的状态，相当于人为增加一个控制周期的延迟。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>实验 5 · 重力补偿：PD 为什么必须靠误差换力矩</h2>
+                <p><strong>① 假设：</strong>关掉重力前馈（feedforward）后，PD 必须在稳态保留一个误差，才能产生抵消重力的力矩；所以稳态误差应显著变大。</p>
+                <p><strong>② 改哪一行：</strong>只改一个布尔量，让补偿项不再加到力矩上：</p>
+                <pre><code class="language-python">tau = kp * (qd - q) + kd * (0 - v)      # 纯 PD
+if gravity:
+    tau += data.qfrc_bias[:6]            # qfrc_bias = 偏置力（重力+科氏），低速≈g(q)</code></pre>
+                <p><strong>③ 看图：</strong>回到图 A3-1 右图。关掉补偿的曲线先冲过头，再慢慢停在目标下方；打开补偿的曲线几乎直接贴住目标。</p>
+                <table>
+                    <thead><tr><th>条件</th><th>2% 稳定时间</th><th>超调 / 稳态误差</th><th>峰值力矩</th></tr></thead>
+                    <tbody>
+                        <tr><td>重力补偿开</td><td>276 ms（基线）</td><td>1.2% / 0.01°</td><td>43.6 N·m</td></tr>
+                        <tr><td>重力补偿关</td><td>不收敛（5.56° 残差）</td><td>17.3% / 5.56°</td><td>48.0 N·m</td></tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">式 A3-3 · 纯 PD 的稳态力矩平衡</span>
+                    $$ \left|e_{ss}\right|=\frac{\left|g(q)\right|}{k_p}\quad(\dot q=0) $$
+                </div>
+                <p>来源：静止时 PD 只剩比例项，平衡要求 $k_pe=g(q)$；两边取绝对值即得式 A3-3。</p>
+                <p><strong>④ 结论：</strong>静止时 $\dot q=0$，微分项为零；比例项要产生力矩，就必须有误差。重力矩 $g(q)$ 越大、$k_p$ 越小，残差越大。<strong>不加前馈，PD 必须靠误差换力矩</strong>——这不是控制器“没调好”，而是纯比例控制的物理本质。</p>
+                <ul>
+                    <li>5.56° 残差对应的是这段位形上的重力矩；打开 $g(q)$ 后残差 0.01°，只剩摩擦与数值误差。</li>
+                    <li>增大 $k_p$ 只能把 5.56° 压小，不能到 0；而且会同时放大噪声与力矩需求。$k_d$ 在静止时完全不起作用。</li>
+                    <li>跟踪时差距更明显：有补偿的关节 RMSE（均方根误差）0.78°、最大 1.45°；无补偿 RMSE 7.27°、最大 8.04°。</li>
+                    <li>顺序上，重力补偿应排在增益之前：先把已知扰动消掉，再用反馈处理剩下的误差，$k_p$ 才不会在替重力“打工”。</li>
+                </ul>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关。答不出，点回对应页或式号重读。</p>
+                <ol>
+                    <li>用一句话解释“同一个控制器换参数就换性格”，并说出四个指标的名字与读法。<em>（本章定位、实验方法页）</em></li>
+                    <li>给定 $k_p=20/80/320$ 的三组结果，解释为什么 320 不是最快，并指出哪个数字暴露了饱和。<em>（实验 1、式 A3-1）</em></li>
+                    <li>用 $m=1.2$ 算 $k_p=80,\ k_d=8$ 的 $\omega_n$ 与 $\zeta$，判断阻尼状态；说明这个模型为什么只能看趋势。<em>（热身 1、2，式 A3-1）</em></li>
+                    <li>解释上臂 1.2→3.0 kg 后稳态误差仍是 0.01°、稳定时间却从 276 ms 变成 420 ms。<em>（实验 2）</em></li>
+                    <li>区分“饱和但仍收敛”（15 N·m，294 ms）与“力矩不够”（8 N·m，39° 残差）。<em>（实验 3）</em></li>
+                    <li>解释 20 ms 的 ±0.8° 极限环与 2.10° 稳态误差，并说明为什么不是力矩饱和。<em>（实验 4、式 A3-2）</em></li>
+                    <li>写出纯 PD 在静止时的力矩平衡，解释 5.56° 与 0.01° 的差别。<em>（实验 5、式 A3-3）</em></li>
+                    <li>说出关节阻尼从 1.0 加到 5.0 的三个定性变化，以及它和 $k_d$ 的区别。<em>（实验 6）</em></li>
+                    <li>说清 <code>timestep</code> 与控制周期的区别，以及 2 ms <code>implicitfast</code> 为什么够用。<em>（timestep 页）</em></li>
+                    <li>背出调参顺序，并给每一步一个验收指标。<em>（工作流页）</em></li>
+                    <li>看到“峰值力矩精确等于上限”时，你的第一反应是什么？<em>（实验 1、3、4）</em></li>
+                </ol>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 5 道题；错 2 道以上，回到清单里对应的两条重读，不要直接跳下一章。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>自测题（1/2）：算阻尼、判断饱和与极限环</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：算自然频率与阻尼比</h3>
+                        <p>取等效质量 $m=1.2$ kg，$k_p=320$ N·m/rad，$k_d=32$ N·m·s/rad。求 $\omega_n$ 与 $\zeta$，判断阻尼状态；若把 $k_d$ 降到 8，$\zeta$ 变成多少？这个变化会带来什么现象？</p>
+                        <div class="answer-section">
+                            <p>① $\omega_n=\sqrt{k_p/m}=\sqrt{320/1.2}=\sqrt{266.7}=16.3\ \text{rad/s}$。</p>
+                            <p>② $\sqrt{k_p m}=\sqrt{320\times1.2}=\sqrt{384}=19.60$，所以 $\zeta=32/(2\times19.60)=32/39.20=0.816$。</p>
+                            <p>③ $\zeta=0.816$ 小于 1，仍是欠阻尼，但接近临界阻尼；线性模型下超调很小。</p>
+                            <p>④ $k_d=8$ 时 $\zeta=8/39.20=0.204$，阻尼明显不足，超调会变大、振荡更久。</p>
+                            <p>⑤ 但实际 $k_p=320$ 的阶跃超调是 0.0%，不能只用 $\zeta=0.816$ 解释：力矩峰值 80.0 N·m 饱和也压住了峰值。公式只给趋势，饱和会改写结论。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：判断饱和</h3>
+                        <p>$k_p=320,\ k_d=32$ 的峰值力矩恰好 80.0 N·m，稳定时间 372 ms；$k_p=80,\ k_d=8$ 的峰值 43.6 N·m，稳定 276 ms。哪一组进入饱和？为什么继续加 $k_p$ 不会更快？给出两个不改硬件的替代方案。</p>
+                        <div class="answer-section">
+                            <p>① $k_p=320$ 的峰值精确等于 80.0 N·m 上限，说明比例项的需求被硬削掉，进入<strong>饱和</strong>；$k_p=80$ 的 43.6 N·m 小于 80，仍在线性区。</p>
+                            <p>② 饱和后力矩是常数，加速度上限约为 $\tau_{\max}/J$；再增大 $k_p$ 只会让“需求”更大、饱和期更长，不会让加速更快。接近目标时反向刹车也会饱和，所以尾巴更长，稳定时间从 276 ms 变成 372 ms。</p>
+                            <p>③ 不改硬件的替代方案：把 $k_p$ 降回 80 左右；放缓轨迹起点（S 曲线或更长的五次多项式，即起止速度、加速度均为 0 的平滑轨迹）；加前馈/重力补偿，减少 PD 需要提供的力矩；或者降低负载。核心是<strong>先给力矩留余量，再谈速度</strong>。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3：判断极限环来源</h3>
+                        <p>控制周期 20 ms 时，j2 在目标附近以 ±0.8° 等幅振荡，稳态误差 2.10°，峰值力矩 43.6 N·m（上限 80 N·m）。列出三个可能来源，说明如何用一次实验区分，并给出结论。</p>
+                        <div class="answer-section">
+                            <p>① 三个候选：力矩饱和、重力补偿没开、控制周期太长（零阶保持与相位滞后，叠加关节摩擦）。</p>
+                            <p>② 峰值 43.6 N·m 远小于 80 N·m，排除饱和；基线里重力补偿是开的，若关掉会出现 5.56° 量级的残差而不是 ±0.8° 的等幅振荡；剩下的主因是 20 ms 的采样/保持滞后与摩擦共同作用。</p>
+                            <p>③ 区分实验：保持增益、质量、重力补偿不变，只把 <code>decimation</code> 从 10 改回 1（控制周期 2 ms）。如果极限环消失，说明是采样/相位滞后；如果仍在，再查摩擦、接触与传感器噪声。也可以反向验证：在 20 ms 下降低 $k_p$，若振幅变小，进一步支持相位裕度不足。</p>
+                            <p>④ 结论：先缩短控制周期或降低增益/增加阻尼；不要提高力矩上限——峰值 43.6 N·m 说明执行器还有余量，问题在“更新太慢”，不在“力气不够”。</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>自测题（2/2）：给现象选参数、概念判断</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 4：给现象选参数</h3>
+                        <p>为下列现象选择“最该先动”的参数，说明方向与验收指标：<br>
+                        (a) 静止时 j2 停在 5.56° 而不是 0°；<br>
+                        (b) $k_p=20$ 时 798 ms、11.9% 超调；<br>
+                        (c) 上臂换 3.0 kg 后 420 ms、2.4% 超调，峰值力矩 43.6 N·m；<br>
+                        (d) 控制周期 20 ms 出现 ±0.8° 极限环；<br>
+                        (e) 力矩上限 8 N·m 时残差 39°。</p>
+                        <div class="answer-section">
+                            <p>(a) <strong>先加重力前馈 $g(q)$</strong>，不要先加 $k_p$。验收：稳态误差从 5.56° 降到 0.01° 量级；只在静止时检查，不要看瞬态。</p>
+                            <p>(b) <strong>把 $k_p$ 提到 80 左右、$k_d$ 提到 8</strong>，按基线整定。验收：稳定时间 276 ms 量级、超调 1.2% 量级；同时检查峰值力矩 43.6 N·m 仍低于 80 N·m。</p>
+                            <p>(c) <strong>质量变了，同一组增益不再适用</strong>：适当提高 $k_p$/$k_d$ 或做增益调度；峰值 43.6 N·m 说明力矩还有余量，可以先动增益。验收：稳定时间回到 276 ms 量级、峰值不贴限；如果贴限，改轨迹或提高上限。</p>
+                            <p>(d) <strong>缩短控制周期到 2 ms</strong>，或降低 $k_p$、增加阻尼。验收：极限环消失、稳态误差回到 0.01° 量级；峰值 43.6 N·m 说明不需要动力矩上限。</p>
+                            <p>(e) <strong>提高力矩上限或减小负载</strong>；调增益无效。验收：能收敛、残差回到 0.01° 量级；如果 15 N·m 能做到 294 ms，说明 8 N·m 是执行器能力边界。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5：概念判断</h3>
+                        <p>判断对错并说明理由：<br>
+                        (1) “$k_p$ 越大，系统一定越快”；<br>
+                        (2) “稳态误差只能靠增大 $k_p$ 消除”；<br>
+                        (3) “仿真步长和控制周期是同一个东西”；<br>
+                        (4) “同一组增益可以直接搬到另一台臂上”。</p>
+                        <div class="answer-section">
+                            <p>(1) <strong>错。</strong>线性区里增大 $k_p$ 会提高 $\omega_n$，但一旦峰值贴限就进入饱和；$k_p=320$ 的 372 ms 比 $k_p=80$ 的 276 ms 更慢，就是反例。</p>
+                            <p>(2) <strong>错。</strong>纯 PD 在重力下必须保留 $e=g(q)/k_p$ 才能产生力矩；增大 $k_p$ 只能压小误差，不能到 0。正确做法是重力前馈（5.56°→0.01°）或在稳态加积分，并处理 windup。</p>
+                            <p>(3) <strong>错。</strong><code>timestep</code> 是物理积分步长（本课 2 ms）；控制周期是控制器多久算一次 <code>tau</code>（2/20/100 ms）。<code>decimation=10</code> 时物理仍 2 ms，控制 20 ms；直接改 <code>timestep=0.02</code> 则是把“世界”变粗。</p>
+                            <p>(4) <strong>错。</strong>质量 1.2→3.0 kg 后，同一组 80/8 的稳定时间从 276 ms 变成 420 ms、超调 1.2%→2.4%。负载、连杆长度、电机、摩擦任一变化都会改有效惯量与增益的匹配；换机器要重新验证，工程上用增益调度或自适应。</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

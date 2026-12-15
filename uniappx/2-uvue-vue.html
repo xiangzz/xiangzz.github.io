@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>uvue 与 Vue 3 · uni-app x 跨平台 App 开发</title>
+    <link rel="icon" href="./icons/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="./css/theme.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <span class="eyebrow">CHAPTER 02 · UVUE &amp; VUE 3</span>
+            <h1>uvue 与 Vue 组合式 API</h1>
+            <p>模板 · 响应式 · 事件 · 条件与列表 · 表单绑定</p>
+            <strong>从“操作 DOM”切换到“描述状态”</strong>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>uvue 文件的三块结构</h2>
+                <p>每个 <code>.uvue</code> 文件都是一个 Vue 单文件组件（SFC），由三个<strong>平级</strong>根节点组成：</p>
+                <pre><code class="language-html">&lt;template&gt;
+  &lt;view class="page"&gt;
+    &lt;text&gt;{{ message }}&lt;/text&gt;
+  &lt;/view&gt;
+&lt;/template&gt;
+
+&lt;script setup lang="uts"&gt;
+  const message = ref('你好，uni-app x')
+&lt;/script&gt;
+
+&lt;style&gt;
+  .page { flex: 1; padding: 32rpx; }
+&lt;/style&gt;</code></pre>
+                <table>
+                    <thead><tr><th>区块</th><th>作用</th><th>注意</th></tr></thead>
+                    <tbody>
+                        <tr><td><code>template</code></td><td>界面结构</td><td>只能写组件，不能写 div/span 等 HTML 标签</td></tr>
+                        <tr><td><code>script setup</code></td><td>逻辑与状态</td><td>推荐 <code>lang="uts"</code>，类型更严格</td></tr>
+                        <tr><td><code>style</code></td><td>样式</td><td>App 端只支持 ucss 子集</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">蒸汽模式<strong>只支持组合式 API</strong>，不再支持 <code>data / methods / computed</code> 的选项式写法。新项目请直接用 <code>&lt;script setup&gt;</code>。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>响应式：ref 与 reactive</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>ref：适合基本类型与单值</h4>
+                        <pre><code class="language-typescript">const count = ref(0)
+const title = ref('首页')
+
+count.value++
+title.value = '新标题'</code></pre>
+                        <p>在模板中自动解包，写 <code>{{ count }}</code>；在脚本中必须写 <code>.value</code>。</p>
+                    </div>
+                    <div class="card accent">
+                        <h4>reactive：适合对象表单</h4>
+                        <pre><code class="language-typescript">const form = reactive({
+  username: '',
+  remember: false
+})
+
+form.username = 'tom'</code></pre>
+                        <p>对象属性直接读写，不需要 <code>.value</code>。不要整体替换对象，否则会丢失响应式。</p>
+                    </div>
+                </div>
+                <p class="callout"><strong>选择建议：</strong>能用 ref 就用 ref；只有一组强相关的字段（如表单）才用 reactive。团队统一比“技巧”更重要。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂响应式闭环</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/reactivity-loop.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/reactivity-loop.svg" alt="状态变化触发模板渲染，用户操作再通过事件处理修改状态"></a>
+                    <figcaption>状态 → 渲染 → 交互 → 改值 → 再渲染</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>四个节点形成闭环：状态、渲染、交互、改值。</li><li>脚本里改值必须通过 .value，视图才会重新渲染。</li></ul></div>
+                <p class="callout">改值必须通过 <code>.value</code>；只改普通变量不会触发更新。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>模板插值与条件渲染</h2>
+                <pre><code class="language-html">&lt;template&gt;
+  &lt;view class="page"&gt;
+    &lt;text class="title"&gt;{{ title }}&lt;/text&gt;
+
+    &lt;text v-if="loading"&gt;加载中...&lt;/text&gt;
+    &lt;text v-else-if="list.length === 0"&gt;暂无数据&lt;/text&gt;
+    &lt;view v-else&gt;
+      &lt;text v-for="(item, index) in list" :key="item.id"&gt;
+        {{ index + 1 }}. {{ item.name }}
+      &lt;/text&gt;
+    &lt;/view&gt;
+
+    &lt;text v-show="count &gt; 0"&gt;共 {{ count }} 条&lt;/text&gt;
+  &lt;/view&gt;
+&lt;/template&gt;</code></pre>
+                <table>
+                    <thead><tr><th>指令</th><th>行为</th><th>适用</th></tr></thead>
+                    <tbody>
+                        <tr><td><code>v-if</code></td><td>条件不成立时销毁节点</td><td>切换不频繁、初始可能不渲染</td></tr>
+                        <tr><td><code>v-show</code></td><td>只切换显示，节点仍在</td><td>频繁切换、状态需要保留</td></tr>
+                        <tr><td><code>v-for</code></td><td>循环生成节点</td><td>列表，必须给稳定 <code>:key</code></td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>事件绑定</h2>
+                <pre><code class="language-html">&lt;template&gt;
+  &lt;view class="page"&gt;
+    &lt;button @click="add(1)"&gt;加一&lt;/button&gt;
+    &lt;button @click="reset"&gt;重置&lt;/button&gt;
+    &lt;input placeholder="输入姓名" @input="onInput" /&gt;
+    &lt;text&gt;你好，{{ name }}&lt;/text&gt;
+  &lt;/view&gt;
+&lt;/template&gt;
+
+&lt;script setup lang="uts"&gt;
+  const count = ref(0)
+  const name = ref('')
+
+  const add = (step : number) =&gt; {
+    count.value += step
+  }
+
+  const reset = () =&gt; {
+    count.value = 0
+  }
+
+  const onInput = (e : UniInputEvent) =&gt; {
+    name.value = e.detail.value
+  }
+&lt;/script&gt;</code></pre>
+                <p class="callout"><strong>推荐箭头函数：</strong>官方示例建议用 <code>const fn = () =&gt; {}</code> 定义事件处理函数，普通 <code>function</code> 在不同平台的作用域可能有细微差异。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>class 与 style 绑定</h2>
+                <p>动态样式有三种常用写法：字符串、对象/Map、数组。</p>
+                <pre><code class="language-html">&lt;template&gt;
+  &lt;view :class="['card', active ? 'card-active' : '']"&gt;
+    &lt;text :style="{ color: textColor, fontSize: size + 'px' }"&gt;
+      动态样式
+    &lt;/text&gt;
+  &lt;/view&gt;
+&lt;/template&gt;
+
+&lt;script setup lang="uts"&gt;
+  const active = ref(true)
+  const textColor = ref('#2563EB')
+  const size = ref(18)
+&lt;/script&gt;
+
+&lt;style&gt;
+  .card {
+    padding: 24rpx;
+    border-radius: 16rpx;
+    background-color: #FFFFFF;
+  }
+  .card-active {
+    border: 2px solid #2563EB;
+  }
+&lt;/style&gt;</code></pre>
+                <p class="warning">App 端<strong>没有样式继承</strong>：给外层 <code>view</code> 设置 <code>color</code>，里面的 <code>text</code> 不会自动变色。颜色、字号要写在 text 自己的 class 上。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>表单双向绑定：v-model</h2>
+                <pre><code class="language-html">&lt;template&gt;
+  &lt;view class="form"&gt;
+    &lt;input v-model="form.username" placeholder="用户名" /&gt;
+    &lt;input v-model="form.password" password placeholder="密码" /&gt;
+    &lt;switch v-model="form.remember" /&gt;
+    &lt;text&gt;记住我：{{ form.remember ? '是' : '否' }}&lt;/text&gt;
+    &lt;button type="primary" @click="submit"&gt;登录&lt;/button&gt;
+  &lt;/view&gt;
+&lt;/template&gt;
+
+&lt;script setup lang="uts"&gt;
+  const form = reactive({
+    username: '',
+    password: '',
+    remember: false
+  })
+
+  const submit = () =&gt; {
+    if (form.username.length === 0) {
+      uni.showToast({ title: '请输入用户名', icon: 'none' })
+      return
+    }
+    console.log('提交', form.username, form.remember)
+  }
+&lt;/script&gt;</code></pre>
+                <p><code>v-model</code> 本质是“值绑定 + 输入事件”的语法糖。自定义组件也可以用 <code>v-model</code>，第 7 章会实现。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>computed 与 watch</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>computed：由状态派生</h4>
+                        <pre><code class="language-typescript">const price = ref(100)
+const count = ref(2)
+
+const total = computed(() =&gt; {
+  return price.value * count.value
+})</code></pre>
+                        <p>只读派生值用 computed，不要在模板里写复杂表达式。</p>
+                    </div>
+                    <div class="card accent">
+                        <h4>watch：状态变化后做副作用</h4>
+                        <pre><code class="language-typescript">watch(count, (val, oldVal) =&gt; {
+  console.log('数量', oldVal, '-&gt;', val)
+})
+
+watch(keyword, () =&gt; {
+  // 防抖后请求搜索接口
+}, { deep: false })</code></pre>
+                        <p>请求、写缓存、埋点等“副作用”放 watch，不要放 computed。</p>
+                    </div>
+                </div>
+                <p class="conclusion">判断标准：<strong>能算出来的用 computed，要去做事的用 watch。</strong></p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>Vue 3 进阶：nextTick、provide/inject 与修饰符</h2>
+                <p>这三个能力在项目里很常见，但前面没有展开。它们都建立在组合式 API 之上。</p>
+                <pre class="workshop"><code class="language-typescript">const show = ref(false)
+const open = async () => {
+  show.value = true
+  await nextTick()
+  console.log('视图已经更新')
+}
+
+// 祖先组件
+provide('theme', 'dark')
+// 任意后代组件
+const theme = inject&lt;string&gt;('theme', 'light')
+
+// 模板修饰符
+&lt;view @click.stop="onTap"&gt;阻止冒泡&lt;/view&gt;
+&lt;button @click.once="submit"&gt;只触发一次&lt;/button&gt;
+&lt;input v-model.trim="keyword" /&gt;</code></pre>
+                <ul>
+                    <li><code>nextTick</code>：等这一轮视图更新完成后再读取尺寸或执行下一步。</li>
+                    <li><code>provide / inject</code>：跨层级传主题、登录态；层级浅时优先 props。</li>
+                    <li>修饰符写在模板上，逻辑仍然回到事件处理函数里。</li>
+                </ul>
+                <p class="warning">Vapor 模式只支持组合式 API；不要照搬 Vue 2 的 <code>this.$nextTick</code> 写法。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>组件的最小闭环（预告）</h2>
+                <pre><code class="language-html">&lt;!-- components/user-card/user-card.uvue --&gt;
+&lt;template&gt;
+  &lt;view class="user-card" @click="emit('select')"&gt;
+    &lt;text class="name"&gt;{{ props.name }}&lt;/text&gt;
+    &lt;text class="desc"&gt;{{ props.desc }}&lt;/text&gt;
+  &lt;/view&gt;
+&lt;/template&gt;
+
+&lt;script setup lang="uts"&gt;
+  const props = defineProps&lt;{
+    name : string
+    desc : string
+  }&gt;()
+  const emit = defineEmits&lt;{
+    (e : 'select') : void
+  }&gt;()
+&lt;/script&gt;</code></pre>
+                <p>父组件通过属性传数据，子组件通过事件回传动作。更完整的 props / emit / slot / v-model 在第 7 章展开。</p>
+                <p class="warning">组件文件同样使用 <code>.uvue</code>，并且不能使用页面专属生命周期（如 onLoad）。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>六个高频坑</h2>
+                <table>
+                    <thead><tr><th>坑</th><th>说明</th><th>正确做法</th></tr></thead>
+                    <tbody>
+                        <tr><td>改值不更新</td><td>脚本里忘了 <code>.value</code></td><td><code>count.value++</code></td></tr>
+                        <tr><td>解构丢响应式</td><td><code>const { x } = reactive(obj)</code></td><td>保留对象，或 <code>toRefs</code></td></tr>
+                        <tr><td>v-for 没 key</td><td>列表复用时状态错乱</td><td>用稳定唯一 id 作 key</td></tr>
+                        <tr><td>用 v-if 包 v-for</td><td>优先级与可读性都差</td><td>先过滤数据，再渲染</td></tr>
+                        <tr><td>选项式写法</td><td>蒸汽模式不支持</td><td>统一 <code>&lt;script setup&gt;</code></td></tr>
+                        <tr><td>模板写 HTML 标签</td><td>App 端没有 div/span</td><td>用 view / text / image 等组件</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+                <section class="slide">
+            <div class="slide-content">
+                <h2>完整案例：待办清单</h2>
+                <p class="callout"><strong>目标</strong> 用 ref 管理数组，computed 统计未完成数量，watch 打印变化，空列表显示空状态。</p>
+                <pre class="workshop"><code class="language-html">&lt;template&gt;
+  &lt;view class="page"&gt;
+    &lt;view class="row"&gt;
+      &lt;input v-model="draft" class="input" placeholder="输入待办" /&gt;
+      &lt;button size="mini" @click="add"&gt;添加&lt;/button&gt;
+    &lt;/view&gt;
+    &lt;text class="summary"&gt;未完成：{{ leftCount }}&lt;/text&gt;
+    &lt;view v-if="todos.length == 0" class="empty"&gt;&lt;text&gt;还没有待办&lt;/text&gt;&lt;/view&gt;
+    &lt;view v-for="item in todos" :key="item.id" class="item"&gt;
+      &lt;text :class="['text', item.done ? 'done' : '']"&gt;{{ item.text }}&lt;/text&gt;
+      &lt;view class="actions"&gt;
+        &lt;button size="mini" @click="toggle(item)"&gt;{{ item.done ? '撤销' : '完成' }}&lt;/button&gt;
+        &lt;button size="mini" type="warn" @click="remove(item.id)"&gt;删除&lt;/button&gt;
+      &lt;/view&gt;
+    &lt;/view&gt;
+  &lt;/view&gt;
+&lt;/template&gt;
+
+&lt;script setup lang="uts"&gt;
+  type Todo = { id : number, text : string, done : boolean }
+  const draft = ref('')
+  const todos = ref&lt;Array&lt;Todo&gt;&gt;([{ id: 1, text: '读第 2 章', done: false }])
+  let nextId = 2
+  const leftCount = computed(() : number =&gt; todos.value.filter((t : Todo) : boolean =&gt; !t.done).length)
+  const add = () =&gt; {
+    const value = draft.value.trim()
+    if (value == '') return
+    todos.value.push({ id: nextId, text: value, done: false })
+    nextId = nextId + 1
+    draft.value = ''
+  }
+  const toggle = (item : Todo) =&gt; { item.done = !item.done }
+  const remove = (id : number) =&gt; { todos.value = todos.value.filter((t : Todo) : boolean =&gt; t.id != id) }
+  watch(todos, () =&gt; { console.log('待办数量', todos.value.length) }, { deep: true })
+&lt;/script&gt;</code></pre>
+                <p class="warning"><strong>验收</strong> 输入内容点添加，列表新增一条；点完成/撤销切换样式；删除后列表更新；未完成数量同步变化；控制台每次输出数量。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>常见报错与修复</h2>
+                <table>
+                    <thead><tr><th>现象 / 报错</th><th>原因</th><th>修复</th></tr></thead>
+                    <tbody><tr><td><code>数字/列表不更新</code></td><td>脚本里漏了 .value</td><td>count.value++、todos.value.push</td></tr><tr><td><code>reactive 解构后不更新</code></td><td>解构丢掉了响应式</td><td>保留对象，或使用 toRefs</td></tr><tr><td><code>列表状态错乱</code></td><td>v-for 用了 index 作 key</td><td>用稳定唯一的 id</td></tr><tr><td><code>提示选项式写法不支持</code></td><td>蒸汽模式只支持组合式 API</td><td>统一用 script setup</td></tr><tr><td><code>组件 div 不存在</code></td><td>App 端没有 HTML 标签</td><td>改用 view / text / image</td></tr></tbody>
+                </table>
+                <p class="callout">先看第一条错误和它指向的文件，不要从最后一行开始猜。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测：响应式与指令</h2>
+                <div class="qa"><details><summary>1. ref 和 reactive 怎么选？</summary><p>基本类型和需要整体替换的对象用 ref；字段固定的一组表单可以用 reactive，但不要整体替换。</p></details><details><summary>2. computed 和 watch 的边界？</summary><p>computed 只做派生计算；请求、缓存、埋点等副作用放 watch。</p></details><details><summary>3. v-if 和 v-show 怎么选？</summary><p>不常切换、初始可能不渲染用 v-if；频繁切换、需要保留状态用 v-show。</p></details></div>
+                <p class="warning">先自己回答，再展开对照。答不出来的，回到对应小节重看一遍。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章小结与练习</h2>
+                <ul class="checklist">
+                    <li>能写出标准的 uvue 三块结构，并解释 script setup 的作用。</li>
+                    <li>能区分 ref / reactive、computed / watch 的使用场景。</li>
+                    <li>能完成条件渲染、列表渲染与表单双向绑定。</li>
+                </ul>
+                <h3>练习：待办清单</h3>
+                <ol>
+                    <li>用 <code>reactive</code> 管理一个待办数组，支持新增、勾选完成、删除。</li>
+                    <li>用 <code>computed</code> 统计“未完成数量”，显示在标题旁。</li>
+                    <li>用 <code>watch</code> 监听待办变化，把结果打印到控制台。</li>
+                    <li>给空列表加一个 <code>v-if</code> 空状态提示。</li>
+                </ol>
+                <p class="conclusion">下一章：让页面“好看且不塌”——ucss 与 Flex 布局。</p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="uni-app x 跨平台 App 开发教程"></script>
+</body>
+</html>

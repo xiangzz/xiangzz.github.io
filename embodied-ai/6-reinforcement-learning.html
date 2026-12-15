@@ -1,0 +1,761 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>强化学习与运动技能</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <!-- Slide 1: Title -->
+        <section class="slide title-slide active">
+            <h1>强化学习与运动技能</h1>
+            <p>具身智能（Embodied AI）</p>
+            <strong>RL 解决“会动”：奖励可定义、能大规模并行采样的任务，是 locomotion（移动控制）的主场</strong>
+        </section>
+
+        <!-- Slide 2: 本章定位 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章定位：什么时候该用 RL</h2>
+                <div class="intro-block">
+                    <p>四足行走、人形平衡、后空翻——这些“没有人类示范可抄、但奖励容易写、物理仿真可以无限并行”的任务，是 RL 在具身智能里的主场。ETH ANYmal 上下楼梯（Science Robotics 2019/2022）、人形跑步与空翻（2024–2025 的 Humanoid Parkour、HOVER 等）全部走“大规模并行仿真 RL + sim-to-real（仿真里训练、真机上部署）”路线。</p>
+                </div>
+                <p>先把“大规模”换算成可比数字：取常见四足仿真配置（4096 环境、50 Hz，完整参数见第 9 页的 yaml）跑 6 小时（$6\times3600=21{,}600$ s），产生 $4096\times50\times21600\approx4.4\times10^{9}$ 条 transition（一次 $s_t\to a_t\to r_t\to s_{t+1}$ 的转移）；同一任务在真机上以 30 Hz 连续采集，每小时只有 $30\times3600=1.08\times10^{5}$ 条，攒够同样数据需要约 4.6 年。这个约 $7\times10^{3}$ 倍的吞吐差（$7.4\times10^{8}/1.08\times10^{5}\approx6.9\times10^{3}$，与第 8、9 页的标称吞吐同口径），才是“locomotion 用 RL、操作常用模仿学习”的第一性原因，而不是算法孰优孰劣。按 6 小时算平均约 $2\times10^{5}$ 步/s（$4.4\times10^{9}/21{,}600$），这是 8 卡级工作站的吞吐；单张 24 GB 卡跑 4096 环境取含更新与日志的保守端到端口径约 $1$–$2\times10^{4}$ 步/s（纯仿真步进上限见第 9 页），同样多的数据要 3–5 天。</p>
+                <table>
+                    <thead>
+                        <tr><th>判据</th><th>倾向 RL</th><th>倾向模仿学习（<a href="7-imitation-learning.html">7 · 模仿学习与扩散策略</a>）</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>奖励可否明确定义</td><td>可以（速度跟踪、不倒）</td><td>难（“把衣服叠整齐”）</td></tr>
+                        <tr><td>仿真保真度</td><td>刚体接触为主，仿真够用</td><td>柔性物/流体/复杂接触，仿真失真</td></tr>
+                        <tr><td>示范数据</td><td>人类做不了（后空翻）或难采</td><td>遥操作容易采到几十到几百条</td></tr>
+                        <tr><td>采样成本</td><td>GPU 并行，一晚 $4\times10^{9}$ 步</td><td>真机 $10^{5}$ 步/小时量级，off-policy（用旧策略数据反复训练；on-policy 只用当前策略新数据）也只能复用几十次</td></tr>
+                        <tr><td>典型任务</td><td>locomotion、全身控制</td><td>精细操作、灵巧手</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">本章目标：能把一个机器人任务写成 MDP（马尔可夫决策过程），选对算法与动作空间，调出一版能跑的 PPO/SAC，并解释训练中每一种坏现象。</span></p>
+            </div>
+        </section>
+
+        <!-- Slide 3: 前置知识 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学这一章之前：你需要什么</h2>
+                <div class="intro-block">
+                    <p>本章只依赖下面 5 项前置：概率期望、梯度、MDP 直觉、折扣级数、张量形状。前两项决定你能不能读懂式 6-2 与式 6-27；中间两项是第 4 页与第 16 页的地基；最后一项决定你能不能看懂第 9 页的并行配置。没有的话，先花 15 分钟做完本页 3 道热身题再往下读。</p>
+                </div>
+                <table>
+                    <thead><tr><th>前置知识</th><th>具体到哪一步</th><th>在哪补</th><th>本章哪里会用到</th></tr></thead>
+                    <tbody>
+                        <tr><td>概率与期望</td><td>能算离散随机变量的期望 $\mathbb{E}[X]=\sum_x x\,p(x)$，并用全期望公式拆两层期望</td><td><a href="0-preliminary.html">0 · 预备知识</a>「先修知识定量自测」第 2 题</td><td>式 6-2 的 $V^{\pi}$、$Q^{\pi}$ 都是期望；式 6-24 的目标函数对轨迹求期望</td></tr>
+                        <tr><td>梯度与链式法则</td><td>能对 $f(\theta)=-\tfrac12(\theta-3)^2$ 手算 $\nabla_\theta f$，并说出“沿负梯度走一步”的更新式</td><td>0 章「必备」的深度学习基础；本页热身 3 再练一次</td><td>式 6-26 的对数导数、式 6-27 的策略梯度</td></tr>
+                        <tr><td>MDP 直觉（马尔可夫性）</td><td>能读懂“下一状态只由当前状态和动作决定”，并用一张 2×2 转移表算 2 步转移概率</td><td>本页热身 2 现场补最小例子；正式五元组见本章第 4 页</td><td>式 6-1 的 $P(s'\mid s,a)$、式 6-3 的 Bellman 方程</td></tr>
+                        <tr><td>折扣与几何级数</td><td>能算 $\sum_{l\ge0}\gamma^{l}r=r/(1-\gamma)$，并代入 $\gamma=0.9$ 得 10</td><td>本页热身 1；本章第 4 页给出有效视野 $1/(1-\gamma)$</td><td>式 6-2 的 $G_t$、式 6-32 的有效视界 16.8 步</td></tr>
+                        <tr><td>张量的 batch 维</td><td>看到 <code>obs</code> 形状 <code>(4096, 48)</code>、<code>act</code> 形状 <code>(4096, 12)</code>，能说出每个数字对应什么</td><td>0 章「必备」的 Python/NumPy</td><td>第 9 页式 6-14 的 $N_{\text{env}}\times T_{\text{roll}}$；第 17 页的 rollout 代码</td></tr>
+                    </tbody>
+                </table>
+                <h3>热身自测（3 题，5 分钟；答不出就看对应章节）</h3>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>热身 1：折扣回报与几何级数</h3>
+                        <p>一条 3 步轨迹的奖励是 $r_0=1,\ r_1=2,\ r_2=4$，折扣因子 $\gamma=0.5$。① 算 $G_0$。② 若从某状态起每步都拿 1 分且无限持续，从该状态出发的回报是多少？</p>
+                        <div class="answer-section">
+                            <p>① 按式 6-2 逐项展开：$G_0=1+0.5\times2+0.5^{2}\times4=1+1+1=3$。② 无限几何级数 $1+0.5+0.25+\cdots=1/(1-0.5)=2$。这就是第 4 页“有效视野 $1/(1-\gamma)$”的来源：$\gamma$ 越接近 1，同样 1 分/步被算得越“长远”。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 2：两状态马尔可夫链</h3>
+                        <p>机器人只有两个状态：站立 $S$、摔倒 $F$。转移表为 $P(S\mid S)=0.9,\ P(F\mid S)=0.1$；摔倒后起不来，$P(F\mid F)=1$。从 $S$ 出发，① 2 步后仍在 $S$ 的概率；② 3 步后仍在 $S$；③ 为什么不需要知道更早的历史？</p>
+                        <div class="answer-section">
+                            <p>① 只有一路径：$S\to S\to S$，概率 $0.9\times0.9=0.81$。② 同理 $0.9^{3}=0.729$。③ 马尔可夫性：给定当前状态，下一步的分布与历史无关，所以概率可以直接连乘。若“是否摔倒”还依赖前一步的速度，速度就必须并进状态——这正是第 4 页 POMDP（部分可观测 MDP）与观测历史要补的事。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 3：对数概率的梯度</h3>
+                        <p>一维高斯策略 $\log\pi_\theta(a\mid s)=-\frac{(a-\mu)^2}{2\sigma^2}+\text{const}$，取 $a=1.2,\ \mu=1.0,\ \sigma=0.5$。① 算 $\log\pi$（忽略常数）；② 算 $\partial\log\pi/\partial\mu$；③ 若优势 $\hat A>0$（优势＝该动作比平均动作好多少，第 4 页式 6-2 定义），参数应往哪个方向走？</p>
+                        <div class="answer-section">
+                            <p>① $-(0.2)^{2}/(2\times0.5^{2})=-0.04/0.5=-0.08$。② 对 $\mu$ 求导得 $(a-\mu)/\sigma^{2}=0.2/0.25=0.8$。③ 策略梯度是 $\hat A\,\nabla_\theta\log\pi$，$\hat A>0$ 时沿梯度上升增大 $\mu$，即提高 $a=1.2$ 的概率；完整推导在第 15 页式 6-27。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning"><strong>如果 3 题错 2 题以上</strong>：不要硬读本章，先回 <a href="0-preliminary.html">0 · 预备知识</a> 的「先修知识定量自测」页做完 6 题；热身 2 错就重抄本页的转移表，再读第 4 页「MDP 建模与部分可观测」。PPO 的 clip 与 GAE（第 7 页）都建立在 $P(s'\mid s,a)$ 上，跳过它会全程似懂非懂。</p>
+            </div>
+        </section>
+
+        <!-- Slide 3: MDP 与 POMDP -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>MDP 建模与部分可观测</h2>
+                <h3>五元组：把机器人任务写成 $\langle\mathcal{S},\mathcal{A},P,r,\gamma\rangle$</h3>
+                <div class="eq-block"><span class="eq-label">式 6-1 · MDP 五元组与策略</span>
+                    $$ \mathcal{M}=\langle\mathcal{S},\mathcal{A},P,r,\gamma\rangle,\qquad a_t\sim\pi_\theta(\cdot\mid s_t),\quad s_{t+1}\sim P(\cdot\mid s_t,a_t) $$
+                </div>
+                <p>$\mathcal{S}$ 是状态空间，$\mathcal{A}$ 是动作空间，$P(s_{t+1}\mid s_t,a_t)$ 是转移核（在仿真里就是物理引擎的一步），$r(s_t,a_t)$ 是即时奖励，$\gamma\in[0,1)$ 是折扣因子。$\pi_\theta(a\mid s)$ 是策略：给定状态 $s$ 输出动作分布（随机策略）或动作（确定性策略），$\theta$ 为网络参数。四足任务的一个典型配置是：观测 48 维（基座角速度 3、投影重力 3、速度指令 3、12 个关节位置、12 个关节速度、12 维上次动作中的一部分），动作 12 维关节位置增量。把维度写清楚不是形式主义——观测少一维、动作顺序错一位，训练曲线会以“学不会”而不是报错的形式呈现。</p>
+                <div class="eq-block"><span class="eq-label">式 6-2 · 折扣回报、状态价值、动作价值与优势</span>
+                    $$ G_t=\sum_{l\ge0}\gamma^{l}r_{t+l},\qquad V^{\pi}(s)=\mathbb{E}_{\pi}\big[G_t\mid s_t=s\big] $$
+                    $$ Q^{\pi}(s,a)=\mathbb{E}_{\pi}\big[G_t\mid s_t=s,a_t=a\big],\qquad A^{\pi}(s,a)=Q^{\pi}(s,a)-V^{\pi}(s) $$
+                </div>
+                <p>$V^{\pi}(s)$ 是从 $s$ 出发、之后按 $\pi$ 行动的期望回报；$Q^{\pi}(s,a)$ 是先执行 $a$、再按 $\pi$ 行动的期望回报；两者之差就是优势。$\gamma$ 决定“看多远”。$\gamma=0.99$ 时，100 步之后的奖励权重是 $0.99^{100}=0.366$，200 步之后是 $0.134$；工程上把 $1/(1-\gamma)$ 叫作有效视野，$\gamma=0.99$ 对应 100 步，$\gamma=0.999$ 对应 1000 步。视野太短，机器人学不会“先蹲下再跳”；视野太长，价值函数的方差和训练时间一起上升。优势 $A^{\pi}$ 回答的是“这个动作比当前策略的平均动作好多少”，后面所有策略梯度与 GAE 都在估计它。</p>
+                <div class="eq-block"><span class="eq-label">式 6-3 · Bellman 期望方程与最优方程</span>
+                    $$ V^{\pi}(s)=\sum_{a}\pi(a\mid s)\Big[r(s,a)+\gamma\sum_{s'}P(s'\mid s,a)V^{\pi}(s')\Big] $$
+                    $$ V^{*}(s)=\max_{a}\Big[r(s,a)+\gamma\sum_{s'}P(s'\mid s,a)V^{*}(s')\Big] $$
+                </div>
+                <p>式 6-3 就是 Bellman 方程：把价值写成“即时奖励 + 折扣后的下一状态价值”的递归。Bellman 算子在以无穷范数度量的价值空间里是 $\gamma$-压缩：$\|TV_1-TV_2\|_{\infty}\le\gamma\|V_1-V_2\|_{\infty}$。因此值迭代的误差按 $\gamma^{k}$ 衰减，要把初值误差压到 $10^{-3}$，$\gamma=0.99$ 时需要 $k\approx\ln10^{-3}/\ln0.99\approx688$ 轮；$\gamma=0.999$ 时需要约 6900 轮。这也是“折扣越接近 1、价值学习越慢”的定量解释。最优方程给出贪心策略 $a^{*}(s)=\arg\max_a Q^{*}(s,a)$，它是策略迭代与 Q-learning（用 $Q(s,a)$ 反复朝 $r+\gamma\max_{a'}Q(s',a')$ 逼近的 off-policy 方法）的共同出发点。</p>
+                <div class="eq-block"><span class="eq-label">式 6-4 · 终止与截断的 TD 目标</span>
+                    $$ y_t=r_t+\gamma\,(1-d_t)\,V_\phi(s_{t+1}),\qquad d_t=\mathbf{1}\big[\text{terminated}\big] $$
+                </div>
+                <p>式 6-4 的 $y_t$ 是 TD（时序差分）目标：用一步奖励加下一状态的价值估计代替整条回报；$V_\phi$ 是参数为 $\phi$ 的价值网络。这个 $d_t$ 是工程上最贵的一个 0/1：<strong>terminated</strong>（摔倒、到达目标）表示 MDP 真正结束，之后没有回报，目标必须是 $r_t$；<strong>truncated</strong>（时间片用完）只是采样被截断，之后仍有回报，目标必须保留 $\gamma V_\phi(s_{t+1})$。把两者混为一谈，价值函数会在时间边界附近系统性低估，策略学会“在截止前故意摔倒”。Gymnasium 5 把 terminated 与 truncated 分成两个返回值，就是为了逼你写对这件事。</p>
+                <table>
+                    <thead>
+                        <tr><th>要素</th><th>机器人任务中的定义</th><th>实践要点</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>state / observation</td><td>本体状态（$q,\dot q$、IMU、上次动作；IMU 指惯性测量单元）+ 指令 +（可选）特权信息</td><td>观测设计见 <a href="5-perception-state.html">5 · 感知与状态估计</a></td></tr>
+                        <tr><td>action</td><td>关节位置目标 / 力矩 / 末端位姿增量（见下页选型表）</td><td>通常限幅到 $[-1,1]$ 再映射物理量纲</td></tr>
+                        <tr><td>reward</td><td>任务项 + 正则项的加权和（见「奖励设计」页的权重表）</td><td>权重是最贵的超参</td></tr>
+                        <tr><td>termination</td><td>任务语义结束：摔倒、到达目标</td><td>terminated 后 bootstrap（用 $V_\phi(s')$ 估未来回报）不加 $V(s')$</td></tr>
+                        <tr><td>truncation</td><td>时间片结束：单次 episode（一次从开始到终止的完整试验）到上限</td><td>truncated 后<strong>要</strong>加 $\gamma V(s')$，否则 value 学偏</td></tr>
+                    </tbody>
+                </table>
+                <h3>POMDP：真实机器人拿不到全状态（接触力、外部负载、摩擦都不在观测里）</h3>
+                <table>
+                    <thead>
+                        <tr><th>处理方式</th><th>机制</th><th>代价/适用</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>观测历史堆叠</td><td>$o_{t-k:t}$ 拼接进 MLP（多层感知机）输入</td><td>最简单，legged_gym 默认；$k$ 大了输入膨胀</td></tr>
+                        <tr><td>RNN / Transformer 隐状态</td><td>GRU/TC/注意力在线积累信息</td><td>表达强；训练不稳、部署要维护隐状态</td></tr>
+                        <tr><td>特权信息训练 + 蒸馏部署</td><td>教师策略看仿真真值（摩擦、负载），蒸馏给只看真实观测的学生</td><td>2023 后主流（Walk-These-Ways、Extreme Parkour）；两阶段流程复杂</td></tr>
+                    </tbody>
+                </table>
+                <p>POMDP 的形式化只需在五元组上再加观测空间 $\mathcal{O}$ 与观测核 $O(o\mid s)$；最优策略变成对<strong>信念状态</strong> $b_t(s)=P(s_t=s\mid o_{1:t},a_{1:t-1})$ 的函数。工程上不必显式维护信念：堆叠历史是信念的粗糙离散化，RNN 隐状态是学习到的充分统计量，特权蒸馏则是把仿真里“上帝视角”的信念压缩进学生网络。</p>
+            </div>
+        </section>
+
+        <!-- Slide 4: 动作空间与策略表示 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>动作空间选型与策略表示</h2>
+                <table>
+                    <thead>
+                        <tr><th>动作空间</th><th>学习难度</th><th>控制频率要求</th><th>安全性</th><th>典型应用</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>关节力矩 $\tau$</td><td><strong>最难</strong>（高频、稀疏、易震荡）</td><td>1 kHz（策略或下层）</td><td>差（可直接打满力矩）</td><td>学术基准、极致动态动作（空翻）</td></tr>
+                        <tr><td>关节位置目标 $q_{\text{des}}$</td><td><strong>最常用</strong>，中等</td><td>策略 50 Hz + 板载 PD（比例-微分）500–1000 Hz</td><td>好（PD 天然限力）</td><td>四足/人形 locomotion 事实标准</td></tr>
+                        <tr><td>关节速度 $\dot q_{\text{des}}$</td><td>中</td><td>同上</td><td>中</td><td>工业臂点位运动</td></tr>
+                        <tr><td>末端位姿增量 $\Delta x$</td><td>易（低维、语义直接）</td><td>10–50 Hz + 下层 IK（逆运动学）</td><td>好（工作空间限幅直观）</td><td>操作/抓取（<a href="9-manipulation.html">9 · 操作与抓取</a>）</td></tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">式 6-5 · 位置目标 + PD：策略与电机之间的物理限幅</span>
+                    $$ \tau=K_p\,(q_{\text{des}}-q)-K_d\,\dot q,\qquad q_{\text{des}}=q_0+s_a\tanh(a) $$
+                </div>
+                <p>四足 12 个关节的典型取值是 $K_p=20$–$100\ \text{N}\cdot\text{m/rad}$、$K_d=0.5$–$2\ \text{N}\cdot\text{m}\cdot\text{s/rad}$，动作缩放 $s_a=0.25$ rad，$q_0$ 是标称（默认站立）关节角。$s_a$ 决定了策略“满舵”能偏离标称位形多远：$s_a$ 太小，策略没有权限做大幅迈步；$s_a$ 太大，PD 目标瞬间跳变会触发力矩饱和。策略 50 Hz、PD 500–1000 Hz 的 decimation（一个策略步内执行多个 PD 子步）结构，让网络只需要规划 20 ms 粒度的意图，把 1 ms 粒度的伺服交给底层。</p>
+                <ul>
+                    <li><strong>位置目标 + PD 为什么好用</strong>：式 6-5 在“策略输出”与“电机力矩”之间加了一层物理限幅；<strong>PD 增益必须先调好</strong>（仿真与真机用同一组 $K_p/K_d$），否则 sim-to-real 直接失败。真机上还要把力矩裁剪到额定的 70%–80%，并在关节限位前 3°–5° 设软限位。</li>
+                </ul>
+                <h3>策略表示：确定性 vs 随机</h3>
+                <ul>
+                    <li><strong>确定性策略</strong> $a=\mu_\theta(s)$：推理干净，但探索只能靠外加噪声；DDPG/TD3 属此类。</li>
+                    <li><strong>高斯随机策略</strong> $a\sim\mathcal{N}(\mu_\theta(s),\Sigma_\theta(s))$：① 方差提供<strong>探索</strong>；② 可算 $\log\pi$，是策略梯度/重要性比/PPO 的前提；③ 多模态动作（绕障左右皆可）下期望动作可能是最差动作，随机策略避开该陷阱。</li>
+                    <li><strong>离散动作</strong>：RT-1/OpenVLA 类把连续动作分箱成 token 走自回归分类（配合大模型架构）；连续动作是 RL 主流。离散化损失精度，但天然适配 Transformer 与交叉熵（见 <a href="8-vla-models.html">8 · VLA 模型</a>）。</li>
+                </ul>
+                <div class="eq-block"><span class="eq-label">式 6-6 · 对角高斯策略的对数密度</span>
+                    $$ \log\pi_\theta(a\mid s)=-\tfrac{1}{2}\|a-\mu_\theta(s)\|_{\Sigma^{-1}}^{2}-\tfrac{1}{2}\log\det\big(2\pi\Sigma\big) $$
+                </div>
+                <p>对角情形 $\Sigma=\operatorname{diag}(\sigma_1^2,\dots,\sigma_d^2)$ 时，第二项退化为 $-\sum_i\log\sigma_i-\tfrac{d}{2}\log2\pi$。这个式子每天都会被用到：PPO 的重要性比（新旧策略在同一动作上的概率比）是 $\exp(\log\pi_{\text{new}}-\log\pi_{\text{old}})$，SAC 的熵是 $-\mathbb{E}\log\pi$，探索噪声的退火则直接改 $\sigma_i$。12 维动作、$\sigma=0.3$ 时，高斯熵为 $\tfrac{1}{2}\cdot12\log(2\pi e\cdot0.09)\approx2.58$ nats（nats：以 $e$ 为底的对数单位；高斯熵 $\tfrac12\sum_i\log(2\pi e\sigma_i^2)$ 由式 6-6 取 $-\mathbb{E}_{a}\log\pi$ 得到）——记住这个量级，调 entropy bonus 时就不会把系数写成 1.0。</p>
+            </div>
+        </section>
+
+        <!-- Slide 5: 算法族谱 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>算法族谱：一张表选定</h2>
+                <table>
+                    <thead>
+                        <tr><th>族</th><th>代表</th><th>样本效率</th><th>稳定性</th><th>可大规模并行</th><th>机器人界使用度</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>value-based</td><td>DQN / Rainbow</td><td>中（off-policy）</td><td>差（发散常见）</td><td>难（replay 经验回放与并行采样冲突）</td><td>低：仅离散动作任务（如离散化的操作）</td></tr>
+                        <tr><td>on-policy 策略梯度</td><td>REINFORCE、A2C</td><td><strong>低</strong></td><td>A2C 中</td><td><strong>易</strong></td><td>低：方差大，基本只作教学基线</td></tr>
+                        <tr><td>actor-critic（信赖域）</td><td><strong>PPO</strong>、TRPO</td><td>低–中</td><td><strong>高</strong></td><td><strong>极易</strong></td><td><strong>最高</strong>：legged_gym / Isaac Lab / MuJoCo Playground 默认</td></tr>
+                        <tr><td>off-policy actor-critic</td><td>DDPG、TD3、<strong>SAC</strong></td><td><strong>高</strong>（replay 复用）</td><td>DDPG 差，TD3/SAC 好</td><td>中（分布式 replay 复杂）</td><td>高：真机小样本、连续控制</td></tr>
+                        <tr><td>model-based</td><td>Dreamer(v3)、MBPO、TD-MPC2</td><td><strong>最高</strong>（想象中 rollout）</td><td>中（模型偏差复合）</td><td>中</td><td>上升中：TD-MPC2、Dreamer 已有真机 locomotion/操作案例</td></tr>
+                    </tbody>
+                </table>
+                <p>先把表中几个词定义清楚：on-policy / off-policy 见第 2 页；replay buffer（经验回放）把历史 transition 存进缓冲区反复采样；actor-critic 指一个网络出策略（actor）、另一个网络估价值（critic），后者给前者提供低方差的优势估计；rollout 指用当前策略在环境里连续采样一段轨迹。表中“想象中 rollout”即 model-based 方法在学到的环境模型里代替真环境采样。</p>
+                <pre><code class="language-text">                        ┌─ 有大规模并行仿真(GPU, 4096 envs)? ──是──▶ PPO
+   任务来了 ────────────┤
+                        └─ 只有真机/单环境采样? ──是──▶ SAC / TD3 / RLPD(带演示)
+                                    │
+                                    └─ 采样极贵且任务多? ──▶ model-based (TD-MPC2 / Dreamer)</code></pre>
+                <p>把“样本效率”换算成步数更直观：MuJoCo HalfCheetah 上 SAC 约 $3\times10^{5}$ 步达到 11000 以上回报，PPO 需要 $10^{6}$–$10^{7}$ 步，差距约 3–30 倍（步数与回报来源见第 18 页对比表：Haarnoja 2018 / CleanRL 基线）。但 PPO 在 4096 并行环境下的墙钟只取决于总吞吐：$10^{8}$ 步按单卡 $10^{5}$ 步/s 量级折算，在 RTX 4090 上约 20–30 分钟；SAC 在单环境 CPU 上跑 $3\times10^{5}$ 步也要 1–3 小时。<strong>“样本效率”与“墙钟效率”是两件事</strong>，前者按步数计，后者按每秒能处理多少步计。</p>
+                <p>另一个常被忽略的量是 UTD（update-to-data ratio）：SAC 默认每采 1 步做 1 次梯度更新（UTD=1），RLPD 把它提到 5–20，才在真机上把每个样本榨干；UTD 过高会让 Q 值过拟合 replay 中的旧数据，需要 LayerNorm、目标网络（滞后更新的 $Q$ 副本，第 8 页式 6-12 后详述）与演示数据混合来稳住。PPO 没有 UTD 旋钮，它靠“同一批数据做 5 个 epoch”（epoch 即把该批样本整体重复训练一轮）实现有限复用，复用次数一多 clip（把概率比截断，第 7 页式 6-7）就会把梯度掐掉。</p>
+                <p class="conclusion"><span class="highlight">并行仿真选 PPO（样本效率不重要，吞吐和稳定压倒一切）；真机小样本选 SAC / off-policy（每一个样本都要榨干）。</span>这不是口味问题，是“每小时能采多少步”决定的。</p>
+            </div>
+        </section>
+
+        <!-- Slide 6: PPO 详解 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>PPO 详解：机器人界的默认算法</h2>
+                <figure class="concept-figure">
+                <img src="./images/6-ppo-loop.svg" alt="PPO 环形训练回路：上方是 4096 个并行环境，右侧是 rollout 采集，下方是 GAE 优势估计，左侧是 clip 更新，中心卡片写 PPO 裁剪目标与总损失；右栏列出 value clipping、advantage 归一化和 KL 早停三条工程要点。" loading="lazy">
+                <figcaption>
+                <span class="fig-tag">图 6-1</span>
+                回路从并行环境采样开始，经 GAE（广义优势估计，本页式 6-8）估计优势，再对同一批数据做多轮 clip 更新；中心卡片是 PPO 的裁剪目标与总损失，右侧三条工程细节决定它能否稳定收敛。读图时把“N=4096”与“num_steps × num_envs”连起来看（num_steps 为每环境每次 rollout 的步数，典型 24）：一次更新就有近十万样本，样本用完即弃。对应本章结论：PPO 的一阶、并行友好与超参鲁棒性，使它成为机器人 locomotion 的默认算法；代价是样本效率低，必须靠大规模仿真补足。
+                </figcaption>
+                </figure>
+                <p>PPO 是策略梯度方法：直接对策略参数做梯度上升最大化期望回报（完整推导见第 15 页），本页先用结论。</p>
+                <h3>核心公式</h3>
+                <div class="eq-block"><span class="eq-label">式 6-7 · 重要性比与 PPO clip 目标</span>
+                    $$ r_t(\theta)=\frac{\pi_\theta(a_t\mid s_t)}{\pi_{\theta_{\text{old}}}(a_t\mid s_t)} $$
+                    $$ L^{\text{CLIP}}(\theta)=\mathbb{E}_t\Big[\min\Big(r_t(\theta)\hat A_t,\ \operatorname{clip}\big(r_t(\theta),1-\epsilon,1+\epsilon\big)\hat A_t\Big)\Big] $$
+                </div>
+                <p>注意式 6-7 的 $r_t(\theta)$ 是概率比，不是奖励 $r_t$；括号里的 $\theta$ 表示它随参数变化。其中 $\operatorname{clip}(x,a,b)=\min(\max(x,a),b)$，把概率比截到 $[1-\epsilon,1+\epsilon]$；$\epsilon\in(0,1)$ 是裁剪幅度。clip 的梯度语义值得逐项读：当 $\hat A_t>0$ 时目标取 $\min(r_t,1+\epsilon)\hat A_t$，一旦 $r_t>1+\epsilon$，该项对 $\theta$ 的梯度为 0，策略不再被奖励“继续提高这个动作的概率”；当 $\hat A_t<0$ 时目标取 $\min(r_t,1-\epsilon)\hat A_t$，一旦 $r_t<1-\epsilon$，梯度同样为 0。<strong>clip 只阻止“继续朝同方向走”，并不阻止回撤</strong>，所以它不是硬约束；$\epsilon=0.2$ 只是把单次更新的概率比软限制在 $[0.8,1.2]$。真正越界时，靠 KL 早停或自适应学习率兜底。</p>
+                <p><strong>代入一组数（$\epsilon=0.2$）</strong>：$\hat A_t=+2,\ r_t=1.3$ → $\min(2.6,\ 1.2\times2=2.4)=2.4$，被裁，梯度为 0，继续增大 $r$ 不再加分；$\hat A_t=+2,\ r_t=0.7$ → $\min(1.4,\ 0.8\times2=1.6)=1.4$，未裁，梯度鼓励把 $r$ 提到 1；$\hat A_t=-2,\ r_t=0.7$ → $\min(-1.4,\ -1.6)=-1.6$，被裁，不允许再降。一句话：<strong>正优势只裁上界，负优势只裁下界</strong>。</p>
+                <div class="eq-block"><span class="eq-label">式 6-8 · GAE：偏差与方差的旋钮</span>
+                    $$ \hat A_t=\sum_{l\ge0}(\gamma\lambda)^{l}\delta_{t+l},\qquad \delta_t=r_t+\gamma V_\phi(s_{t+1})-V_\phi(s_t) $$
+                </div>
+                <p>$\lambda\in[0,1]$ 是 TD 残差的几何加权系数：它把 $\delta_t,\delta_{t+1},\dots$ 按 $(\gamma\lambda)^{l}$ 加权；$\lambda=1$ 用全部后续残差，$\lambda=0$ 只用一步（展开见第 16 页式 6-31）。</p>
+                <div class="eq-block"><span class="eq-label">式 6-9 · PPO 总损失</span>
+                    $$ L(\theta,\phi)=-L^{\text{CLIP}}(\theta)+c_1L^{\text{VF}}(\phi)-c_2\,\mathbb{E}_t\big[\mathcal{H}\big(\pi_\theta(\cdot\mid s_t)\big)\big] $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 6-10 · value clipping</span>
+                    $$ L^{\text{VF}}=\mathbb{E}_t\max\Big[(V_\phi-y_t)^{2},\ (\tilde V_\phi-y_t)^{2}\Big] $$
+                    $$ \tilde V_\phi=V_{\phi_{\text{old}}}+\operatorname{clip}\big(V_\phi-V_{\phi_{\text{old}}},-\epsilon,\epsilon\big) $$
+                </div>
+                <p>式 6-9 中 $c_1$ 是价值损失权重、$c_2$ 是熵奖励权重，$\mathcal{H}(\pi_\theta(\cdot\mid s))=-\mathbb{E}_{a\sim\pi_\theta}\log\pi_\theta(a\mid s)$ 是策略熵（越大越随机，第 8 页展开其作用）。</p>
+                <ul>
+                    <li><strong>为什么 clip 而不是 KL 惩罚</strong>：KL 散度 $\mathrm{KL}(\pi_{\text{old}}\|\pi_\theta)=\mathbb{E}_{a\sim\pi_{\text{old}}}[\log\pi_{\text{old}}-\log\pi_\theta]$ 衡量新旧策略的分布差异；TRPO 的 KL 约束要算二阶信息（Fisher 向量积 + 共轭梯度 + 线搜索），贵且难塞进 4096 环境的 GPU 流水；clip 用一阶 SGD 就得到“策略单步别更新太远”的类似效果，实现 20 行、并行友好。</li>
+                    <li><strong>GAE 的 $\lambda$ 是偏差–方差旋钮</strong>：$\lambda=1$ 退化为蒙特卡洛回报（用整条轨迹的实际回报估计，无偏、高方差）；$\lambda=0$ 退化为单步 TD（低方差、受 $V$ 偏差影响）。$\gamma=0.99,\lambda=0.95$ 时有效视界 $1/(1-\gamma\lambda)\approx16.8$ 步，机器人任务几乎默认这组数。</li>
+                    <li><strong>工程细节一个都不能少</strong>：value clipping（限制 $V$ 更新幅度）、entropy bonus（系数 0.001–0.01，防过早收敛）、<strong>每个 mini-batch 内 advantage 归一化</strong>、KL 早停（实测 KL 超过目标 1.5 倍即中止本轮 epoch）。</li>
+                    <li><strong>超参的典型量级</strong>：$\epsilon=0.2$、$c_1=1.0$、$c_2=0.005$、epoch=5、mini-batch=4、初始 lr $=10^{-3}$（按 KL 自适应缩放）、max grad norm $=1.0$。这些数字在 legged_gym、rsl_rl、MuJoCo Playground 里高度一致，说明 PPO 对超参确实不敏感——前提是观测与奖励尺度已经正常。</li>
+                </ul>
+                <pre><code class="language-python"># 精简版 PPO 更新（单个 mini-batch，即把一轮 batch 均分的子批）
+ratio = torch.exp(logp_new - logp_old)                 # π_new / π_old
+surr1 = ratio * adv
+surr2 = torch.clamp(ratio, 1.0 - eps, 1.0 + eps) * adv
+policy_loss = -torch.min(surr1, surr2).mean()          # clip 悲观下界
+
+v_clipped = v_old + torch.clamp(v_new - v_old, -eps, eps)   # value clipping
+value_loss = 0.5 * torch.max((v_new - ret) ** 2,        # ret：价值目标（reward-to-go）
+                             (v_clipped - ret) ** 2).mean()
+
+entropy = dist.entropy().mean()                        # dist：策略分布（对角高斯）
+loss = policy_loss + c1 * value_loss - c2 * entropy
+
+kl = (logp_old - logp_new).mean()
+if kl &gt; target_kl * 1.5:        # KL 早停：本次 epoch 提前结束
+    break
+loss.backward(); nn.utils.clip_grad_norm_(params, max_grad_norm); opt.step()</code></pre>
+            </div>
+        </section>
+
+        <!-- Slide 7: SAC 详解 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>SAC：真机小样本的主力</h2>
+                <h3>最大熵目标</h3>
+                <div class="eq-block"><span class="eq-label">式 6-11 · 最大熵 RL 目标</span>
+                    $$ J(\pi)=\mathbb{E}_{\pi}\Big[\sum_{t\ge0}\gamma^{t}\big(r(s_t,a_t)+\alpha\,\mathcal{H}(\pi(\cdot\mid s_t))\big)\Big] $$
+                </div>
+                <p>$\alpha$ 是熵温度（熵项权重）。熵项 $\mathcal{H}(\pi(\cdot\mid s))=-\mathbb{E}_{a\sim\pi}\log\pi(a\mid s)$ 的作用有三层：① 鼓励探索，策略不会塌缩到单点；② 保留多模态，多个等价动作都保留概率；③ 正则化，对超参更鲁棒。对对角高斯，$\mathcal{H}=\tfrac12\sum_i\log(2\pi e\sigma_i^2)$，所以“熵”在实现上就是“别把 $\sigma_i$ 压到 0”。</p>
+                <div class="eq-block"><span class="eq-label">式 6-12 · 软 Bellman 备份</span>
+                    $$ Q_{\text{soft}}^{\pi}(s,a)=r(s,a)+\gamma\,\mathbb{E}_{s'\sim P}\big[V_{\text{soft}}^{\pi}(s')\big] $$
+                    $$ V_{\text{soft}}^{\pi}(s)=\mathbb{E}_{a\sim\pi}\big[Q_{\text{soft}}^{\pi}(s,a)-\alpha\log\pi(a\mid s)\big] $$
+                </div>
+                <p>与标准 Bellman 方程的唯一区别是价值里多了一项 $-\alpha\log\pi$：策略越“意外”，价值越高。把第二式代回第一式就得到软 Q 的备份目标，DQN 式的目标网络（滞后更新的 $Q$ 副本，用来算 bootstrap 目标）与双 Q 取最小都原样保留。注意 $\alpha\to0$ 时 SAC 退化为普通 off-policy actor-critic，$\alpha\to\infty$ 时策略趋向均匀分布。</p>
+                <div class="eq-block"><span class="eq-label">式 6-13 · 熵温度的自动调节</span>
+                    $$ \min_{\alpha>0}\ \mathbb{E}_{a\sim\pi}\big[-\alpha\big(\log\pi(a\mid s)+\bar H\big)\big],\qquad \bar H=-|\mathcal{A}| $$
+                </div>
+                <p>把“目标熵 $\bar H$”作为约束、对 $\alpha$ 做对偶梯度下降：记实际熵 $\mathcal H=\mathbb{E}[-\log\pi]$，式 6-13 的目标即 $\alpha(\mathcal H-\bar H)$，对 $\alpha$ 求梯度得 $\mathcal H-\bar H$；$\mathcal H<\bar H$（熵太低）时梯度为负，梯度下降会<strong>增大</strong> $\alpha$，从而加重熵奖励；反之减小。$\bar H=-|\mathcal{A}|$ 是一个经验设定（12 维动作对应 $-12$），含义是“每个维度保留约 $e$ 的有效宽度”。工程默认 $\alpha$ 初值 0.2、$\alpha$ 的学习率 $3\times10^{-4}$、$\gamma=0.99$、软更新 $\rho=0.005$、batch 256、replay $10^{6}$。</p>
+                <ul>
+                    <li><strong>双 Q 取最小</strong>：$Q_1$、$Q_2$ 两套网络，目标用 $\min(Q_1,Q_2)$，抑制 Q 值高估（TD3 的 clipped double-Q 同款思想）。</li>
+                    <li><strong>软更新</strong>：$\theta_{\text{target}}\leftarrow\rho\theta_{\text{target}}+(1-\rho)\theta$，$\rho\approx0.005$，稳定 bootstrap 目标。</li>
+                    <li><strong>replay buffer</strong>：$10^{6}$ 级容量均匀采样，样本可复用几十次——这就是 off-policy 样本效率的来源。</li>
+                </ul>
+                <h3>为什么真机 RL 必须 off-policy</h3>
+                <table>
+                    <thead>
+                        <tr><th></th><th>仿真（PPO 场景）</th><th>真机（SAC 场景）</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>采样吞吐</td><td>4096 并行 $\times$ 50 Hz $=2.05\times10^{5}$ 步/秒，标称 $7.4\times10^{8}$ 步/小时</td><td>单机器人 20–50 Hz $=7.2\times10^{4}$–$1.8\times10^{5}$ 步/小时</td></tr>
+                        <tr><td>on-policy 后果</td><td>可接受：一次更新的样本用完就扔</td><td>不可接受：每个真机样本成本以“秒 + 机械磨损”计，扔掉等于烧钱</td></tr>
+                    </tbody>
+                </table>
+                <ul>
+                    <li><strong>RLPD</strong>（2023）：replay 中按 1:1 混入<strong>离线演示</strong>与新采真机样本，配合 LayerNorm 与高 UTD 比，在数十分钟真机交互内学会接触任务——“少量真机 + 演示”路线的代表。</li>
+                    <li>真机 RL 先例：Berkeley 机械臂插孔（2019，约 2 小时）、ANYmal 行走残差策略、四旋翼姿态控制（Champion 等，2023–2024）。共同点：<strong>安全层兜底 + off-policy + 任务奖励简单</strong>。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 8: 大规模并行 RL -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>大规模并行 RL 架构</h2>
+                <pre><code class="language-text">legged_gym (ETH, 2021) ──演进──▶ Isaac Lab (NVIDIA+ETH, 2024) ──▶ Isaac Lab Arena
+      │  IsaacGym 上跑 ANYmal/unitree，单卡 4096 环境
+      │
+rsl_rl   极简 PPO 实现（≈2000 行），被 legged_gym / MuJoCo Playground 复用
+      │
+MuJoCo Playground (DeepMind, 2024)：MJX 把 MuJoCo 搬上 GPU，
+      单卡 8192 环境、Ant 任务 &lt;1 分钟练成，且开源免费（无 Omniverse 依赖）</code></pre>
+                <h3>四个数字的关系（以 legged_gym 风格配置为例）</h3>
+                <div class="eq-block"><span class="eq-label">式 6-14 · 一次 PPO 更新的样本量</span>
+                    $$ B=N_{\text{env}}\,T_{\text{roll}}=4096\times24=98{,}304 $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 6-15 · 标称采样吞吐</span>
+                    $$ \dot N=N_{\text{env}}\,f_{\text{ctrl}}\times3600\approx7.4\times10^{8}\ \text{transitions/h} $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 6-16 · 单轮墙钟的分解</span>
+                    $$ T_{\text{iter}}=T_{\text{roll}}+T_{\text{upd}},\qquad T_{\text{upd}}\approx E\,\frac{B}{M}\,t_{\text{mb}} $$
+                </div>
+                <p>其中 $E$ 是同一批数据的 epoch 数、$M$ 是 mini-batch 数、$t_{\text{mb}}$ 是单个 mini-batch 的前向反向耗时。</p>
+                <p>标称吞吐 $2.05\times10^{5}$ 步/秒是“仿真按实时推进”的上限；实测 legged_gym 四足任务在 RTX 4090 上约 $0.6$–$1.2\times10^{5}$ 步/秒（$2$–$4\times10^{8}$ 步/小时），差额来自 Python 循环、更新阶段与日志（第 2 页的 $1$–$2\times10^{4}$ 是含完整 PPO 更新与日志的更保守端到端估计，两者是口径差异）。按每轮 98,304 样本、1500 轮计算，总样本 $1.47\times10^{8}$；以 $10^{5}$ 步/秒计，纯采样 1470 秒，加上每轮 0.3–0.5 秒的更新，总墙钟约 25–35 分钟，与“ANYmal 平地 20–40 分钟收敛”的经验一致。8192 环境的人形任务总样本多一个量级，墙钟就是 6–24 小时（这两组墙钟的公开报告来源见第 18 页对比表）。</p>
+                <pre><code class="language-yaml">env:
+  num_envs: 4096              # 并行环境数：吞吐主力，显存 ≈ O(num_envs)
+  num_steps_per_env: 24       # 每环境每次 rollout 步数
+                              # → 一次 PPO 更新 batch = 4096×24 ≈ 98k 样本
+algorithm:
+  name: ppo
+  gamma: 0.99
+  lam: 0.95                   # GAE λ
+  desired_kl: 0.01            # 自适应 lr：实测 KL 偏离目标就缩放学习率
+  num_learning_epochs: 5      # 同一 batch 重复训练轮数（PPO 的“复用”）
+  num_mini_batches: 4         # batch 切 4 份 → mini-batch ≈ 24.6k 样本
+  clip_actions: 1.2
+  entropy_coef: 0.005
+  value_loss_coef: 1.0
+  max_grad_norm: 1.0
+policy:
+  class_name: ActorCritic
+  actor_hidden_dims: [512, 256, 128]   # MLP 足够：观测是低维本体状态
+  critic_hidden_dims: [512, 256, 128]
+  init_noise_std: 1.0                  # 初始探索方差</code></pre>
+                <ul>
+                    <li><strong>吞吐</strong> $\propto N_{\text{env}}\times T_{\text{roll}}$；<strong>显存</strong>主要被 $N_{\text{env}}$ 的物理状态 + rollout 缓存占用。RTX 4090 上 4096 环境的四足任务约占 8–12 GB，其中 rollout buffer 本身只有几十 MB：48 维观测 $\times$ 98,304 样本 $\times$ 4 字节 $\approx18.9$ MB，动作、log-prob、价值、优势各约 5 MB。显存大头是物理引擎的场景状态，不是神经网络。</li>
+                    <li>$T_{\text{roll}}$ 太小 → GAE 截断多、更新频繁（overhead 大）；太大 → 策略更新间隔长、on-policy 数据变旧。24–64 是常见甜区；人形任务常用 24，因为单步物理更贵。</li>
+                    <li>经验数字：ANYmal 平地行走 4096 环境 $\times$ 1500 iter $\approx1.47\times10^{8}$ 样本，20–40 分钟收敛；人形全身任务 8192 环境、$5\times10^{8}$–$10^{9}$ 样本，数小时到一天。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 9: 奖励设计 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>奖励设计：以四足速度跟踪为例</h2>
+                <div class="eq-block"><span class="eq-label">式 6-17 · 奖励是若干项的加权和</span>
+                    $$ r_t=\sum_{k}w_k\,\phi_k\big(s_t,a_t,s_{t+1}\big) $$
+                </div>
+                <p>每一项 $\phi_k$ 是第 $k$ 个奖励项函数（与第 4 页价值网络参数 $\phi$ 无关），有自己的量纲：速度误差是 m/s，力矩是 $\text{N}\cdot\text{m}$，接触力是 N。权重 $w_k$ 的任务不是“调大小”，而是<strong>把不同量纲换算成同一把尺子</strong>。一个可操作的校准方法是：先让机器人执行一段标称动作，记录每一项的逐步均值，再把 $w_k$ 定成“该项在标称动作下贡献 0.1–1.0”的量级；否则某一项会独占奖励，其余项等于没写。</p>
+                <table>
+                    <thead>
+                        <tr><th>项</th><th>形式</th><th>典型权重</th><th>作用</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>线速度跟踪</td><td>$\exp(-4\|v_{xy}-v_{\text{cmd}}\|^2)$</td><td>$+1.0$</td><td>主任务；exp 核比二次惩罚更平滑抗噪</td></tr>
+                        <tr><td>角速度跟踪</td><td>$\exp(-4(\omega_z-\omega_{\text{cmd}})^2)$</td><td>$+0.5$</td><td>转向指令</td></tr>
+                        <tr><td>基座姿态惩罚</td><td>$\|\text{投影重力}-[0,0,-1]\|^2$、角速度平方</td><td>$-0.05$ 至 $-0.5$</td><td>防止歪着走/甩头</td></tr>
+                        <tr><td>足端接触力惩罚</td><td>法向接触力超阈值部分</td><td>$-0.01$ 至 $-0.1$</td><td>保护硬件，抑制砸地</td></tr>
+                        <tr><td>动作变化率</td><td>$\|a_t-a_{t-1}\|^2$</td><td>$-0.01$</td><td>抑制抖动震荡</td></tr>
+                        <tr><td>力矩惩罚</td><td>$\|\tau\|^2$</td><td>$-2\times10^{-4}$</td><td>省能、防过热</td></tr>
+                        <tr><td>关节加速度惩罚</td><td>$\|\ddot q\|^2$</td><td>$-2.5\times10^{-7}$</td><td>抑制高频颤振（真机杀手）</td></tr>
+                        <tr><td>能耗惩罚</td><td>$\|\tau\odot\dot q\|$</td><td>$-0.001$</td><td>降低 cost of transport（单位距离能耗，第 14 页给式）</td></tr>
+                        <tr><td>存活奖励</td><td>每步常数</td><td>$0$ 至 $+1$</td><td>慎用：过大导致“苟着不动”</td></tr>
+                        <tr><td>终止惩罚</td><td>摔倒时一次性</td><td>$-100$ 至 $-200$</td><td>强信号，别与存活奖励叠加过头</td></tr>
+                    </tbody>
+                </table>
+                <p>exp 核的“手感”可以用三个点记住：速度误差 0.25 m/s 时 $\exp(-4\times0.0625)=0.779$，0.5 m/s 时 $0.368$，1.0 m/s 时 $0.018$。也就是说，误差超过 1 m/s 后跟踪项几乎不再提供梯度，策略只能靠 curriculum（课程学习：按成功率逐步加难度，见下页）把指令从 $\pm0.3$ m/s 逐步放宽，而不是一上来就命令 2 m/s。力矩惩罚同样要做量纲核算：12 个关节、每个 20 $\text{N}\cdot\text{m}$ 时 $\|\tau\|^2=4800$，乘 $2\times10^{-4}$ 得 0.96/步，已经和跟踪项同量级；照抄论文权重而不数关节数，是“机器人站着不动最省力矩”的常见原因。</p>
+                <h3>稀疏奖励与 shaping（奖励塑形：给奖励加辅助项）的正确姿势</h3>
+                <div class="eq-block"><span class="eq-label">式 6-18 · potential-based shaping 保持最优策略不变</span>
+                    $$ F(s,s')=\gamma\,\Phi(s')-\Phi(s),\qquad \Phi(s_{\text{terminal}})=0 $$
+                </div>
+                <ul>
+                    <li>式 6-18 中 $\Phi$ 是势函数（对状态打一个“离目标多近”的分，常取负距离）。Ng, Harada &amp; Russell (1999) 的结论：只有这种“势函数差分”形式的附加奖励<strong>保证最优策略不变</strong>；随手加“离目标近就给分”可能诱导绕路刷分。实现时把 $\Phi$ 取成负的距离、负的姿态误差，并在终止状态把它置 0，否则终止边界会出现势能跳变。</li>
+                    <li>深度任务先试 curriculum + 稠密 exp 核，再逐步退火回稀疏任务奖励。退火不是把权重降到 0，而是把“辅助项”换成更接近任务语义的项（例如从“足端抬高”退到“越过障碍”）。</li>
+                </ul>
+                <p class="warning"><strong>Reward hacking 无处不在</strong>：滑步骗速度奖励（脚不动身体蹭）、利用穿透（腿插进地形“借力”）、贴着终止边界刷存活奖励。对策：加动作/接触正则、检查仿真穿透、给跟踪项加“步频/足序”约束，并且<strong>录视频逐帧看</strong>——曲线漂亮但步态诡异，几乎一定是奖励被钻了空子。</p>
+            </div>
+        </section>
+
+        <!-- Slide 10: 课程学习与域随机化 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>课程学习与域随机化</h2>
+                <h3>Curriculum：让难度跟着成功率走</h3>
+                <div class="eq-block"><span class="eq-label">式 6-19 · 地形等级的升降规则</span>
+                    $$ \ell_{i+1}=\operatorname{clip}\Big(\ell_i+\mathbf{1}[p_i>0.8]-\mathbf{1}[p_i<0.2],\ 0,\ L\Big) $$
+                </div>
+                <p>其中 $p_i$ 是当前等级 $i$ 上的通过率，$L$ 是最高等级（此处的 $L$ 指等级上限，与第 7 页的损失 $L$ 无关）。ETH terrain curriculum（ANYmal 上下楼梯的核心机制）把地形划成网格难度矩阵：机器人<strong>走得远就升级到更难地形，摔倒或卡住就降级</strong>，等价于按当前能力自动分配训练分布。典型设置是 10 个等级、$20\ \text{m}\times20\ \text{m}$ 的网格、每级地形参数（台阶高度、碎石尺度、坡度）线性递增；升级阈值 0.8、降级阈值 0.2 是为了在“太简单”和“太难”之间留一条迟滞带，避免等级抖动。</p>
+                <ul>
+                    <li><strong>指令幅值递进</strong>：速度指令范围从 $\pm0.3$ m/s 逐步放宽到 $\pm1.5$ m/s，角速度从 $\pm0.3$ rad/s 到 $\pm1.0$ rad/s。</li>
+                    <li><strong>扰动强度递进</strong>：推力从 0.5 m/s 加到 2–3 m/s，负载从 0 加到体重的 10%–20%，观测噪声随训练进度加码。</li>
+                    <li><strong>课程不是“从易到难”一条线</strong>：更稳的做法是维护一个难度分布，按成功率做重采样（如同步淘汰“太简单”和“太难”的格子），让每个 batch 里既有成功样本也有失败样本。</li>
+                </ul>
+                <h3>域随机化（domain randomization）：把 sim-to-real gap 当分布覆盖问题</h3>
+                <pre><code class="language-yaml">randomization:                        # Isaac Lab 风格事件配置
+  push_robot:                         # 随机推力扰动：练鲁棒恢复
+    interval_range_s: [4.0, 4.0]      # 每 4 s 推一次
+    velocity: {x: [-1.0, 1.0], y: [-1.0, 1.0]}   # m/s 突加基座速度
+  base_mass:            {range: [-3.0, 3.0]}     # kg，负载不确定
+  foot_friction:        {range: [0.4, 1.5]}      # 摩擦系数
+  joint_friction:       {range: [0.0, 0.1]}
+  joint_damping:        {range: [0.8, 1.2], op: mul}   # 乘性扰动电机模型
+  latency:              {range: [0.01, 0.04]}    # 执行器延迟 10-40 ms！
+  obs_noise:                                       # 观测噪声（对齐真实传感）
+    base_acc: 0.3       # m/s^2
+    base_gyro: 0.2      # rad/s
+    joint_pos: 0.01     # rad</code></pre>
+                <ul>
+                    <li><strong>执行器延迟是最容易被漏掉的一项</strong>：真机 CAN/EtherCAT 链路 10–40 ms 延迟普遍存在；不建模延迟的策略上真机高频震荡甚至发散（对应 <a href="5-perception-state.html">5 · 感知与状态估计</a> 的延迟补偿）。延迟 20 ms 在 50 Hz 控制下就是整整一个控制周期，相位裕度（闭环稳定余量）会被吃掉一大截。</li>
+                    <li>随机化不是越多越好：过宽的范围让策略保守（“平均最优”等于平庸）。先窄后宽、按真机失败模式定向加随机化；摩擦 0.4–1.5 已经覆盖木地板、瓷砖、地毯的常见区间，再宽就会逼策略学一种“对任何地面都打滑”的步态。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 11: 训练故障排查 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>训练故障排查表</h2>
+                <table>
+                    <thead>
+                        <tr><th>现象</th><th>可能原因</th><th>处理手段</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>策略抖动/高频震荡</td><td>动作变化率惩罚不够；策略频率与下层 PD 频率不匹配；观测里缺 $\dot q$</td><td>加大 action rate 惩罚；固定 50 Hz 策略 + 1 kHz PD 的 decimation；部署端加低通</td></tr>
+                        <tr><td>卡在局部最优（原地不动/立刻趴下）</td><td>奖励太稀疏；初始化姿态不好一出生就终止；终止惩罚与存活奖励失衡</td><td>curriculum + 稠密 exp 核；随机化初始姿态且给“站起来”过渡期；重查 termination 条件</td></tr>
+                        <tr><td>reward hacking（滑步、穿透借力、贴边苟活）</td><td>跟踪奖励只看速度不看步态；仿真穿透未罚；存活奖励过大</td><td>加足序/接触一致性项、穿透惩罚；录视频逐帧确认而不是只看曲线</td></tr>
+                        <tr><td>value loss 不收敛</td><td>reward scale 过大（终止惩罚 $-10^{4}$ 级）；reward 未归一化；value clip 太紧</td><td>把回报缩放到 $O(1$–$10)$；开 reward/return normalization；放宽 clip 或升 lr</td></tr>
+                        <tr><td>仿真很好，真机就倒</td><td>缺延迟建模；观测定义不一致（归一化、坐标系、$\dot q$ 滤波）；PD 增益不匹配；随机化不足</td><td>逐项 diff 仿真与真机的观测构建代码；加 10–40 ms 随机延迟重训；真机侧做系统辨识</td></tr>
+                        <tr><td>训练后期性能回退</td><td>lr 过大后期震荡；entropy 塌缩；KL 早停未生效</td><td>lr 线性衰减；保 entropy_coef；确认 desired_kl 自适应在工作</td></tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">式 6-20 · 价值函数的解释方差</span>
+                    $$ \mathrm{EV}=1-\frac{\operatorname{Var}\big(y_t-V_\phi(s_t)\big)}{\operatorname{Var}\big(y_t\big)} $$
+                </div>
+                <p>EV 是比 value loss 绝对值更可靠的监控量：它把“回报本身的方差”除掉，$1$ 表示完美预测，$0$ 表示和均值一样差，负值表示比均值还差。经验阈值是训练稳定后 $\mathrm{EV}>0.8$；若长期低于 0.5，先查回报的折扣与终止掩码，再查网络容量。配套的三个数字：approximate KL 应稳定在 $0.01$–$0.02$（超过 0.03 说明单轮走太远），梯度范数应被裁到 1.0 以下，策略熵不应在 200 轮内掉到初值的 10%。</p>
+                <p class="warning"><strong>调试顺序铁律：先确认环境与奖励实现无 bug（手写好策略能否拿高分），再调算法超参。</strong>80% 的“算法问题”其实是观测拼错、归一化不一致或终止条件写反。一个廉价的自检是：把策略换成“零动作 + PD 保持标称姿态”，如果它每步能拿到接近 0 的回报而不是负几百，说明奖励与终止逻辑至少没有方向性错误。</p>
+            </div>
+        </section>
+
+        <!-- Slide 12: 真机安全层 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>真机 RL 的安全层</h2>
+                <pre><code class="language-text">策略 π(a|o) ─▶ ① 动作限幅+低通滤波 ─▶ ② 关节限位/力矩裁剪 ─▶ PD ─▶ 电机
+                    ▲                        ▲
+   ③ 异常检测：IMU 姿态超限(如 |roll|&gt;45°)、关节温度、通信超时 ──▶ 立即阻尼模式/趴下
+   ④ 物理兜底：安全绳/龙门吊装、围栏、无线急停（独立于软件链路）</code></pre>
+                <div class="eq-block"><span class="eq-label">式 6-21 · 一阶低通与动作限幅</span>
+                    $$ y_t=(1-\beta)y_{t-1}+\beta u_t,\qquad \beta=\frac{\Delta t}{\tau+\Delta t},\quad \tau=\frac{1}{2\pi f_c} $$
+                </div>
+                <p>式 6-21 中 $u_t$ 是滤波前的指令、$y_t$ 是滤波后输出，$\beta$ 由时间常数 $\tau$ 与周期 $\Delta t$ 定出。截止频率 $f_c=5$ Hz 时 $\tau=31.8$ ms，控制周期 $\Delta t=20$ ms 对应 $\beta=0.386$；$f_c=10$ Hz 时 $\tau=15.9$ ms、$\beta=0.557$。这个滤波器放在策略输出之后、PD 之前，专门滤掉训练分布之外的高频指令；它引入的相位滞后约 $\arctan(f/f_c)$，在 5 Hz 截止下对 1 Hz 步态约 11°，可以接受，但对 3 Hz 的快速调整就是 31°，会明显拖慢响应。</p>
+                <ul>
+                    <li><strong>动作限幅与低通</strong>：策略输出 clip 到训练分布内（通常 $\pm1$ 再乘 $s_a$），再加一阶低通（截止 5–10 Hz）。</li>
+                    <li><strong>关节限位与力矩裁剪</strong>：软限位比硬限位提前 3°–5°，力矩上限取电机额定的 70%–80%；裁剪要放在 PD 之后、电流环之前，否则 PD 积分会把裁剪掉的力矩重新算回来。</li>
+                    <li><strong>异常检测即终止</strong>：姿态超限（$|\text{roll}|>45^\circ$）、足端力突变、状态估计发散 → 进入阻尼/跪姿模式，<strong>不试图“救回来”</strong>；RL 策略在异常状态下的输出没有分布保证。</li>
+                    <li><strong>吊装与安全绳</strong>：前期所有实验都挂；急停必须是硬件通路，不能依赖策略进程存活。</li>
+                </ul>
+                <h3>先仿真后真机的验收清单</h3>
+                <table>
+                    <thead>
+                        <tr><th>#</th><th>检查项</th><th>通过标准</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>1</td><td>仿真多 seed（随机种子）成功率</td><td>$\ge3$ seed，平均成功率达目标（见下页评测协议）</td></tr>
+                        <tr><td>2</td><td>鲁棒性矩阵</td><td>推力/地形/负载扰动下成功率下降小于阈值</td></tr>
+                        <tr><td>3</td><td>观测一致性 diff</td><td>真机采集的 $o_t$ 与仿真同工况的统计量对齐</td></tr>
+                        <tr><td>4</td><td>延迟建模</td><td>训练已含与真机实测一致的延迟分布</td></tr>
+                        <tr><td>5</td><td>吊装下单指令测试</td><td>10 次指令无异常抖动、无限位冲击</td></tr>
+                        <tr><td>6</td><td>急停演练</td><td>全员确认硬件急停可用后才解绳</td></tr>
+                    </tbody>
+                </table>
+                <p>更多部署侧约束（实时性、看门狗、失效模式分析）见 <a href="13-deployment-safety.html">13 · 部署与安全</a>。</p>
+            </div>
+        </section>
+
+        <!-- Slide 13: 评测协议 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>评测协议：让数字可比、可信</h2>
+                <table>
+                    <thead>
+                        <tr><th>维度</th><th>协议</th><th>为什么</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>随机种子</td><td>$\ge3$ 个（论文级 5–10 个），报告均值 $\pm$ 标准差</td><td>RL 对 seed 极敏感，单 seed 结论约等于抽签</td></tr>
+                        <tr><td>试验次数</td><td>每个配置 $\ge20$–$50$ 次 rollout</td><td>$n=20$ 时最坏情况成功率的 95% 置信区间宽达 $\pm20$ 个百分点</td></tr>
+                        <tr><td>成功率</td><td>二项分布 Wilson 置信区间，明确成功判据</td><td>“成功”定义模糊是最常见的注水手段</td></tr>
+                        <tr><td>鲁棒性矩阵</td><td>推力（0.5–3 m/s 突加）$\times$ 地形（平地/碎石/楼梯）$\times$ 负载（0–20% 体重）网格逐格报告</td><td>单点成功率掩盖脆弱性</td></tr>
+                        <tr><td>能耗</td><td>cost of transport：$\mathrm{COT}=P/(mgv)$，无量纲</td><td>能走不等于走得省；四足优秀值 $\mathrm{COT}\approx0.3$–$0.8$（量级见本页末 50 kg 算例）</td></tr>
+                        <tr><td>sim-to-real gap</td><td>同一策略仿真/真机成功率并列报告</td><td>gap 本身就是重要结果</td></tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">式 6-22 · Wilson 置信区间</span>
+                    $$ \hat p_{\text{W}}=\frac{\hat p+\frac{z^{2}}{2n}}{1+\frac{z^{2}}{n}},\qquad h_{\text{W}}=\frac{z}{1+\frac{z^{2}}{n}}\sqrt{\frac{\hat p(1-\hat p)}{n}+\frac{z^{2}}{4n^{2}}} $$
+                </div>
+                <p>式 6-22 由二项分布的正态近似区间 $\hat p\pm z\sqrt{\hat p(1-\hat p)/n}$ 加小样本修正（向中间收缩）得到，因此 $\hat p$ 接近 0 或 1 时也不会越界。$z$ 是标准正态分布的 $1-\alpha/2$ 分位数（此处 $\alpha$ 为显著性水平，与第 8 页的熵温度 $\alpha$ 无关），95% 区间对应 $z=1.96$。代入数字：$n=20,\hat p=0.9$ 时 95% Wilson 区间为 $[0.70,0.97]$，半宽约 0.14；$\hat p=0.5$ 时半宽约 0.20，这是“$n=20$ 约 $\pm20$ 个百分点”的出处。要把 $\hat p=0.9$ 的区间压到 $\pm5$ 个百分点，需要 $n\ge138$；要在 $\hat p=0.5$ 附近做到 $\pm5$ 个百分点，需要 $n\ge384$。所以“20 次试验 + 90% 成功率”只能支持“大概率在 70% 以上”，不能支持“90% 可信”。</p>
+                <div class="eq-block"><span class="eq-label">式 6-23 · 单位距离运输能耗</span>
+                    $$ \mathrm{COT}=\frac{P}{m\,g\,v} $$
+                </div>
+                <p>其中 $P$ 是平均电功率（W）、$m$ 是总质量、$v$ 是行进速度。一台 50 kg 的四足以 1 m/s 行走、电功率 400 W，则 $\mathrm{COT}=400/(50\times9.81\times1)\approx0.82$；轮式平台与人类步行约 0.1–0.2，优秀四足在 0.3–0.8。COT 的分母含速度，所以“跑得快”会天然降低 COT，比较时必须固定速度或报告 COT–速度曲线。</p>
+                <p class="warning"><strong>单次成功没有统计意义；仿真成绩不是真机承诺。</strong>看论文与看自己实验都适用：先问 seed 数、试验次数、成功判据，再看数字大小。</p>
+                <p>常用公开基准：MuJoCo Playground / Isaac Lab 自带任务集、ETH 的 ANYmal benchmark、walk-these-ways 的多模态步态评测；跨工作对比务必确认观测与随机化设置一致，否则数字不可比。</p>
+            </div>
+        </section>
+
+        <!-- Slide 14: 策略梯度推导 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>策略梯度定理：从目标函数推到 $\nabla_\theta\log\pi$</h2>
+                <p>PPO 的目标不是“拟合价值”，而是直接最大化期望回报。把一条轨迹记作 $\tau=(s_0,a_0,s_1,a_1,\dots)$，策略参数只影响动作采样，不影响物理转移——这一条假设是 model-free（不学环境模型、只用采样）策略梯度的全部秘密。</p>
+                <div class="eq-block"><span class="eq-label">式 6-24 · 策略优化的目标函数</span>
+                    $$ J(\theta)=\mathbb{E}_{\tau\sim p_\theta(\tau)}\Big[\sum_{t=0}^{T-1}\gamma^{t}r(s_t,a_t)\Big] $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 6-25 · 轨迹分布</span>
+                    $$ p_\theta(\tau)=\rho_0(s_0)\prod_{t=0}^{T-1}\pi_\theta(a_t\mid s_t)\,P(s_{t+1}\mid s_t,a_t) $$
+                </div>
+                <p>其中 $\rho_0(s_0)$ 是初始状态分布。直接对 $\theta$ 求 $J$ 的梯度需要知道 $P$ 的导数，而 $P$ 是仿真器、不可微也不可知。对数导数技巧把“对概率求导”变成“对对数概率求导”（由 $\nabla_\theta\log p=\nabla_\theta p/p$ 移项即得）：</p>
+                <div class="eq-block"><span class="eq-label">式 6-26 · 对数导数技巧</span>
+                    $$ \nabla_\theta p_\theta(\tau)=p_\theta(\tau)\,\nabla_\theta\log p_\theta(\tau) $$
+                </div>
+                <p>取对数后，$\log p_\theta(\tau)=\log\rho_0(s_0)+\sum_t\log\pi_\theta(a_t\mid s_t)+\sum_t\log P(s_{t+1}\mid s_t,a_t)$。$\rho_0$ 与 $P$ 都不含 $\theta$，求导后整项消失，只剩 $\sum_t\nabla_\theta\log\pi_\theta(a_t\mid s_t)$。代回 $\nabla_\theta J=\mathbb{E}_\tau\big[\sum_t\gamma^{t}r_t\,\nabla_\theta\log p_\theta(\tau)\big]$，得到
+                    $\nabla_\theta J=\mathbb{E}_\tau\big[\sum_t\gamma^{t}r_t\sum_k\nabla_\theta\log\pi_\theta(a_k\mid s_k)\big]$。利用因果性（$t$ 之前的奖励与 $a_t$ 无关），交换求和后 $a_t$ 的系数是 $\sum_{t'\ge t}\gamma^{t'-t}r_{t'}=G_t$，再乘 $\gamma^{t}$ 即得式 6-27；把期望写成采样平均就是 REINFORCE，方差比用整条回报下降一个量级：</p>
+                <div class="eq-block"><span class="eq-label">式 6-27 · 策略梯度定理（reward-to-go 形式）</span>
+                    $$ \nabla_\theta J=\mathbb{E}_{\pi_\theta}\Big[\sum_{t=0}^{T-1}\gamma^{t}\,\nabla_\theta\log\pi_\theta(a_t\mid s_t)\,G_t\Big] $$
+                </div>
+                <p>再减一个只依赖状态的基线 $b(s_t)$ 不引入偏差，因为</p>
+                <div class="eq-block"><span class="eq-label">式 6-28 · 状态相关基线无偏</span>
+                    $$ \mathbb{E}_{a\sim\pi_\theta}\big[\nabla_\theta\log\pi_\theta(a\mid s)\,b(s)\big]=b(s)\,\nabla_\theta\sum_{a}\pi_\theta(a\mid s)=0 $$
+                </div>
+                <p>最后一个等号用了 $\sum_a\pi_\theta(a\mid s)=1$，概率和是常数，梯度为 0。取 $b(s)=V^{\pi}(s)$，$G_t-b(s_t)$ 就是优势 $A^{\pi}(s_t,a_t)$ 的一个采样估计；这就是“带基线的策略梯度”与 actor-critic 的交汇点。理论形式写成状态分布上的期望（$d_\pi$ 为策略 $\pi$ 的状态占用度量，即在 $\pi$ 下访问各状态的频率）：</p>
+                <div class="eq-block"><span class="eq-label">式 6-29 · 策略梯度的标准形式</span>
+                    $$ \nabla_\theta J=\mathbb{E}_{s\sim d_{\pi}}\mathbb{E}_{a\sim\pi_\theta}\big[\nabla_\theta\log\pi_\theta(a\mid s)\,A^{\pi}(s,a)\big] $$
+                </div>
+                <ul>
+                    <li><strong>为什么必须 on-policy</strong>：式 6-29 的期望在<strong>当前策略</strong>的占用度量 $d_{\pi}$ 与当前策略的动作分布上取。参数一更新，旧样本的分布就变了；PPO 用重要性比 $r_t(\theta)$ 做一阶修正，但只在 $[0.8,1.2]$ 的小范围内可信，所以同一批数据只能复用几个 epoch。</li>
+                    <li><strong>方差从哪来</strong>：REINFORCE 的估计方差随 horizon 线性增长；reward-to-go 去掉与 $a_t$ 无关的过去奖励，基线去掉状态相关的均值，GAE 再用 $\lambda$ 在“单步 TD 的低方差”与“蒙特卡洛的低偏差”之间插值。工程上三者叠加，才让 12 维连续动作的梯度估计可用。</li>
+                    <li><strong>计算量</strong>：一次梯度估计用 $B$ 条样本，前向+反向约 $6BP$ FLOP（每参数每样本前向 2、反向 4 次乘加，故系数为 6；$P$ 为参数量）。$B=98{,}304$、$P=3.8\times10^{5}$ 时单 epoch 约 $2.2\times10^{11}$ FLOP，5 个 epoch 约 $1.1\times10^{12}$ FLOP——这就是第 17 页“一轮 PPO 的账本”的起点。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 15: GAE 推导与数值算例 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>GAE：从 Bellman 残差到 $\lambda$ 插值（含 4 步算例）</h2>
+                <p>GAE 不是新算法，而是“优势的 Bellman 方程 + 几何加权”。先看一步分解：把 $Q^{\pi}(s_t,a_t)=r_t+\gamma\mathbb{E}[V^{\pi}(s_{t+1})]$ 与 $V^{\pi}(s_t)$ 相减，再把 $V^{\pi}(s_{t+1})=\mathbb{E}[Q^{\pi}(s_{t+1},a_{t+1})]$ 代回去：</p>
+                <div class="eq-block"><span class="eq-label">式 6-30 · 优势的一步递推</span>
+                    $$ A^{\pi}(s_t,a_t)=\delta_t+\gamma\,\mathbb{E}_{s_{t+1},a_{t+1}}\big[A^{\pi}(s_{t+1},a_{t+1})\big] $$
+                </div>
+                <p>其中 $\delta_t$ 是采样得到的 TD 残差；式 6-30 对“优势的采样估计”成立，严格写期望时第一项是 $\mathbb{E}[\delta_t]$。把递推展开 $l$ 步，得到“$\delta_t+\gamma\delta_{t+1}+\cdots+\gamma^{l}\delta_{t+l}$”再加末端优势；GAE 用 $(1-\lambda)\lambda^{l}$ 对这些不同长度的展开做几何加权（$\lambda\in[0,1]$）：</p>
+                <div class="eq-block"><span class="eq-label">式 6-31 · GAE 的 λ 加权定义</span>
+                    $$ \hat A_t=(1-\lambda)\sum_{l\ge0}\lambda^{l}G_t^{(l)},\qquad G_t^{(l)}=\sum_{k=0}^{l}\gamma^{k}\delta_{t+k} $$
+                </div>
+                <p>声明：这里 $G_t^{(l)}$ 是 $l$ 步 TD 残差的折扣和，不是第 4 页的回报 $G_t$；上标 $(l)$ 表示截断长度。</p>
+                <p>展开后 $\delta_{t+k}$ 的系数是 $(1-\lambda)\sum_{l\ge k}\lambda^{l}\gamma^{k}=(1-\lambda)\gamma^{k}\lambda^{k}/(1-\lambda)=(\gamma\lambda)^{k}$，于是它等价于式 6-8 的闭式 $\sum_k(\gamma\lambda)^{k}\delta_{t+k}$。$\lambda=0$ 只剩 $\delta_t$（单步 TD，低方差、依赖 $V$），$\lambda=1$ 时权重变成 $\gamma^{k}$，正好是蒙特卡洛回报减基线（无偏、高方差）。中间值的有效视界是（与第 4 页的 $1/(1-\gamma)$ 同理，把 $\gamma$ 换成 $\gamma\lambda$）：</p>
+                <div class="eq-block"><span class="eq-label">式 6-32 · GAE 的有效视界</span>
+                    $$ T_{\text{eff}}=\frac{1}{1-\gamma\lambda}\approx16.8\quad(\gamma=0.99,\ \lambda=0.95) $$
+                </div>
+                <p>下面给一个 4 步算例。取 $\gamma=0.99,\lambda=0.95$，于是 $\gamma\lambda=0.9405$。奖励 $r_{0:3}=(0.10,0.20,0.05,0.30)$，价值 $V(s_0,\dots,s_4)=(0.80,1.05,0.90,1.20,1.10)$，且 $s_4$ 是截断而非终止（要 bootstrap）。先算 TD 残差：</p>
+                <table>
+                    <thead><tr><th>$t$</th><th>$r_t$</th><th>$V(s_t)$</th><th>$\delta_t=r_t+0.99V(s_{t+1})-V(s_t)$</th><th>$\hat A_t=\delta_t+0.9405\hat A_{t+1}$</th></tr></thead>
+                    <tbody>
+                        <tr><td>0</td><td>0.10</td><td>0.80</td><td>$0.10+1.0395-0.80=0.3395$</td><td>$0.3395+0.9405\times0.5261=0.8343$</td></tr>
+                        <tr><td>1</td><td>0.20</td><td>1.05</td><td>$0.20+0.8910-1.05=0.0410$</td><td>$0.0410+0.9405\times0.5158=0.5261$</td></tr>
+                        <tr><td>2</td><td>0.05</td><td>0.90</td><td>$0.05+1.1880-0.90=0.3380$</td><td>$0.3380+0.9405\times0.1890=0.5158$</td></tr>
+                        <tr><td>3</td><td>0.30</td><td>1.20</td><td>$0.30+1.0890-1.20=0.1890$</td><td>$0.1890$（末端）</td></tr>
+                        <tr><td>4</td><td>—</td><td>1.10</td><td colspan="2">截断价值，供 $t=3$ bootstrap；若为终止则 $d_3=1$，$\delta_3=0.30-1.20=-0.90$</td></tr>
+                    </tbody>
+                </table>
+                <p>反向代入的顺序是 $t=3,2,1,0$：$\hat A_3=0.1890$；$\hat A_2=0.3380+0.9405\times0.1890=0.5158$；$\hat A_1=0.0410+0.9405\times0.5158=0.5261$；$\hat A_0=0.3395+0.9405\times0.5261=0.8343$。作为校验，$\lambda=1$ 时 $\hat A_0$ 应等于蒙特卡洛回报减 $V(s_0)$：$0.10+0.99\times0.20+0.99^{2}\times0.05+0.99^{3}\times0.30+0.99^{4}\times1.10-0.80=0.8948$。</p>
+                <table>
+                    <thead><tr><th>$\lambda$</th><th>$\hat A_0$</th><th>含义</th></tr></thead>
+                    <tbody>
+                        <tr><td>0</td><td>0.3395</td><td>单步 TD：只信 $V(s_1)$，$V$ 一偏就全偏</td></tr>
+                        <tr><td>0.95</td><td>0.8343</td><td>默认：4 步信息 + 末端 bootstrap，偏差与方差折中</td></tr>
+                        <tr><td>1</td><td>0.8948</td><td>蒙特卡洛：4 个奖励全用上，方差最大</td></tr>
+                    </tbody>
+                </table>
+                <p>注意 $\hat A_0$ 随 $\lambda$ 单调上升，这不是普遍规律，而是本例中后几步的正 TD 残差较多。<strong>真正稳定的是实现方式</strong>：从轨迹末端向前扫一遍，$\hat A_t=\delta_t+\gamma\lambda\hat A_{t+1}$，$O(T)$ 时间、$O(1)$ 额外空间；终止处令 $\hat A_t=\delta_t$，截断处保留 bootstrap。若把 terminated 当成 truncated，本例 $t=3$ 的 $0.1890$ 会变成 $-0.90$，整条优势的符号都翻过来。</p>
+            </div>
+        </section>
+
+        <!-- Slide 16: 一轮 PPO 的账本 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一轮 PPO 的账本：98k 样本、20 次梯度、约 1 秒</h2>
+                <div class="eq-block"><span class="eq-label">式 6-33 · 一轮更新实际前向的样本数</span>
+                    $$ N_{\text{opt}}=E\cdot B=5\times98{,}304=491{,}520 $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 6-34 · 一轮更新的浮点运算量</span>
+                    $$ C\approx6\,N_{\text{opt}}\,P_{\text{param}}\approx1.1\times10^{12}\ \text{FLOP} $$
+                </div>
+                <p>系数 6 来自“前向 2 次乘加 + 反向 4 次乘加”的粗略计数；$P_{\text{param}}\approx3.8\times10^{5}$ 是 48 维输入、512-256-128 的 actor 加同规模 critic 的参数量（约 0.19M + 0.19M）。$1.1$ TFLOP 在 RTX 4090 的 FP32 峰值（约 80 TFLOP/s）上只需 14 ms，按 15% 有效利用率算约 90 ms；实测 0.3–0.5 秒，差额来自 20 次小 batch 的 kernel 启动、Python 调度与梯度同步。也就是说，<strong>PPO 的更新阶段是“访存与调度受限”，不是“算力受限”</strong>。</p>
+                <table>
+                    <thead><tr><th>阶段</th><th>工作量</th><th>实测时间（4090）</th><th>占比</th></tr></thead>
+                    <tbody>
+                        <tr><td>rollout</td><td>4096 环境 $\times$ 24 策略步 = 98,304 transition；每策略步 4 次物理子步</td><td>0.5–0.8 s</td><td>50%–65%</td></tr>
+                        <tr><td>GAE + 奖励</td><td>98,304 条轨迹反向扫 24 步</td><td>10–30 ms</td><td>&lt;3%</td></tr>
+                        <tr><td>前向/反向</td><td>20 次 $\times$ 24,576 样本</td><td>0.3–0.5 s</td><td>30%–40%</td></tr>
+                        <tr><td>通信/日志</td><td>参数广播、TensorBoard 写入</td><td>20–50 ms</td><td>&lt;5%</td></tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">式 6-35 · 更新阶段的时间占比</span>
+                    $$ \rho_{\text{upd}}=\frac{T_{\text{upd}}}{T_{\text{iter}}}\approx\frac{0.4}{1.2}\approx33\% $$
+                </div>
+                <p>把环境数从 1024 加到 8192，会发生什么？总样本固定为 $1.47\times10^{8}$ 时，三种配置的墙钟几乎一样：</p>
+                <table>
+                    <thead><tr><th>$N_{\text{env}}$</th><th>每轮 batch</th><th>rollout</th><th>更新</th><th>单轮</th><th>达到 $1.47\times10^{8}$ 样本</th></tr></thead>
+                    <tbody>
+                        <tr><td>1024</td><td>24,576</td><td>0.15–0.2 s</td><td>0.1–0.15 s</td><td>0.3 s</td><td>约 6000 轮，30 分钟</td></tr>
+                        <tr><td>4096</td><td>98,304</td><td>0.5–0.8 s</td><td>0.3–0.5 s</td><td>1.0–1.3 s</td><td>约 1500 轮，25–33 分钟</td></tr>
+                        <tr><td>8192</td><td>196,608</td><td>1.0–1.5 s</td><td>0.6–1.0 s</td><td>1.8–2.5 s</td><td>约 750 轮，23–31 分钟</td></tr>
+                    </tbody>
+                </table>
+                <p>结论有点反直觉：<strong>墙钟由“总样本量 / 吞吐”决定，不由 $N_{\text{env}}$ 单独决定</strong>；增加环境数买到的是“每轮梯度更准、更新次数更少、单轮并行效率更高”，而不是“同样的迭代次数更快”。若显存允许，4096–8192 是甜区；再往上，物理引擎的同步与显存带宽会把边际收益吃掉。</p>
+                <pre><code class="language-python">for it in range(1500):
+    for t in range(24):                       # 4096 个环境同步推进
+        a, logp, v = policy(obs)              # 12 维动作
+        obs, r, terminated, truncated = env.step(a)
+        buf.add(obs, a, logp, v, r, terminated, truncated)   # buf：本轮 rollout 缓存
+    adv, ret = gae(buf, gamma=0.99, lam=0.95, mask=~terminated)   # adv：优势；ret：价值目标；mask：终止处不 bootstrap
+    adv = (adv - adv.mean()) / (adv.std() + 1e-8)   # 每轮归一化
+    for epoch in range(5):
+        for mb in split(buf, 4):              # 4 个 mini-batch
+            loss = ppo_loss(mb, adv, ret)
+            loss.backward()
+            clip_grad_norm_(params, 1.0)
+            opt.step()</code></pre>
+            </div>
+        </section>
+
+        <!-- Slide 17: 定量对比 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="算法选型对比">PPO / SAC / TD3 / Dreamer / RLPD：定量对比与选型</h2>
+                <table>
+                    <thead>
+                        <tr><th>算法与配置</th><th>关键超参</th><th>达标交互步数</th><th>墙钟与硬件</th><th>报告性能（来源）</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td><strong>PPO</strong> + Isaac Lab，ANYmal 粗糙地形（12 DoF，即 12 个驱动自由度）</td><td>4096 env，24 步，5 epoch，$\gamma=0.99,\lambda=0.95,\epsilon=0.2$，lr $10^{-3}$ 自适应</td><td>$1$–$2\times10^{8}$</td><td>25–40 分钟，RTX 4090</td><td>粗糙地形行走成功率 90% 以上（Rudin 2021；Mittal 2023）</td></tr>
+                        <tr><td><strong>PPO</strong> + Isaac Lab，人形全身（29 DoF）</td><td>4096–8192 env，24–48 步，5 epoch，$\gamma=0.99$</td><td>$5\times10^{8}$–$10^{9}$</td><td>6–24 小时，RTX 4090</td><td>速度跟踪 RMSE $&lt;0.2$ m/s，跌倒率低于 5%（Isaac Lab 2023–2024）</td></tr>
+                        <tr><td><strong>SAC</strong>，HalfCheetah-v4</td><td>1 env，batch 256，lr $3\times10^{-4}$，$\alpha$ 自动，$\tau=0.005$，UTD=1</td><td>$3\times10^{5}$–$10^{6}$</td><td>1–4 小时，CPU</td><td>回报 11000–15000（Haarnoja 2018；CleanRL 基线）</td></tr>
+                        <tr><td><strong>TD3</strong>，HalfCheetah-v4</td><td>1 env，batch 256，lr $3\times10^{-4}$，policy delay 2，target noise 0.2</td><td>$10^{6}$</td><td>2–6 小时，CPU</td><td>回报 10000–13000（Fujimoto 2018）</td></tr>
+                        <tr><td><strong>TD-MPC2</strong>（66M）</td><td>1 env，planning horizon 3，latent 512，UTD 1</td><td>$10^{6}$（DMControl）</td><td>2–8 小时，A100</td><td>humanoid 900 分以上（Hansen 2024）</td></tr>
+                        <tr><td><strong>DreamerV3</strong></td><td>1 env，batch $16\times64$，imagine horizon 15</td><td>$10^{5}$–$10^{7}$（Minecraft 钻石 $10^{8}$）</td><td>8–24 小时，A100</td><td>跨 150 多个任务单一超参（Hafner 2023）</td></tr>
+                        <tr><td><strong>RLPD</strong>，真机 Franka 插孔</td><td>1 真机，20–50 条演示按 1:1 混 replay，UTD 5–20</td><td>$2$–$5\times10^{4}$ 真机步</td><td>30–60 分钟真机时间（20 Hz）</td><td>插孔成功率 90%–100%（Ball 2023）</td></tr>
+                    </tbody>
+                </table>
+                <p>读表前先对齐几个词：RMSE 是均方根误差；TD3 的 policy delay 2 指 actor 每 2 次 critic 更新才更新一次，target noise 0.2 是给目标动作加的标准差；TD-MPC2 的 planning horizon 3 是每次规划向前展开 3 步，latent 512 是隐空间维度；Dreamer 的 imagine horizon 15 是在学到的世界模型里想象 15 步。</p>
+                <p>这张表要横着读，不要竖着读。PPO 的步数比 SAC 多 100–1000 倍，但吞吐也高 1000 倍，墙钟反而更短；SAC 的样本效率高，却在单环境 CPU 上被串行采样卡住；TD-MPC2 与 Dreamer 用模型把样本效率再推高一个量级，代价是训练不稳定与实现复杂度。真实机器人上，RLPD 用 $2$–$5\times10^{4}$ 步、约半小时交互达到 90% 以上成功率——这是“每个样本都贵”时的正确数量级。</p>
+                <ul>
+                    <li><strong>有 4096 并行仿真</strong>：PPO，别犹豫；先把 $1.5\times10^{8}$ 样本、30 分钟当作基线，再谈算法改进。</li>
+                    <li><strong>只有真机</strong>：SAC/TD3，或 RLPD（带 20–50 条演示）；预算按“小时”而不是“步数”算，UTD 5–20 比换算法更有效。</li>
+                    <li><strong>样本极贵且可建模</strong>：TD-MPC2/Dreamer，但先确认模型误差不会在 10 步以上的 rollout 中爆掉。</li>
+                    <li><strong>离散动作</strong>：DQN/Rainbow；连续动作离散化会损失精度，除非动作维度很低且 bin 很密。</li>
+                </ul>
+                <p class="warning">表中数字是<strong>公开报告的典型量级</strong>，不是同一硬件、同一任务、同一评测协议下的对照实验；跨论文比较时，先对齐观测、动作空间、奖励尺度与成功判据。</p>
+            </div>
+        </section>
+
+        <!-- Slide 18: 自检清单 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。页码按本课件当前顺序（标题页算第 1 页），式号不变。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>写出 MDP 五元组，并把四足速度跟踪任务的状态、动作、终止条件各填一项</td><td>第 4 页 · 式 6-1</td><td>重读该页要素表，遮住右列自己填一遍</td></tr>
+                        <tr><td>☐</td><td>判断一段代码的 TD 目标该不该加 $\gamma V_\phi(s_{t+1})$，并说出 terminated 与 truncated 的区别</td><td>第 4 页 · 式 6-4</td><td>看该页对比表最后两行，自己举一个“时间片用完”的例子</td></tr>
+                        <tr><td>☐</td><td>写出 PPO 的 clip 目标，并解释 $\hat A_t>0$ 与 $\hat A_t&lt;0$ 时各截断哪一侧</td><td>第 7 页 · 式 6-7</td><td>重读 clip 梯度语义那一段，画出 $r$–目标值的折线</td></tr>
+                        <tr><td>☐</td><td>说明 GAE 的 $\lambda$ 如何在偏差与方差之间插值，并算出 $\gamma=0.99,\lambda=0.95$ 的有效视界</td><td>第 7 页 · 式 6-8；第 16 页 · 式 6-32</td><td>手算 $1/(1-0.9405)=16.8$，再想 $\lambda=1$ 与 $\lambda=0$ 两个极端</td></tr>
+                        <tr><td>☐</td><td>按反向递推算 4 步 GAE 的 $\hat A_t$，并说明终止与截断如何改末端条件</td><td>第 16 页算例表</td><td>遮住表最后一列，从 $t=3$ 往前重算一遍</td></tr>
+                        <tr><td>☐</td><td>说出 PPO 与 SAC 在 on/off-policy、样本效率、墙钟上的三点差别，并给出真机选 SAC 的理由</td><td>第 6、8 页</td><td>重读「为什么真机 RL 必须 off-policy」那张表</td></tr>
+                        <tr><td>☐</td><td>用 $N_{\text{env}}\times T_{\text{roll}}$ 算一轮 batch，并解释为什么增加环境数不等于更快</td><td>第 9 页 · 式 6-14/6-15；第 17 页表</td><td>重读第 17 页“墙钟由总样本量 / 吞吐决定”一段</td></tr>
+                        <tr><td>☐</td><td>指出奖励表中哪一项可能被 reward hacking，并写出 potential-based shaping 的形式</td><td>第 10 页 · 式 6-17/6-18</td><td>给每一项写一个“钻空子”的例子，再对照该页 warning</td></tr>
+                        <tr><td>☐</td><td>说出 sim-to-real 高频震荡的三个原因与对应处理</td><td>第 12 页故障表；第 13 页安全层</td><td>按“延迟、观测、PD 增益”三列各写一条</td></tr>
+                        <tr><td>☐</td><td>解释 $n=20$、$\hat p=0.9$ 时 Wilson 区间为什么约 $\pm14$ 个百分点，以及为什么至少要 3 个 seed</td><td>第 14 页 · 式 6-22</td><td>把 $n=20,\hat p=0.9$ 代进公式，核对 $[0.70,0.97]$</td></tr>
+                        <tr><td>☐</td><td>写出策略梯度定理，并说明它为什么必须 on-policy</td><td>第 15 页 · 式 6-27/6-29</td><td>从式 6-25 的轨迹分布出发，自己推一遍 $\log P$ 项为何消失</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 5 道题；做错 2 道以上，回到清单里对应的两条重读，不要直接翻答案。</p>
+            </div>
+        </section>
+
+        <!-- Slide 18: 自测题 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测题</h2>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：为什么 PPO 用 clip 而不是 KL 惩罚来限制策略更新？</h3>
+                        <div class="answer-section">
+                            <p>① TRPO 的 KL 约束需要二阶优化（Fisher 向量积 + 共轭梯度 + 线搜索），实现复杂且难以在 4096 并行环境的 GPU 流水里高效跑；② $\operatorname{clip}(r,1-\epsilon,1+\epsilon)$ 直接截断重要性比，用一阶 SGD 达到“单步更新不过大”的类似效果，20 行代码、天然批量并行；③ 二者都不保证硬约束，实践中 PPO 常再叠加 KL 早停/自适应 lr 作双保险。clip 的梯度只在“继续朝同方向走”时为零，回撤方向仍有梯度，所以它是软约束。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：on-policy 算法（如 PPO）为什么不适合直接在真机上训练？</h3>
+                        <div class="answer-section">
+                            <p>on-policy 每次更新后旧样本即作废（策略已变，重要性采样方差爆炸）。真机单机器人吞吐仅约 $10^{5}$ 步/小时，PPO 需要 $10^{7}$–$10^{9}$ 步，折算数百到上万小时，还不含摔倒复位与硬件损耗。off-policy（SAC/RLPD）用 replay buffer 把每个真机样本复用几十次，样本效率高一到两个数量级，才使“几小时真机学会一个技能”成为可能。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3：四足策略在仿真里走得很稳，上真机立刻高频震荡，列出三个最可能的原因。</h3>
+                        <div class="answer-section">
+                            <p>① 训练时未建模执行器/通信延迟（真机 10–40 ms），闭环相位裕度被吃掉；② 观测不一致：真机 $\dot q$ 由编码器差分噪声大，仿真 $\dot q$ 干净——缺观测噪声随机化；③ 策略频率与下层控制不匹配或 PD 增益不一致（仿真 $K_p$ 与真机电流环整定后的有效增益不同）；④ 动作未限幅/未低通，策略输出了训练分布外的高频指令。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 4：4096 环境、24 步 rollout、5 epoch、4 mini-batch，一轮更新有多少样本被前向传播？约多少 FLOP？</h3>
+                        <div class="answer-section">
+                            <p>一次 rollout 有 $4096\times24=98{,}304$ 条 transition；5 个 epoch 共 $491{,}520$ 次样本前向。按每参数每样本 6 FLOP、参数量 $3.8\times10^{5}$ 估算，约 $6\times4.9152\times10^{5}\times3.8\times10^{5}\approx1.1\times10^{12}$ FLOP，即 1.1 TFLOP。这个量在 RTX 4090 上理论十几毫秒，实测更新阶段 0.3–0.5 秒，瓶颈在调度与访存。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5：同一条 transition，terminated 与 truncated 的 TD 目标差多少？</h3>
+                        <p>某条 transition 的 $r_t=0.40$、$\gamma=0.99$、$V_\phi(s_t)=2.30$、$V_\phi(s_{t+1})=2.50$。① 分别写出 terminated 与 truncated 的 $y_t$，两者差多少？② 若真实是 truncated，而代码按 terminated 算，这一条的 TD 误差 $\delta_t=y_t-V_\phi(s_t)$ 偏大还是偏小、偏多少？③ 这种错误在 episode 边界附近会让价值系统性高估还是低估？</p>
+                        <div class="answer-section">
+                            <p>① 按式 6-4：terminated 时 $d_t=1$，$y_t=r_t=0.40$；truncated 时 $d_t=0$，$y_t=0.40+0.99\times2.50=0.40+2.475=2.875$。两者相差 $2.475$。② 正确（truncated）的 $\delta_t=2.875-2.30=+0.575$；错算成 terminated 时 $\delta_t=0.40-2.30=-1.90$，误差偏小 $2.475$。③ 每个 episode 的时间上限处都少 bootstrap 一次未来回报，价值被系统性低估；策略会学到“在截止前主动结束更划算”，即正文所说的“在截止前故意摔倒”。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning"><strong>奖励权重是超参而非真理</strong>：任何权重表都必须在你自己的机器人上做消融，别把论文数字当配方直接抄。</p>
+                <p class="conclusion"><span class="highlight">RL 给了机器人“会动”的底座；下一章（<a href="7-imitation-learning.html">7 · 模仿学习与扩散策略</a>）解决“会做事”——当奖励写不出来时，向示范学习。</span></p>
+            </div>
+        </section>
+
+        <!-- UI Elements -->
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

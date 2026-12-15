@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>视觉-语言-动作大模型</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <!-- Slide 1: Title -->
+        <section class="slide title-slide active">
+            <h1>视觉-语言-动作大模型</h1>
+            <p>具身智能（Embodied AI）</p>
+            <strong>VLA：把视觉-语言预训练的语义泛化，接进 30–500 Hz 的控制回路</strong>
+        </section>
+
+        <!-- Slide 2: VLA 是什么 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>VLA 是什么</h2>
+                <p><strong>VLA（Vision-Language-Action model）</strong>：以视觉-语言模型（VLM）为骨干、直接输出机器人动作（或动作块）的端到端策略。其中<strong>动作 token</strong> 指把每一维连续动作量化成词表里的一个离散符号；<strong>动作块</strong>指一次前向输出未来 $H$ 步动作。</p>
+                <pre><code class="language-text">输入                                  骨干                     输出
+┌────────────────────┐      ┌──────────────────────┐    ┌──────────────────────┐
+│ 多视角图像（顶部/腕部）│─────▶│                      │    │ 离散动作 token（RT-2、 │
+│ 自然语言指令          │─────▶│  VLM（PaLI-X/Llama-2/ │───▶│   OpenVLA、π0-FAST）  │
+│ 本体状态（关节/位姿）  │─────▶│  PaliGemma/Gemma ...）│    │ 或 连续动作块          │
+└────────────────────┘      └──────────────────────┘    │ （扩散/flow head：     │
+                                                         │  π0、Octo、GR00T）    │
+                                                         └──────────────────────┘</code></pre>
+                <p>图中 flow head 指 flow matching（流匹配）动作头：学一个速度场，从噪声并行积分出整块动作（第 8 页展开）；扩散头则是迭代去噪。</p>
+                <h3>核心价值：继承 VLM 预训练的语义泛化</h3>
+                <ul>
+                    <li><strong>新物体</strong>：训练时没见过“香蕉”，但图文预训练里有香蕉的语义与视觉表征——RT-2 首次系统性展示了这种涌现泛化（symbol emergence）。</li>
+                    <li><strong>新指令</strong>：语言条件让同一策略响应“把可乐递给穿红衣服的人”这类组合指令，而无需为每个指令采数据。</li>
+                    <li><strong>新场景</strong>：背景、光照、桌面材质变化下比小策略（<a href="7-imitation-learning.html">7 · 模仿学习</a> 的 ACT/Diffusion Policy）鲁棒得多。</li>
+                    <li><strong>对比小策略</strong>：ACT 在 50 条示范上学“这一个任务的这一套摆放”；VLA 在百万级异构数据上学“任务分布”，用微调换任务适配。</li>
+                </ul>
+                <p>先建立量级感：RT-1 是 35M 参数、13 万 episodes、3 Hz；OpenVLA 是 7B、97 万 episodes、RTX 4090 上约 6 Hz；π0 是 3.3B（3B VLM + 0.3B action expert，即专门生成动作的小网络）、50 Hz 动作块（各模型论文报告值，详见第 19 页对比表）。从 RT-1 到 OpenVLA，参数约 200 倍、数据约 7.5 倍，而控制频率只从 3 Hz 走到 6 Hz——<strong>语义能力靠参数与数据，实时性只能靠架构与动作表示</strong>。</p>
+                <p class="conclusion"><span class="highlight">VLA 的赌注：机器人缺的不是控制算法，而是“见过世界”。VLM 预训练把互联网规模的常识借给了机器人。</span></p>
+            </div>
+        </section>
+
+        <!-- Slide 3: 前置知识 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学这一章之前：你需要什么</h2>
+                <div class="intro-block">
+                    <p>本章只依赖 5 项前置。其中 Transformer 注意力与 LoRA 在前面章节只出现过名字，本页用两个 30 秒的小例子补到“够读本章”；动作 token 的定义在第 1 章，先回去确认一遍，否则第 7 页的 token 预算会看错对象。</p>
+                </div>
+                <table>
+                    <thead><tr><th>前置知识</th><th>具体到哪一步</th><th>在哪补</th><th>本章哪里会用到</th></tr></thead>
+                    <tbody>
+                        <tr><td>Transformer 注意力</td><td>能写出 $\operatorname{softmax}(QK^{\top}/\sqrt{d})V$，并说出“每个 token 与所有 token 打分、softmax 加权求和”</td><td>本页热身 1 现场补；<a href="0-preliminary.html">0 · 预备知识</a>「加分」只提到 Transformer 这个名字</td><td>第 7 页式 8-2 的自回归 token；第 9 页的 3–7B 骨干</td></tr>
+                        <tr><td>LoRA / 参数高效微调</td><td>能算出 rank-$r$ 增量 $BA$ 的参数量 $r(d+k)$，并说出 $\alpha/r$ 是等效缩放</td><td>本页热身 2 现场补；0 章「算力预算」页说明“LoRA 也要前向全部基座”</td><td>第 13 页微调代码与超参表</td></tr>
+                        <tr><td>动作 token 与动作块</td><td>能说出“每维量化成 256 bin、一个 bin 一个 token”与“一次前向出 $H$ 步”的区别</td><td><a href="1-introduction.html">1 · 绪论</a>「VLA 时间线」页（动作 token/动作块的定义与式 1-1）</td><td>第 6 页三条路线；第 7 页式 8-1~8-3</td></tr>
+                        <tr><td>softmax 与交叉熵</td><td>能算 2 类 softmax 与 $-\log p$，并说出交叉熵在惩罚什么</td><td><a href="7-imitation-learning.html">7 · 模仿学习</a>「行为克隆」页式 7-2</td><td>第 7 页式 8-2 的逐 token 交叉熵</td></tr>
+                        <tr><td>显存与 FLOP 的数量级</td><td>能用“权重 2 / 梯度 2 / Adam 状态 8 字节”估显存，并知道训练算力 $C\approx6ND$</td><td>0 章「算力预算：微调一个 VLA 要多少 GPU 小时」页</td><td>第 13 页超参表、第 14 页推理成本；本章习题 4</td></tr>
+                    </tbody>
+                </table>
+                <h3>热身自测（3 题，5 分钟；答不出就看对应章节）</h3>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>热身 1：两个分数的注意力权重</h3>
+                        <p>某个 query 对两个 key 的打分（已除以 $\sqrt{d}$）是 $s=(2,0)$。① 用 softmax 算两个权重；② 若把两个分数都乘以 4，权重会变得更平还是更尖？这说明 $\sqrt{d}$ 在防什么？</p>
+                        <div class="answer-section">
+                            <p>① $e^{2}=7.389$，$e^{0}=1$，权重为 $7.389/(7.389+1)=0.881$ 与 $0.119$。② 分数变成 $(8,0)$ 后权重约 $(0.9997,0.0003)$，更尖；点积随维度 $d$ 增大而方差变大，除以 $\sqrt{d}$ 把方差压回常数，防止 softmax 饱和、梯度消失。本章只需要这个直觉，不需要推导多头注意力。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 2：LoRA 的参数量与缩放</h3>
+                        <p>一个 $4096\times4096$ 的权重矩阵，LoRA rank $r=16$。① 全参微调要训多少参数？② 只训 $B$（$4096\times16$）与 $A$（$16\times4096$）要多少、占比多少？③ 若 $r$ 改成 32 而 $\alpha$ 仍是 16，等效缩放从多少变成多少？</p>
+                        <div class="answer-section">
+                            <p>① $4096^{2}=16{,}777{,}216$。② $16\times(4096+4096)=131{,}072$，占比 $131{,}072/16{,}777{,}216\approx0.78\%$。注意低秩增量是 $\Delta W=BA$：$B$ 为 $d\times r$、$A$ 为 $r\times k$，乘出来才是 $d\times k$。③ 缩放为 $\alpha/r$：$16/16=1$ 变成 $16/32=0.5$，等效步长减半；调 rank 时要把 $\alpha$ 一起调。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 3：动作 token 的预算</h3>
+                        <p>7 维动作、每维 1 个 token、控制频率 50 Hz、一次输出 1 s 的动作块，单 token 解码 5 ms。① 需要多少个 token？② 解码要多久？③ 能不能在 1 s 内算完、支撑 50 Hz 闭环？</p>
+                        <div class="answer-section">
+                            <p>① $7\times50=350$ 个 token。② $350\times5=1750$ ms。③ 不能：1750 ms 已超过块本身 1000 ms 的时长，逐 token 自回归在 50 Hz 下不可行；要么把块压短（第 8 页 FAST），要么改成并行去噪（flow matching）。这正是第 7 页式 8-3 的结论。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning"><strong>如果 3 题错 2 题以上</strong>：先回 <a href="1-introduction.html">1 · 绪论</a>「VLA 时间线」页确认动作 token/动作块，再回 <a href="0-preliminary.html">0 · 预备知识</a>「算力预算」页把 $C\approx6ND$ 与显存三项抄一遍；热身 2 错就先别看第 13 页代码，否则会把 $r$、$\alpha$、<code>modules_to_save</code>（不走 LoRA、整层训练并保存的模块列表）一起调错。</p>
+            </div>
+        </section>
+
+        <!-- Slide 3: 发展脉络 2022-2023 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>发展脉络（一）：2022–2023，从规划到端到端</h2>
+                <table>
+                    <thead>
+                        <tr><th>年份</th><th>工作</th><th>机构</th><th>关键贡献</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>2022</td><td>SayCan</td><td>Google Robotics</td><td>LLM 不直接出动作：对每个候选低层技能打“语言合理性分”，与技能的 affordance 价值函数（成功率估计）相乘选技能。<strong>LLM 规划 + 技能库执行</strong>范式的开山作</td></tr>
+                        <tr><td>2022</td><td>RT-1</td><td>Google</td><td>首个大规模真机 Transformer 策略：<strong>35M 参数</strong>，EfficientNet + FiLM（用语言向量对图像特征逐通道缩放/平移）语言条件 + TokenLearner（压缩图像 token）+ Transformer；动作离散为 <strong>256 bin</strong>，11 维动作单步 11 token，控制频率 <strong>3 Hz</strong>；<strong>约 13 万条真机 episodes</strong>（13 台机器人、17 个月、700+ 任务），论文报告已见任务 97% 成功率</td></tr>
+                        <tr><td>2023</td><td>RT-2</td><td>Google DeepMind</td><td>在 PaLI-X（55B）/ PaLM-E（12B）上<strong>联合微调图文与机器人数据</strong>，动作直接写成文本 token 进词表；首次展示 VLM 语义知识向机器人动作的涌现迁移（如“把灭绝的动物拿起来”→ 拿恐龙玩具）</td></tr>
+                        <tr><td>2023</td><td>VoxPoser</td><td>Stanford</td><td>不训练策略：LLM 生成 Python 代码调用感知 API，在体素空间构建 <strong>3D 价值图</strong>（affordance + constraint），交给传统轨迹优化——<strong>零样本操作</strong>的另一条路线</td></tr>
+                        <tr><td>2023</td><td>RT-X / Open X-Embodiment</td><td>33 机构联合</td><td>22 种本体、约 100 万 episodes 的跨本体数据集；RT-1-X / RT-2-X 证明跨本体共训有正迁移（详见 <a href="7-imitation-learning.html">7 · 模仿学习</a>）</td></tr>
+                    </tbody>
+                </table>
+                <p>这一阶段确立了两条主线：<strong>“LLM 当大脑做规划”</strong>（SayCan/VoxPoser）与 <strong>“VLM 端到端出动作”</strong>（RT-1/RT-2）。后者成为主流。</p>
+            </div>
+        </section>
+
+        <!-- Slide 4: 发展脉络 2024-2025 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>发展脉络（二）：2024–2025，开源、高频与双系统</h2>
+                <table>
+                    <thead>
+                        <tr><th>年份</th><th>工作</th><th>机构</th><th>关键贡献</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>2024</td><td>OpenVLA</td><td>斯坦福 / Berkeley 等</td><td><strong>7B 开源 VLA</strong>：Llama-2 + SigLIP/DINOv2 双视觉编码融合，OXE 约 97 万 episodes 预训练；单张 24GB 卡可 LoRA（QLoRA，即 4bit 量化基座 + LoRA）微调，成为社区基线</td></tr>
+                        <tr><td>2024</td><td>Octo</td><td>Berkeley 等</td><td>轻量开源通用策略（27M/93M）：Transformer 骨干 + <strong>扩散动作头</strong>，跨本体，可快速微调到新机器人</td></tr>
+                        <tr><td>2024</td><td>π0</td><td>Physical Intelligence</td><td>PaliGemma <strong>3B</strong> 骨干 + <strong>0.3B</strong> flow matching action expert（总 <strong>3.3B</strong>），输出 <strong>50 Hz 连续动作块</strong>（$H=50$，10 步去噪）；约 10k 小时自有数据 + OXE，7 种本体、68 项任务；叠衣等长程灵巧任务出圈</td></tr>
+                        <tr><td>2024</td><td>RDT-1B</td><td>清华</td><td>1B 参数双臂扩散基础模型，多模态输入统一动作空间</td></tr>
+                        <tr><td>2025</td><td>π0-FAST</td><td>Physical Intelligence</td><td><strong>FAST tokenizer</strong>：对动作块做 DCT（离散余弦变换）+ 字节级 BPE（字节对编码）压缩成离散 token，自回归训练比 flow matching 快约 5 倍，兼顾离散与连续两派优点</td></tr>
+                        <tr><td>2025</td><td>π0.5</td><td>Physical Intelligence</td><td>主打<strong>开放世界泛化</strong>（没见过的家庭环境打扫）：异构数据共训（真机 + 网络图文 + 多本体），推理时“先出高层子任务再出低层动作”的分层结构</td></tr>
+                        <tr><td>2025</td><td>GR00T N1 / N1.5</td><td>NVIDIA</td><td>人形机器人基础模型：<strong>2.2B 参数（VLM 1.34B）</strong>，<strong>System 2（VLM）+ System 1（扩散 Transformer）双系统</strong>（慢 VLM 出子目标、快策略出动作，第 9 页展开）；16 步动作块、4 步去噪，L40 上 63.9 ms/块；“数据金字塔”——真机数据 + 人类视频 + 合成/仿真数据（约 8.4k 小时 + 30 万仿真轨迹）</td></tr>
+                        <tr><td>2025</td><td>Helix</td><td>Figure</td><td><strong>7B VLM 以 7–9 Hz 输出 latent（连续隐特征）向量</strong>，指挥 <strong>80M 视觉运动策略（直接由图像出电机指令的小网络）以 200 Hz 控制整个上身</strong>（手指/手腕/躯干）；首次展示全尺寸人形双机协作搬运；约数百小时遥操作数据训练</td></tr>
+                        <tr><td>2025</td><td>Gemini Robotics / -ER</td><td>Google DeepMind</td><td>基于 Gemini 2.0 的 VLA 与独立的<strong>具身推理</strong>（Embodied Reasoning）模型，强调思维链 + 空间推理</td></tr>
+                        <tr><td>2025</td><td>GO-1</td><td>智元机器人</td><td>ViLLA 架构（VLM + latent action 桥接），在 AgiBot World 百万级轨迹上预训练，面向商用人形/双臂本体</td></tr>
+                        <tr><td>2025</td><td>RoboBrain / RoboOS 类</td><td>BAAI 等</td><td>不直接出动作的“机器人大脑”：统一感知、空间推理、规划接口，作为多本体策略的上层（大脑-小脑分工的软件形态）</td></tr>
+                    </tbody>
+                </table>
+                <p>趋势三连：<strong>开源化</strong>（OpenVLA/Octo）→ <strong>高频连续动作</strong>（π0/Helix）→ <strong>双系统与人形落地</strong>（GR00T/Helix/GO-1）。</p>
+            </div>
+        </section>
+
+        <!-- Slide 5: 动作表示三条路线 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>核心设计选择：动作表示的三条路线</h2>
+                <figure class="concept-figure">
+                <img src="./images/8-action-representations.svg" alt="动作表示三列对比：离散 token 把每维动作量化成 256 个 bin，交叉熵逐 token 自回归，1 到 10 Hz、精度中、延迟高，代表 RT-1、RT-2、OpenVLA；连续扩散或 flow 头并行去噪整块动作，30 到 50 Hz、精度高、约 10 步延迟，代表 Diffusion Policy、π0；FAST 用 DCT 加 BPE 把动作块压成十余个 token，10 到 30 Hz、精度中高、延迟中低，代表 π0-FAST。" loading="lazy">
+                <figcaption><span class="fig-tag">图 8-1</span>三列分别画出数轴量化、去噪曲线与方波→DCT→短 token 流水线，下方四行给出频率、精度、延迟与代表模型。动作表示的差别最终落在两件事上：一次推理覆盖多长的时间块、一个块需要多少次串行解码。要 30–50 Hz 的连续控制，逐维自回归不可行，必须用生成式动作头或压缩 token。</figcaption>
+                </figure>
+                <table>
+                    <thead>
+                        <tr><th>维度</th><th>① 离散 token</th><th>② 连续回归 + 生成头</th><th>③ 压缩 tokenizer（FAST）</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>原理</td><td>每维动作量化成 bin（RT-1 用 256 bin），并入 LLM 词表，交叉熵逐 token 预测</td><td>骨干出条件特征，扩散 / flow matching action expert（动作专家，专门生成动作的小网络）去噪生成连续动作块</td><td>对整段动作块做 DCT（离散余弦变换）+ 字节 BPE（字节对编码，无损压缩），压成少量离散 token，自回归预测后再解码</td></tr>
+                        <tr><td>控制频率</td><td>低（3–10 Hz，逐 token 解码）</td><td><strong>高（50 Hz 连续块）</strong></td><td>中到高（块级预测）</td></tr>
+                        <tr><td>精度</td><td>受 bin 分辨率限制（256 bin 在 $[-1,1]$ 上 bin 宽 $2/255\approx0.0078$，最大舍入误差 $0.0039$）</td><td><strong>高</strong>，连续值无量化损失</td><td>DCT 保留主频，精度接近连续</td></tr>
+                        <tr><td>推理延迟</td><td>动作维度 × 块长个 token 逐个解码，慢</td><td>约 10 步去噪，可并行解码整块</td><td>token 数少（约压缩一个数量级），自回归但快</td></tr>
+                        <tr><td>训练稳定性</td><td><strong>最稳</strong>：就是语言模型交叉熵，可直接复用 VLM 训练栈</td><td>需额外噪声调度/步数超参，略难调</td><td>稳定，且比 flow matching 训练快约 5 倍（π0-FAST 报告）</td></tr>
+                        <tr><td>代表模型</td><td>RT-1、RT-2、OpenVLA</td><td>Octo、π0、GR00T N1、RDT</td><td>π0-FAST</td></tr>
+                    </tbody>
+                </table>
+                <ul>
+                    <li>离散派的深层动机：动作成为词表的一部分后，<strong>“说话”和“动手”共享同一个自回归目标</strong>，VLM 的知识无需改架构就能流入动作（RT-2 的语义泛化正源于此）。</li>
+                    <li>连续派的深层动机：灵巧操作需要 <strong>50 Hz 以上的高频精细指令</strong>，token 化的分辨率与解码速度都不够。</li>
+                    <li>FAST 是两派的调和：保留自回归 + 交叉熵的训练范式，同时解决高频动作的 token 爆炸。</li>
+                </ul>
+                <p>三条路线的频率上限可以直接对照代表模型：RT-1 3 Hz、OpenVLA 约 6 Hz、π0 50 Hz、Helix 快系统 200 Hz。差距不是“模型优不优”，而是<strong>一次推理要串行解码多少 token</strong>——这条线决定了架构选择。</p>
+            </div>
+        </section>
+
+        <!-- Slide 6: 动作离散化的 token 预算 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>动作离散化：256 bin、token 预算与单步延迟</h2>
+                <p>离散动作派的全部工程问题可以压缩成一句话：<strong>把连续动作切成 256 个格子，然后让语言模型逐个格子地“说”出来</strong>。RT-1、RT-2、OpenVLA 都采用这套配方；区别只在词表大小、动作维数与是否共享语言词表。下面用 7 维单臂动作做一次完整的预算。</p>
+                <div class="eq-block"><span class="eq-label">式 8-1 · 每维均匀量化</span>
+                    $$ q_i=\left\lfloor\frac{a_i-a_{\min}}{\Delta}+\tfrac12\right\rfloor,\qquad \Delta=\frac{a_{\max}-a_{\min}}{K-1} $$
+                </div>
+                <p>这里 $q_i$ 是量化后的整数 bin 索引，不是关节角 $q$。取动作归一化到 $[-1,1]$、$K=256$，则 bin 宽 $\Delta=2/255\approx0.00784$，最大舍入误差是半个 bin，即 $0.00392$，占全量程的 $0.196\%$。注意“0.008 的量化误差”说的是 bin 宽，不是最大误差；写论文时两者不能混用。</p>
+                <div class="eq-block"><span class="eq-label">式 8-2 · 逐 token 交叉熵</span>
+                    $$ \mathcal{L}_{\mathrm{CE}}=-\sum_{t=1}^{H}\sum_{i=1}^{d}\log p_\theta\big(q_{t,i}\mid q_{1:t-1},o_t,\ell\big) $$
+                </div>
+                <p>其中 $H$ 是动作块长度，$d$ 是动作维数，$o_t$ 是观测，$\ell$ 是语言指令。$q_{1:t-1}$ 表示按“时间优先、维度其次”展平后的前缀。RT-1 实际输出 11 维（7 臂 + 3 底盘 + 1 模式），每维 1 个 token，单步就是 11 个 token；本节用 7 维便于换算。</p>
+                <div class="eq-block"><span class="eq-label">式 8-3 · 自回归单步延迟</span>
+                    $$ T_{\mathrm{step}}=d\,t_{\mathrm{tok}}+t_{\mathrm{prefill}},\qquad f_{\mathrm{step}}=1/T_{\mathrm{step}} $$
+                </div>
+                <p>其中 $t_{\mathrm{tok}}$ 是单 token 解码耗时、$t_{\mathrm{prefill}}$ 是视觉与指令前缀的一次性编码耗时；本页按 RTX 4090 量级取 $t_{\mathrm{tok}}=5$ ms、$t_{\mathrm{prefill}}=45$ ms。这是为算清 token 预算取的乐观值：真实 OpenVLA 单步约 150–200 ms（第 14 页），RT-1 约 300 ms/步（第 19 页），差额来自更大的视觉前缀与 KV cache（键值缓存，详见本页末）开销；所以 6 Hz 低于下表按 $5$ ms/token 估出的 12.5 Hz，两者不矛盾。</p>
+                <table>
+                    <thead><tr><th>量</th><th>代入</th><th>结果</th><th>校验</th></tr></thead>
+                    <tbody>
+                        <tr><td>单步 token 数</td><td>$d=7$，每维 1 token</td><td>7</td><td>与动作维数一致</td></tr>
+                        <tr><td>纯解码延迟</td><td>$7\times5\ \mathrm{ms}$</td><td>$35\ \mathrm{ms}$</td><td>28.6 Hz 上限</td></tr>
+                        <tr><td>端到端单步</td><td>$35+45\ \mathrm{ms}$（prefill）</td><td>$80\ \mathrm{ms}$</td><td>12.5 Hz</td></tr>
+                        <tr><td>1 s 块 @ 10 Hz</td><td>$7\times10\times5+45$</td><td>$395\ \mathrm{ms}$</td><td>小于 1 s，可跟上</td></tr>
+                        <tr><td>1 s 块 @ 50 Hz</td><td>$7\times50\times5+45$</td><td>$1795\ \mathrm{ms}$</td><td>大于 1 s，跟不上</td></tr>
+                    </tbody>
+                </table>
+                <p>表里最关键的是最后一行：<strong>控制频率翻 5 倍，token 数也翻 5 倍，而每个 token 的解码时间不变</strong>。50 Hz、1 s 块在 7 维动作上需要 350 个 token，5 ms/token 就是 1.75 s，已经超过块本身的时长。这正是逐 token 策略只能跑个位数 Hz、而灵巧操作要另找生成式动作头的原因。</p>
+                <p>块长 $H$ 还给出了一个硬约束：若块覆盖 $H/f_{\mathrm{ctrl}}$ 秒，推理必须在同样时间内完成，即 $H\ge f_{\mathrm{ctrl}}T_{\mathrm{infer}}$。$f_{\mathrm{ctrl}}=50\ \mathrm{Hz}$、$T_{\mathrm{infer}}=0.4\ \mathrm{s}$ 时 $H\ge20$；再留 50% 余量就是 30 步。块太短会“断粮”，块太长则开环执行期间无法纠错，工程上常见 0.5–1 s。</p>
+                <p class="warning"><strong>三个常见误算</strong>：① 只算解码不算 prefill——视觉 token 的 prefill 往往比 7 个动作 token 的解码更贵；② 把 256 bin 当成 256 个动作维度的 token——bin 是每个维度内部的分辨率，不是序列长度；③ 用 GPU 峰值算力估算延迟——真实瓶颈常是显存带宽、KV cache（缓存注意力键值，避免每步重算）与批处理调度。</p>
+            </div>
+        </section>
+
+        <!-- Slide 7: FAST 与 flow matching -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>FAST 与 flow matching：两条把动作块变短的路线</h2>
+                <p>离散派的死结是“每秒几百个 token”。两条主流解法：<strong>FAST 把动作块压成少量 token，继续自回归</strong>；<strong>flow matching 干脆不逐 token，直接并行生成整块连续动作</strong>。前者改的是表示，后者改的是生成方式。</p>
+                <h3>FAST：DCT + 量化 + BPE</h3>
+                <div class="eq-block"><span class="eq-label">式 8-4 · 一维 DCT-II</span>
+                    $$ c_k=\alpha_k\sum_{n=0}^{N-1}a_n\cos\!\left(\frac{\pi k(2n+1)}{2N}\right) $$
+                </div>
+                <p>式 8-4 是 DCT-II 的定义式（固定的正交变换，不含可学参数）；其中 $N$ 为块长，$\alpha_0=\sqrt{1/N}$、$\alpha_k=\sqrt{2/N}$（$k&gt;0$）为归一化系数。对每个动作维度单独做 DCT，只保留低频系数；再用“缩放 + 四舍五入”量化（FAST 默认缩放 10），大多数高频系数变成 0；最后按“先低频、后高频、维度交错”展平，用 BPE（词表 1024）做无损压缩。整条链路可逆：BPE 解码 → 逆 DCT → 连续动作。</p>
+                <div class="eq-block"><span class="eq-label">式 8-5 · 压缩比</span>
+                    $$ r=\frac{Hd}{N_{\mathrm{tok}}},\qquad N_{\mathrm{tok}}\approx 30\text{--}60\ \text{（1 s、50 Hz、7 维）} $$
+                </div>
+                <p>30–60 是 FAST 论文报告的典型量级；压缩比随轨迹平滑度变化，平滑轨迹可到 12–30×。</p>
+                <table>
+                    <thead><tr><th>表示</th><th>1 s 动作块的 token 数</th><th>压缩比</th><th>解码时间 @5 ms/token</th><th>训练</th></tr></thead>
+                    <tbody>
+                        <tr><td>逐维 256 bin</td><td>$50\times7=350$</td><td>1×</td><td>1.75 s</td><td>纯交叉熵，最稳</td></tr>
+                        <tr><td>FAST（典型）</td><td>30–60</td><td>6–12×</td><td>0.15–0.30 s</td><td>纯交叉熵，比 flow 快约 5×</td></tr>
+                        <tr><td>FAST（平滑轨迹）</td><td>约 12–30</td><td>12–30×</td><td>0.06–0.15 s</td><td>同上；高压缩依赖轨迹平滑</td></tr>
+                    </tbody>
+                </table>
+                <p>FAST 论文报告在多种真机任务上约 10× 的压缩、最高 30×；π0-FAST 与 flow matching 版 π0 性能相当，训练速度快约 5 倍。代价是 DCT 量化有损：系数舍入越狠，压缩比越高，但快速换向、接触突变处的高频细节先被丢掉——<strong>压缩比不是越高越好，要看任务的动作带宽</strong>。</p>
+                <h3>Flow matching：学一个速度场，把噪声推到动作</h3>
+                <p>先声明记号：与第 7 章式 7-17 相反，本节按 flow matching 的常用约定取 $x_0$ 为噪声、$x_1$ 为真实动作块，路径从噪声走向数据。</p>
+                <div class="eq-block"><span class="eq-label">式 8-6 · 线性插值路径与目标速度</span>
+                    $$ x_t=(1-t)x_0+t x_1,\qquad u_t=x_1-x_0,\qquad t\in[0,1] $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 8-7 · 条件 flow matching 损失</span>
+                    $$ \mathcal{L}=\mathbb{E}_{t,x_0,x_1}\left\|v_\theta(x_t,t)-u_t\right\|^{2} $$
+                </div>
+                <p>这里 $x_0$ 是噪声，$x_1$ 是真实动作块，$x_t$ 是两者之间的直线插值；网络 $v_\theta$ 回归从 $x_0$ 指向 $x_1$ 的速度。训练目标就是<strong>让预测速度与直线路径的切向量一致</strong>，不需要扩散模型里的噪声调度推导。</p>
+                <div class="eq-block"><span class="eq-label">式 8-8 · 采样 ODE 与 Euler 离散</span>
+                    $$ \frac{dx_t}{dt}=v_\theta(x_t,t),\qquad x_{t+\Delta t}=x_t+v_\theta(x_t,t)\,\Delta t $$
+                </div>
+                <p>推理从 $x_0\sim\mathcal{N}(0,I)$ 出发，沿 ODE 积分到 $t=1$。π0 用约 10 步、GR00T N1 用 4 步；步数越少越像“一步蒸馏”，但动作分布多峰时容易平均掉细节。10 步、每步约 7 ms（π0 报告整前向约 100 ms，扣掉观测编码后去噪约 70 ms，即 $70/10=7$ ms）时，一块 1 s 动作约 70 ms；含编码约 100 ms，与第 19 页对比表的 70–100 ms 一致。相比逐 token 的 1.75 s，这就是 50 Hz 灵巧操作能成立的原因。</p>
+                <p class="warning"><strong>不要把 flow matching 当成“更快的扩散”就完事</strong>：它的训练目标、采样路径与步数预算都不同；真正决定上机频率的是“一次生成多长的块”与“块内执行时是否闭环”，而不是单次前向的毫秒数。</p>
+            </div>
+        </section>
+
+        <!-- Slide 8: 双系统架构 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>双系统架构：System 2（慢）+ System 1（快）</h2>
+                <figure class="concept-figure">
+                <img src="./images/8-vla-dual-system.svg" alt="VLA 双系统数据流：感知以 30 到 60 Hz 输出多视角 RGB 与 SigLIP、DINOv2 冻结特征；System 2 的 3 到 7B VLM 以 2 到 10 Hz 输出子目标或 latent 向量；System 1 的 80M 到 3B 视觉运动策略以 50 到 200 Hz 把 latent 与本体状态变成动作块；机器人以 1 kHz 伺服闭环执行，本体状态与执行反馈经虚线回流到快系统。底部列出延迟预算、安全兜底、分别迭代三条分层理由。" loading="lazy">
+                <figcaption><span class="fig-tag">图 8-2</span>左端感知给出多视角 RGB 与冻结的视觉特征，System 2 以个位数频率把语言和场景压成 latent，System 1 以 50–200 Hz 把 latent 与本体状态变成动作块，最后由 1 kHz 伺服执行。虚线是本体状态与执行反馈的回流。<strong>两个数量级差正是分层的理由</strong>：7B 模型一次前向的百毫秒级延迟，靠快系统几十次闭环补上；接口用 latent 而非自然语言，是为了保留连续信息、避免二次解析。</figcaption>
+                </figure>
+                <pre><code class="language-text">   “把桌上的杯子放进水槽”
+            │
+            ▼
+ ┌─────────────────────────────┐   System 2（慢系统，1–10 Hz）
+ │   VLM / VLA 骨干（3B–7B）    │   语义理解、场景推理、子目标生成
+ └──────────────┬──────────────┘
+                │  接口：latent 向量（Helix/GR00T）或 动作块/子任务文本（π0.5）
+                ▼
+ ┌─────────────────────────────┐   System 1（快系统，50–500 Hz）
+ │  视觉运动策略（80M–1B 级）    │   高频闭环控制：手指/手腕/躯干
+ │  扩散 Transformer / flow     │   直接消化相机流 + 本体状态
+ └──────────────┬──────────────┘
+                ▼
+        关节力矩 / 位置指令 ──▶ 电机（EtherCAT 实时工业总线，1 kHz 底层伺服）</code></pre>
+                <ul>
+                    <li><strong>为什么是工程主流</strong>：① <strong>延迟预算</strong>——7B VLM 单次前向约 150 ms（下一页面板按 4090 实测给出 150–400 ms 档），是 200 Hz 回路 5 ms 周期的 30 倍，物理上不可能进 200 Hz 回路，但小策略可以；② <strong>安全</strong>——快系统独立闭环，慢系统卡住时机器人不会失控（见 <a href="13-deployment-safety.html">13 · 部署与安全</a>）；③ <strong>可分别迭代</strong>——语义能力与运动能力解耦，换 VLM 不用重训控制。</li>
+                </ul>
+                <table>
+                    <thead>
+                        <tr><th>维度</th><th>Figure Helix</th><th>NVIDIA GR00T N1</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>System 2</td><td>7B VLM，7–9 Hz，输出 latent 向量</td><td>VLM（Eagle-2 系），输出视觉-语言特征</td></tr>
+                        <tr><td>System 1</td><td>80M 视觉运动 Transformer，200 Hz，控制全上身（手指+手腕+躯干）</td><td>2.2B 总参数（VLM 1.34B）+ DiT（扩散 Transformer），16 步动作块、4 步去噪，L40 上 63.9 ms/块</td></tr>
+                        <tr><td>接口</td><td><strong>latent 向量</strong>（端到端共训，非人类可读）</td><td>特征条件注入扩散头</td></tr>
+                        <tr><td>训练</td><td>约数百小时人形遥操作数据，S1 先训、S2 后接入共训</td><td>数据金字塔：真机 + 人类视频 + 合成数据（呼应 <a href="11-data-teleoperation.html">11 · 数据采集与遥操作</a>、<a href="12-world-models.html">12 · 世界模型</a>）</td></tr>
+                        <tr><td>亮点</td><td>双机器人协作（一递一接），全上身 200 Hz</td><td>开源开放权重，面向人形生态</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Slide 9: 双系统延迟预算 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>双系统延迟预算：1 kHz 伺服、200 Hz 快策略与 5 Hz VLM</h2>
+                <p>“双系统”不是架构口味，而是<strong>延迟算术的必然结果</strong>。把感知、慢推理、快策略与伺服排成一条时间线，每个环节的频率都由它的单次延迟决定。</p>
+                <div class="eq-block"><span class="eq-label">式 8-9 · 单圈延迟预算</span>
+                    $$ T_{\mathrm{loop}}=T_{\mathrm{sense}}+T_{\mathrm{infer}}+T_{\mathrm{comm}}+T_{\mathrm{act}}\le \frac{1}{f_{\mathrm{ctrl}}} $$
+                </div>
+                <table>
+                    <thead><tr><th>环节</th><th>典型频率</th><th>周期</th><th>单次延迟（典型 / P99；P99 = 99% 分位延迟）</th><th>说明</th></tr></thead>
+                    <tbody>
+                        <tr><td>相机 + ISP（图像信号处理）</td><td>30–60 Hz</td><td>16.7–33.3 ms</td><td>8–20 / 30 ms</td><td>曝光、去马赛克、传输；30 Hz 时一帧就占 33 ms</td></tr>
+                        <tr><td>System 2（7B VLM）</td><td>2–10 Hz</td><td>100–500 ms</td><td>150–400 / 600 ms</td><td>RTX 4090 bf16 约 6 Hz；Orin 上 2–5 Hz</td></tr>
+                        <tr><td>System 1（80M–1B）</td><td>50–200 Hz</td><td>5–20 ms</td><td>2–10 / 20 ms</td><td>Helix S1 为 80M、200 Hz；GR00T N1 块推理 63.9 ms</td></tr>
+                        <tr><td>伺服 / 总线</td><td>1 kHz</td><td>1 ms</td><td>0.5–1 / 2 ms</td><td>EtherCAT 周期；力矩环、编码器采样</td></tr>
+                    </tbody>
+                </table>
+                <p>做两次具体预算。50 Hz 回路周期 20 ms：相机 8 ms + ISP 4 ms + 快策略 3 ms + 通信 1 ms + 伺服 1 ms = 17 ms，只剩 3 ms 余量，P99 一抖就超。200 Hz 回路周期 5 ms：相机 8 ms 单独就超预算——<strong>所以 200 Hz 回路根本不能等新图像</strong>，它只能吃“最新一帧 + 本体状态”，视觉更新仍是 30–60 Hz。</p>
+                <div class="eq-block"><span class="eq-label">式 8-10 · 动作块长度的下界</span>
+                    $$ H\ge f_{\mathrm{ctrl}}\left(T_{\mathrm{infer}}^{P99}+T_{\mathrm{margin}}\right) $$
+                </div>
+                <p>它由“块覆盖的时长 $H/f_{\mathrm{ctrl}}$ 必须不小于推理加余量”两边同乘 $f_{\mathrm{ctrl}}$ 直接得到。代入：50 Hz、$T_{\mathrm{infer}}^{P99}=120\ \mathrm{ms}$、留 40 ms 余量，则 $H\ge50\times(0.12+0.04)=8$；工程上取 16，块覆盖 0.32 s，推理占 0.12 s，剩余时间做重规划和异常处理。若只看均值 80 ms（同一 flow 头的量级，第 19 页给 70–100 ms）就把块长定为 $50\times0.08=4$，P99 一到就“断粮”，表现为机器人每隔几秒停顿一次。</p>
+                <table>
+                    <thead><tr><th>模型放进 200 Hz 回路？</th><th>单次延迟</th><th>最高频率</th><th>结论</th></tr></thead>
+                    <tbody>
+                        <tr><td>80M 快策略</td><td>3 ms</td><td>333 Hz</td><td>可以，但相机仍是 30–60 Hz</td></tr>
+                        <tr><td>7B VLM（4090）</td><td>150 ms</td><td>6.7 Hz</td><td>只能做慢系统</td></tr>
+                        <tr><td>55B VLM（RT-2）</td><td>500 ms</td><td>2 Hz</td><td>端到端频率被模型锁死</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>延迟预算要按 P99 做，不是按均值做</strong>。均值 100 ms、P99 300 ms 的系统，块长必须覆盖 300 ms；否则每 100 次推理就有 1 次停顿，在 50 Hz 控制下就是每 2 秒卡一次。部署前用目标硬件实测端到端 P99，包含图像传输、预处理、推理、后处理与总线。</p>
+            </div>
+        </section>
+
+        <!-- Slide 10: 跨本体泛化 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>跨本体泛化：一个模型驱动多种机器人</h2>
+                <table>
+                    <thead>
+                        <tr><th>手段</th><th>做法</th><th>代表</th><th>优缺点</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>Embodiment token</td><td>输入里加一个标识本体类型的特殊 token，让模型学会按本体切换行为</td><td>RT-X、Octo</td><td>简单；新本体仍需微调，token 不解决动作维度差异</td></tr>
+                        <tr><td>每本体独立 action head</td><td>共享骨干 + 每个本体一个动作解码头（不同维度/频率）</td><td>OpenVLA 微调惯例、多数跨本体 VLA</td><td>骨干知识共享、动作空间干净；头部数据必须充足</td></tr>
+                        <tr><td>形态归一化</td><td>关节位置/速度统一归一到 [−1,1] 并随数据集记录 mean/std；缺失维度置零 + mask</td><td>OXE 系工作通用做法</td><td>工程必备；不同本体的“1.0”物理含义不同，语义仍不对齐</td></tr>
+                        <tr><td>共享 latent 动作空间</td><td>学一个与本体无关的隐动作空间，再由本体专属解码器映射到真实动作</td><td>LAPA（latent pretraining）、GO-1 的 ViLLA、GR00T  dreams 类</td><td>可吸收<strong>无动作标注的人类视频</strong>；latent 语义不可控，需二段训练</td></tr>
+                    </tbody>
+                </table>
+                <h3>正迁移与负迁移的实证观察</h3>
+                <ul>
+                    <li><strong>正迁移</strong>：同为 6/7-DoF（自由度）单臂 + 平行夹爪时最明显——RT-1-X/RT-2-X 在未见本体上超过单本体基线；OpenVLA 的 LoRA 微调在数十到数百条示范上即可适配新任务，数据量比从零训练低 1–2 个数量级。</li>
+                    <li><strong>负迁移</strong>：动作维度不同（夹爪 vs 灵巧手）、控制频率悬殊（OXE 内 3–50 Hz 混杂）、坐标系约定不一致（绝对位姿 vs 增量）时，不做对齐直接共训会互相拖累，个别子集上低于单本体训练；OXE 的 22 种本体里，动作维度从 4 到 20+ 不等。</li>
+                    <li><strong>经验法则</strong>：预训练要“广”（吸收语义与视觉常识），动作对齐要“严”（head 分开、统计量分开）；跨本体收益 ≈ 本体相似度 × 数据对齐质量。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 11: 训练数据配方 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>训练数据配方：三阶段与数据金字塔</h2>
+                <p>后训练指在预训练模型上用高质量、目标本体的数据继续训练，把通用先验收敛到可部署策略；阶段 1 负责广度，阶段 2/3 负责质量与目标适配。</p>
+                <pre><code class="language-text">阶段 1 预训练（广度）          阶段 2 后训练（质量）        阶段 3 部署微调（目标）
+┌──────────────────────┐    ┌──────────────────────┐   ┌──────────────────────┐
+│ 网络图文（VLM 原始权重）│    │ 高质量任务数据          │   │ 目标本体 + 目标任务    │
+│ 大规模异构真机数据      │───▶│ （π0：约 10k 小时自采）  │──▶│ 少量遥操作示范         │
+│ （OXE 22 本体、约 97 万 episodes）│    │ 精标语言指令            │   │ （50–500 条 episode） │
+│ 人类/机器人视频         │    │ 目标本体的动作空间       │   │ LoRA 或全参微调       │
+└──────────────────────┘    └──────────────────────┘   └──────────────────────┘
+
+GR00T N1 的“数据金字塔”（按可得性排布）：
+      ▲  真机遥操作数据 —— 最少、最贵、动作标注最准（塔尖）
+     ▲▲  人类第一视角视频（Ego4D 类）—— 无动作标注，靠 latent 动作/视频预测吸收
+    ▲▲▲  合成与仿真数据（域随机化：随机光照/纹理/物理参数；世界模型生成）—— 量大、便宜，补塔底
+   ▲▲▲▲  网络图文 —— VLM 预训练已消化，提供语义底座（呼应 12 · 世界模型）</code></pre>
+                <h3>Scaling 的经验结论</h3>
+                <ul>
+                    <li><strong>任务多样性 &gt; 单纯数量</strong>：π0.5 的消融表明，加入<strong>异构来源</strong>（多本体、网页数据、口头指令的多层次标注）比在同一任务上堆更多 episodes 更能提升开放世界泛化；DROID 用 <strong>76k 条轨迹、564 个场景、86 项任务</strong>证明“场景多样性 &gt; 单一实验室深度采集”。</li>
+                    <li><strong>高质量真机数据边际收益仍高</strong>：预训练给的是“先验”，目标任务的成功率上限主要由阶段 2/3 的数据质量决定——采集规范（<a href="11-data-teleoperation.html">11 · 数据采集与遥操作</a>）直接决定模型上限。</li>
+                    <li><strong>配比是黑魔法但有共识</strong>：OXE 类数据做底、目标本体数据加权过采样（常见 2–10 倍）、防止被最大子集淹没；语言指令要多样化改写而不是每条一个模板。</li>
+                    <li><strong>合成数据</strong>：仿真渲染 + 域随机化可以补长尾场景，但接触物理失真使它更多用于<strong>视觉多样性</strong>而非<strong>动作精度</strong>（见 <a href="4-simulation-ros.html">4 · 仿真与 ROS</a>、<a href="12-world-models.html">12 · 世界模型</a>）。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 12: 微调实战 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>微调实战：LoRA / QLoRA 与关键超参</h2>
+                <p>LoRA 把每个 $d\times k$ 权重矩阵的更新写成 $\Delta W=BA$：$B$ 为 $d\times r$、$A$ 为 $r\times k$，乘出来才是 $d\times k$，可训参数只有 $r(d+k)$（热身 2 已算过）。下面用 PEFT（参数高效微调库）写 QLoRA 代码：<code>target_modules</code> 列出要挂低秩增量的线性层名，<code>modules_to_save</code> 列出不走 LoRA、必须整层训练并随 checkpoint 保存的模块（动作头）。</p>
+                <pre><code class="language-python"># 用 PEFT 对 OpenVLA（7B）做 QLoRA 微调的代码骨架
+import torch
+from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+from transformers import AutoModelForVision2Seq, BitsAndBytesConfig
+
+bnb = BitsAndBytesConfig(
+    load_in_4bit=True,                       # QLoRA：4bit 存基座
+    bnb_4bit_quant_type="nf4",               # 正态权重用 nf4，比 fp4 稳
+    bnb_4bit_compute_dtype=torch.bfloat16,   # 计算仍用 bf16
+)
+vla = AutoModelForVision2Seq.from_pretrained(
+    "openvla/openvla-7b",
+    quantization_config=bnb,
+    device_map="auto",        # 按显存自动把层分到可用 GPU
+    trust_remote_code=True,   # 必要：OpenVLA 的模型类不在 transformers 内置映射里
+    revision="a1b2c3d",       # 生产写死 commit hash（此处为占位）；示例可用 main
+)
+vla = prepare_model_for_kbit_training(vla)   # 4bit 训练必做：LayerNorm 转 fp32、开梯度检查点（重算换显存）
+
+# LoRA 的低秩增量是 ΔW = B A：A 形状 r×k（降维）、B 形状 d×r（升维），乘出来是 d×k。
+# 初始化 B = 0、A ~ N(0, σ²)，所以训练起步时 ΔW = 0，模型与基座完全一致。
+cfg = LoraConfig(
+    r=32,
+    lora_alpha=16,             # 缩放 = alpha/r = 16/32 = 0.5；调 r 时同步调 alpha
+    lora_dropout=0.05,
+    target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],  # 换模型先 print(vla) 确认层名
+    # 动作头不在 target_modules 里，必须整层可训，否则动作维度永远不动：
+    # 自带 action_head 的模型写 ["action_head"]；OpenVLA 复用 lm_head 时写 ["lm_head"]。
+    modules_to_save=["action_head"],
+)
+vla = get_peft_model(vla, cfg)
+vla.print_trainable_parameters()   # 只打注意力约 0.5%（3.36e7，见习题 4）；再加 MLP 的 gate/up/down
+# 三组矩阵（4→7 个矩阵），0.5%×7/4≈0.9%
+# 视觉骨干默认随 LoRA 冻结；数据少时【不要】解冻视觉塔，容易灾难性遗忘。</code></pre>
+                <p>显存账：全参 AdamW 每参数 $2+2+4+4=12$ 字节，7B 约 $7\times10^{9}\times12\approx84$ GB；LoRA $r=32$ 只训约 $3.36\times10^{7}$ 参数，权重+梯度+优化器状态约 $3.36\times10^{7}\times12\approx0.40$ GB，加 4bit 基座约 3.5–4 GB 与激活，24 GB 单卡够用（完整算式见本章习题 4）。</p>
+                <p><strong>关于 <code>trust_remote_code=True</code></strong>：必要性——OpenVLA 的模型类与处理器不在 transformers 内置映射里，不打开会直接报“does not recognize this architecture”；风险——它会在训练机上执行 HF 仓库里的 Python，等于信任仓库作者，必须锁定 <code>revision</code> 并在首次加载前审计 modeling 文件。</p>
+                <p>LoRA 只学低秩增量 $\Delta W=BA$（$B$ 为 $d\times r$、$A$ 为 $r\times k$），可训参数 $r(d+k)$ 而不是 $dk$；推理时把 $BA$ 加回原权重，所以不增加前向层数。$\alpha/r$ 是增量的等效缩放，调 $r$ 必须同步调 $\alpha$。动作头不在 <code>target_modules</code> 里，必须写进 <code>modules_to_save</code>；OpenVLA 的 7 维动作复用 <code>lm_head</code>，把上例的 <code>"action_head"</code> 换成 <code>"lm_head"</code>，并把动作 token 加进 tokenizer 后 resize embedding。</p>
+                <table>
+                    <thead>
+                        <tr><th>决策点</th><th>建议</th><th>理由</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>全参 vs LoRA</td><td>&lt;1000 episodes 用 LoRA/QLoRA；&gt;10k episodes 且有 8×A100 考虑全参</td><td>全参 7B 约 $7\times10^{9}\times12$ 字节 $\approx84$ GB；LoRA 约 0.4 GB 优化器状态 + 4bit 基座约 4 GB，24GB 单卡可行</td></tr>
+                        <tr><td>是否训 action head</td><td>本体与预训练不同 → <strong>必须训</strong>（新动作维度/统计量）</td><td>head 是本体知识的落点，冻住它等于没适配</td></tr>
+                        <tr><td>精度</td><td>bf16 训练；QLoRA 时 4bit 存储 + bf16 计算</td><td>fp16 在 VLA 上易溢出；bf16 是社区默认</td></tr>
+                        <tr><td>图像</td><td>224×224（OpenVLA 默认）；相机 1–3 路</td><td>更高分辨率显存平方级增长；腕部相机优先于增加顶部相机</td></tr>
+                        <tr><td>帧历史</td><td>1–2 帧起步</td><td>多数开源 VLA 未做长历史；需要速度信息时优先加入本体状态而非堆帧</td></tr>
+                        <tr><td>batch / lr / steps</td><td>batch 16–128（梯度累积）、LoRA lr 1e-4～2e-4（全参 1e-5～2e-5）、steps 按数据量 10k–100k</td><td>LoRA 参数量小，lr 比全参高一个量级</td></tr>
+                        <tr><td>视觉骨干</td><td>默认冻结；确认预训练域与目标域差异大（如全换成红外/深度图）再解冻最后几层</td><td>解冻全塔小数据下必然过拟合</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Slide 13: 推理成本与部署 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>推理成本与部署</h2>
+                <table>
+                    <thead>
+                        <tr><th>硬件</th><th>7B VLA（bf16）单次前向</th><th>7B（int4 量化）</th><th>能撑起的控制方案</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>RTX 4090（工作站）</td><td>150–200 ms，约 6 Hz；bf16 权重约 15 GB</td><td>约 50–80 ms；int4 权重约 4 GB</td><td>慢系统 5–10 Hz + 快系统本地 100 Hz+</td></tr>
+                        <tr><td>Jetson AGX Orin 64GB（机载）</td><td>300–500 ms，2–3 Hz</td><td>约 150–250 ms，4–6 Hz</td><td>必须双系统：VLA 低频出子目标，小策略高频执行</td></tr>
+                        <tr><td>云端 A100/H100（边缘-云协同）</td><td>快，但网络往返 50–200 ms 且抖动</td><td>—</td><td>只适合慢系统（规划级），高频回路绝不能依赖云</td></tr>
+                    </tbody>
+                </table>
+                <p>权重账：bf16 每参数 2 字节，7B 约 $7\times10^{9}\times2\approx14$ GB（含视觉编码器约 15 GB）；int4 每参数 0.5 字节，7B 约 3.5 GB（表中取约 4 GB）。延迟账：150 ms 对应 $1/0.15\approx6.7$ Hz，500 ms 对应 2 Hz。</p>
+                <p class="intro-block">数字均为<strong>量级估计</strong>：实际延迟取决于实现（KV cache、批处理、图像分辨率），部署前必须用目标硬件实测端到端 P99 延迟。</p>
+                <ul>
+                    <li><strong>量化</strong>：AWQ / GPTQ（两种训练后量化方法）的 int4 把 7B 权重从约 14GB 压到约 4GB，精度损失通常可接受；int8 更保守。动作输出对量化误差不如文本敏感（有 bin 冗余），但高频连续头要用 bf16 保住数值。</li>
+                    <li><strong>蒸馏成小策略</strong>：用大 VLA 离线生成大量（观测→动作）数据，蒸馏出 ACT/Diffusion Policy 级小模型上机——牺牲语言泛化换实时性，固定任务下常是最优解。</li>
+                    <li><strong>action chunk 缓存 + 异步推理</strong>：VLA 一次出 1 秒动作块，执行线程按控制频率插值消费；推理线程在后台生成下一块。块长要覆盖 P99 推理延迟，否则出现“断粮”停顿。</li>
+                    <li><strong>进程/机器分离</strong>：VLA（慢系统）与实时控制（快系统）跑在不同线程/进程甚至不同机器（NUC + Jetson），中间用共享内存或 DDS（分布式实时通信中间件）传 latent/动作块——这正是 <a href="4-simulation-ros.html">4 · 仿真与 ROS</a> 的节点划分在 VLA 时代的延续。</li>
+                    <li><strong>边缘-云协同的风险</strong>：断网 = 失能。安全策略必须假设云链路随时中断，机载保底（停手/回到安全位形），详见 <a href="13-deployment-safety.html">13 · 部署与安全</a>。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 14: 误差累积算例 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>误差累积算例：为什么 VLA 直接输出关节角会漂</h2>
+                <p>“VLA 直接输出 7 个关节角”听起来最端到端，实际是最脆弱的接口。原因不是网络不够大，而是<strong>绝对关节角把量化误差、标定误差与延迟误差全部串进了一条开环积分链</strong>。</p>
+                <div class="eq-block"><span class="eq-label">式 8-11 · 开环误差的均值与方差</span>
+                    $$ \mathbb{E}[e_N]=N b,\qquad \operatorname{Var}(e_N)=N\sigma^{2} $$
+                </div>
+                <p>这里 $e_N=\sum_{t=1}^{N}(b+\epsilon_t)$，$N$ 个独立噪声的方差相加即 $N\sigma^2$。每步有偏置 $b$ 与随机噪声 $\sigma$：偏差线性累积，噪声按 $\sqrt{N}$ 累积。别小看“每步零点几度”：本节取 $b=0.05^\circ$/步、$\sigma=0.2^\circ$/步（下表两行即按此代入），100 步偏差就是 $100\times0.05=5^\circ$。</p>
+                <div class="eq-block"><span class="eq-label">式 8-12 · 带反馈的 AR(1) 误差</span>
+                    $$ e_{t+1}=(1-K)e_t+b+\epsilon_t,\qquad \sigma_{\infty}^{2}=\frac{\sigma^{2}}{1-(1-K)^{2}} $$
+                </div>
+                <p>AR(1) 即一阶自回归：每步误差保留 $1-K$ 的残留。对两边取方差并令 $\operatorname{Var}(e_{t+1})=\operatorname{Var}(e_t)=\sigma_\infty^2$，得 $\sigma_\infty^2=(1-K)^2\sigma_\infty^2+\sigma^2$，解出上式。$K=0.5$ 时 $\sigma_\infty=1.15\sigma$，不再随步数增长。这就是“闭环重规划”与“开环执行动作块”的分水岭。</p>
+                <table>
+                    <thead><tr><th>量</th><th>代入</th><th>结果</th><th>校验</th></tr></thead>
+                    <tbody>
+                        <tr><td>关节量化误差</td><td>$180^\circ/255$</td><td>bin 宽 $0.706^\circ$，最大 $0.353^\circ$</td><td>7 维独立，按 RSS（平方和开根）合成</td></tr>
+                        <tr><td>20 步开环偏差</td><td>$20\times0.05^\circ$</td><td>$1.0^\circ$</td><td>线性累积</td></tr>
+                        <tr><td>20 步随机误差</td><td>$\sqrt{20}\times0.2^\circ$</td><td>$0.89^\circ$</td><td>$\sqrt{N}$ 累积</td></tr>
+                        <tr><td>20 步合成</td><td>$\sqrt{1.0^2+0.89^2}$</td><td>$1.34^\circ$</td><td>0.8 m 臂长约 18.7 mm</td></tr>
+                        <tr><td>100 步合成</td><td>$\sqrt{5^2+2^2}$</td><td>$5.39^\circ$</td><td>0.8 m 臂长约 75 mm</td></tr>
+                        <tr><td>100 ms 延迟</td><td>$0.2\ \mathrm{m/s}\times0.1\ \mathrm{s}$</td><td>20 mm</td><td>3 Hz 时 67 mm</td></tr>
+                        <tr><td>闭环稳态</td><td>$K=0.5,\ \sigma=2\ \mathrm{mm}$</td><td>2.3 mm</td><td>与步数无关</td></tr>
+                    </tbody>
+                </table>
+                <p>把数字读成一句话：<strong>开环 100 步、每步只有 0.05° 偏差，末端就能漂 7.5 cm；同样的误差在 10 Hz 闭环 + 2 mm 视觉修正下被压到 2–3 mm</strong>。而 VLA 的 3–6 Hz 推理意味着每步之间还有 160–330 ms 的延迟，物体以 0.2 m/s 移动时就是 3–7 cm 的滞后。</p>
+                <table>
+                    <thead><tr><th>动作空间</th><th>跨本体迁移</th><th>误差累积</th><th>典型用法</th></tr></thead>
+                    <tbody>
+                        <tr><td>绝对关节角</td><td>最差：依赖具体关节定义与零位</td><td>最差：开环积分，漂移无界</td><td>单本体、强本体反馈、短块</td></tr>
+                        <tr><td>增量关节角</td><td>较差：仍依赖关节顺序</td><td>中：增量误差仍累积</td><td>示教回放、短程调整</td></tr>
+                        <tr><td>绝对末端位姿</td><td>中：共享笛卡尔语义，但依赖基座标定</td><td>中：位姿误差可被视觉修正</td><td>单臂抓放、固定工位</td></tr>
+                        <tr><td>增量末端位姿 / 速度</td><td>最好：与本体解耦，VLM 预训练语义可迁移</td><td>低：闭环下误差有界</td><td>跨本体 VLA、动作块</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">结论：</span>VLA 该输出的是“末端增量 + 动作块”，不是“绝对关节角”。绝对关节角只在“单本体 + 高频本体反馈 + 短动作块”同时成立时才可用；跨本体、长程、接触任务一律用增量末端接口，把闭环留给 50–200 Hz 的快策略与 1 kHz 伺服。</p>
+            </div>
+        </section>
+
+        <!-- Slide 15: 高层规划路线 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>高层规划：端到端 VLA 之外的路线</h2>
+                <table>
+                    <thead>
+                        <tr><th>路线</th><th>机制</th><th>代表</th><th>优点</th><th>缺点</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>Affordance 打分（SayCan 式）</td><td>LLM 给候选技能打语言合理性分 × 价值函数打可行性分，选最高者顺序执行</td><td>SayCan（2022）</td><td>技能库可控可测，LLM 幻觉被 affordance 分过滤</td><td>能力上限 = 技能库上限；新任务要新技能</td></tr>
+                        <tr><td>Code-as-Policy</td><td>LLM 直接生成调用机器人 API（感知/运动原语）的 Python 代码执行</td><td>Code as Policies（Liang et al. 2023）</td><td>表达力强（循环/条件/组合）、可人工审查代码</td><td>API 设计成本高；生成代码的运行时安全需沙箱</td></tr>
+                        <tr><td>3D 价值图 + 传统规划</td><td>LLM 写代码构建体素 affordance/constraint 图，轨迹优化求解</td><td>VoxPoser（2023）</td><td>零样本、几何上可验证、失败可定位到图</td><td>依赖感知 API 精度；接触丰富任务不适用</td></tr>
+                        <tr><td>分层“VLM 子目标 + 技能执行”</td><td>VLM 输出下一子任务（文本/图像目标），低层策略条件执行</td><td>π0.5、Helix、GR00T、SayCan 后裔</td><td>延迟分层、语义与控制解耦、当前工程主流</td><td>接口带宽有限：文本/latent 传不了精细力信息</td></tr>
+                        <tr><td>端到端 VLA</td><td>图像+语言直接出动作，单模型一把梭</td><td>RT-2、OpenVLA</td><td>无接口损失、联合优化</td><td>推理慢、难审计、失败难归因（语义错还是控制错？）</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>取舍要点</strong>：任务越开放、越需要语义泛化 → 越靠端到端/分层 VLA；任务越固定、越需要可验证与安全 → 越靠“LLM 规划 + 传统执行”。工业落地目前几乎都选了<strong>分层</strong>：它把不可靠的部分（LLM 语义）隔离在低频、可兜底的层里。</p>
+            </div>
+        </section>
+
+        <!-- Slide 16: 已知局限 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>VLA 的已知局限清单</h2>
+                <ul>
+                    <li><strong>长程任务与失败恢复弱</strong>：几十步以上的任务里误差与状态偏移累积；抓取失败后自主重试、换策略的能力仍很初级——评测里“失败后卡死循环”是常态。</li>
+                    <li><strong>精确力控/接触丰富任务差</strong>：视觉主导 + 开环动作块，插孔、拧盖、布料等依赖力/触觉反馈的任务上，VLA 明显弱于专门的力控管线（见 <a href="9-manipulation.html">9 · 操作</a>）。</li>
+                    <li><strong>物理常识缺失与幻觉 affordance</strong>：会“自信地”抓不存在的物体、把不可抓的部位当抓取点——VLM 的幻觉直接变成危险动作。</li>
+                    <li><strong>对相机视角与本体变化敏感</strong>：机位移动几十毫米、换一个夹爪，成功率可能大幅下滑；“泛化”主要在语义维度，几何维度仍脆弱。</li>
+                    <li><strong>评测不可信</strong>：论文成功率多在<strong>受控物体集与固定机位</strong>下测得；SIMPLER 等仿真代理评测与真机结果存在系统性偏差。跨场景泛化的宣称，要用自己留出的<strong>新物体 / 新光照 / 新背景</strong>验证。</li>
+                    <li><strong>推理成本高</strong>：7B 级模型上机载算力只能跑个位数 Hz，逼出双系统/蒸馏等一整套工程（见本章“推理成本与部署”一页）。</li>
+                    <li><strong>数据版权与隐私</strong>：预训练用网络图文与人类视频，家庭场景采集涉及隐私；OXE 子集许可证各异，商用前必须逐项核查。</li>
+                </ul>
+                <p class="warning">看 VLA 论文的标准三问：<strong>成功率在什么物体集上测的？试验多少次？有没有留出集（held-out）结果？</strong>只有演示视频与“泛化案例展示”的工作，按未验证处理。</p>
+            </div>
+        </section>
+
+        <!-- Slide 17: 选型决策树 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>选型决策树</h2>
+                <pre><code class="language-text">任务是否固定、无需语言指令？
+ ├─ 是 ──▶ 能否写出可微/可仿真的奖励？
+ │         ├─ 能，且以运动/平衡为主 ──▶ RL（仿真并行 + 域随机化，第 6 章）
+ │         └─ 不能（接触丰富/精细操作）──▶ 能采到 ≥50 条示范？
+ │                ├─ 能 ──▶ ACT / Diffusion Policy（第 7 章，单卡可训）
+ │                └─ 不能 ──▶ 传统运动规划 + 力控（第 3、9 章）
+ └─ 否（需要语言泛化 / 开放场景 / 多任务）
+           ├─ 有目标本体的示范数据 + 单张 24GB 卡 ──▶ 微调开源 VLA
+           │        （OpenVLA LoRA / π0 类 + 自有数据，见本章“微调实战”一页）
+           ├─ 有 8 卡以上 + 数万条自有数据 ──▶ 全参微调或续训 VLA，
+           │        并搭双系统（VLM 慢系统 + 小策略快系统）
+           └─ 什么都没有 ──▶ 先建遥操作管线采数据（第 11 章），
+                    同时用分层规划（SayCan 式技能库）过渡</code></pre>
+                <ul>
+                    <li>决策树的每个分叉都对应<strong>可量化约束</strong>：奖励可写性、示范可得性、算力预算、延迟预算——没有“哪个更先进”的问题。</li>
+                    <li>“自研 VLA”只在两种情况下合理：自有数据达百万 episodes 量级，或本体/传感配置极其特殊导致开源模型完全不适配。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 18: 代表模型定量对比 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>代表模型定量对比：参数、频率、数据、成功率与延迟</h2>
+                <p class="intro-block">下表只给<strong>量级与区间</strong>，因为各论文的任务集、物体分布、试验次数与“成功率”定义都不同。把它当“数量级地图”，不要当排行榜。</p>
+                <table>
+                    <thead><tr><th>模型（年）</th><th>参数</th><th>动作头 / 控制频率</th><th>数据规模</th><th>成功率（论文口径）</th><th>延迟 / 备注</th></tr></thead>
+                    <tbody>
+                        <tr><td>RT-1（2022）</td><td>35M</td><td>离散 256 bin，3 Hz</td><td>130k episodes，700+ 任务，13 台，17 个月</td><td>已见任务 97%</td><td>约 300 ms/步；闭环最低配</td></tr>
+                        <tr><td>RT-2（2023）</td><td>55B / 12B</td><td>离散文本 token，1–5 Hz</td><td>RT-1 数据 + 网络图文</td><td>未见任务约 2×，涌现任务约 3×（相对 RT-1）</td><td>200–1000 ms；闭源</td></tr>
+                        <tr><td>OpenVLA（2024）</td><td>7B</td><td>离散 256 bin，约 6 Hz</td><td>970k episodes（OXE，22 本体）</td><td>BridgeData 平均 70.6%，比 RT-2-X 高 16.5 个百分点</td><td>4090 上 150–200 ms；bf16 约 15 GB</td></tr>
+                        <tr><td>π0（2024）</td><td>3.3B</td><td>flow matching，50 Hz</td><td>10k+ 小时，7 种本体、68 任务</td><td>任务相关；长程叠衣等演示领先</td><td>约 70–100 ms/1 s 块；10 步</td></tr>
+                        <tr><td>π0-FAST（2025）</td><td>3.3B</td><td>FAST token，50 Hz 等效</td><td>同 π0</td><td>与 flow 版 π0 相当</td><td>30–60 token/块；训练快约 5×</td></tr>
+                        <tr><td>GR00T N1（2025）</td><td>2.2B（VLM 1.34B）</td><td>DiT + flow，16 步块，约 120 Hz</td><td>8.4k 小时混合数据 + 30 万仿真轨迹</td><td>官方称较基线 +30%（任务相关）</td><td>L40 上 63.9 ms/16 动作；4 步去噪</td></tr>
+                        <tr><td>Helix（2025）</td><td>7B + 80M</td><td>S2 7–9 Hz latent；S1 200 Hz</td><td>约 500 小时人形遥操作</td><td>厂商演示，无同行评审统一口径</td><td>S2 111–143 ms；S1 5 ms</td></tr>
+                    </tbody>
+                </table>
+                <p>横向读这张表，能看到三条硬规律：</p>
+                <ul>
+                    <li><strong>参数跨度三个数量级</strong>：35M 的 RT-1 到 55B 的 RT-2，相差约 1570 倍；但 RT-1 的 97% 是在 700 个已见任务上，RT-2 的卖点是未见语义，二者不是同一道题。</li>
+                    <li><strong>控制频率与模型大小强反相关</strong>：3 Hz（35M）→ 6 Hz（7B）→ 50 Hz（3.3B + 专用动作头）→ 200 Hz（80M 快系统）。没有“又大又快”的端到端模型，只有“大模型低频 + 小模型高频”的系统。</li>
+                    <li><strong>数据规模从 13 万到 97 万 episodes</strong>：约 7.5 倍；而 π0 走的是“小时数 + 多本体 + 后训练”的路线，不能只用 episode 数比较。</li>
+                </ul>
+                <p class="warning"><strong>看 VLA 数字的标准三问</strong>：在什么物体集上测的？每个任务多少次试验？有没有 held-out 物体/场景？RT-1 的 97% 与 OpenVLA 的 70.6% 不可直接相减——前者是已见任务，后者是跨本体 BridgeData 平均。论文里的“2×/3×”通常是相对提升，不是绝对成功率。</p>
+            </div>
+        </section>
+
+        <!-- Slide 19: 自检清单 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。页码按本课件当前顺序（标题页算第 1 页），式号不变。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>用一句话说清动作表示三条路线，并各举一个代表与频率上限</td><td>第 6 页表</td><td>遮住表右两列，自己填 RT-1、π0、π0-FAST 的频率与延迟</td></tr>
+                        <tr><td>☐</td><td>由 $K=256$ 算出 bin 宽 0.00784 与最大舍入误差 0.00392，并指出“0.008 误差”错在哪</td><td>第 7 页 · 式 8-1</td><td>重读“bin 宽 vs 最大误差”一段，各写一句定义</td></tr>
+                        <tr><td>☐</td><td>算 7 维、50 Hz、1 s 动作块的 token 数与解码时间，并判断能否闭环</td><td>第 7 页 · 式 8-3 与表</td><td>用 5 ms/token 重算最后一行 1795 ms，再想 FAST 能省到多少</td></tr>
+                        <tr><td>☐</td><td>说出 FAST 的 DCT+量化+BPE 三步，并解释压缩比与动作带宽的权衡</td><td>第 8 页 · 式 8-4/8-5</td><td>重读“压缩比不是越高越好”一段，举一个换向动作的例子</td></tr>
+                        <tr><td>☐</td><td>写出 flow matching 的直线路径、回归目标与 Euler 更新，并说出它与 diffusion 的两点差别</td><td>第 8 页 · 式 8-6~8-8</td><td>对比该页两个小节的首段，各写“学什么、路径、步数”</td></tr>
+                        <tr><td>☐</td><td>解释双系统为什么是延迟预算的必然结果，并给出 S2/S1 的典型频率</td><td>第 10 页 · 式 8-9</td><td>重读“7B 单次前向数百 ms”那一条，算 1 s 能跑几次</td></tr>
+                        <tr><td>☐</td><td>用 P99 延迟算动作块长度下界，并说明为什么不能按均值算</td><td>第 10 页 · 式 8-10</td><td>把 $T_{\text{infer}}^{P99}=120$ ms 代进去重算 $H\ge8$</td></tr>
+                        <tr><td>☐</td><td>写出 LoRA 的 $\Delta W=BA$ 形状、$\alpha/r$ 缩放，并说出 <code>target_modules</code> 与 <code>modules_to_save</code> 各解决什么</td><td>第 13 页代码与表</td><td>先手算 rank 参数量，再逐行读代码注释，最后看该页“是否训 action head”一行</td></tr>
+                        <tr><td>☐</td><td>估 7B 模型 bf16 权重与全参 AdamW 的显存，并解释为什么 LoRA 能单卡跑</td><td>第 13 页表；第 14 页成本表</td><td>用“权重 2 + 梯度 2 + Adam 8 = 12 字节/参数”重算 80 GB</td></tr>
+                        <tr><td>☐</td><td>解释绝对关节角为什么漂，写出开环与 AR(1) 误差公式，并算出 100 步 5.39°</td><td>第 15 页 · 式 8-11/8-12</td><td>重算 $\sqrt{5^{2}+2^{2}}$ 与 0.8 m 臂长对应的 75 mm</td></tr>
+                        <tr><td>☐</td><td>说出跨本体泛化的 4 种对齐手段与两类负迁移来源</td><td>第 11 页表</td><td>按“输入 / 输出 / 统计量 / latent”四列各写一条</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 5 道题；做错 2 道以上，回到清单里对应的两条重读，不要直接翻答案。</p>
+            </div>
+        </section>
+
+        <!-- Slide 19: 自测题 + 结论 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自测</h2>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>Q1：为什么 RT-2 把动作写成文本 token 就能带来语义泛化？</h3>
+                        <div class="answer-section">
+                            <p>动作被离散化后并入 VLM 词表，与文本共享同一个自回归交叉熵目标，在图文数据与机器人数据上<strong>联合微调</strong>。于是互联网图文中学到的概念关联（“灭绝的动物”↔ 恐龙）保留在同一个参数空间里，推理时语言指令的语义激活能直接传播到动作 token 的预测分布上——模型无需见过“恐龙玩具”的示范，也能把它与“灭绝动物”这个概念对齐后输出抓取动作。本质是<strong>把机器人控制问题改写成了 VLM 已经擅长的条件文本生成问题</strong>。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>Q2：双系统架构的接口用 latent 向量而不是子目标文本，有什么好处和代价？</h3>
+                        <div class="answer-section">
+                            <p>好处：① latent 带宽远高于文本，能携带空间细节（物体精确位姿、抓取点偏好），避免文本描述的量化损失；② 端到端可微/可共训，快系统能引导慢系统学出“对控制有用”的表征（Helix 即如此）；③ 无自然语言解析歧义。代价：① 不可解释、不可人工审查，慢系统出错时难归因；② 两系统耦合，很难独立替换升级；③ 无法利用文本工具（人类纠正、LLM 重规划）介入中间层。工程折中：调试期用文本/结构化子目标，量产期切 latent 共训。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>Q3：为什么 π0 用 flow matching 而不是离散 token 输出动作？π0-FAST 又为什么回到离散？</h3>
+                        <div class="answer-section">
+                            <p>π0 要做叠衣这类 50 Hz 连续灵巧控制：离散 token 的 bin 分辨率不够、逐 token 自回归解码撑不起高频；flow matching 一次并行去噪（约 10 步）出整段连续动作块，精度高延迟低。π0-FAST 回到离散是为<strong>训练效率与生态统一</strong>：FAST（DCT+BPE）把动作块压成少量 token 后，训练就是纯交叉熵，比 flow matching 训练快约 5 倍，且与 VLM 的语言建模目标完全同构、便于与语言数据共训——说明“离散 vs 连续”不是信仰问题，而是延迟/精度/训练成本的权衡。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 4：7B 模型、hidden 4096、32 层，LoRA $r=32$ 只打 q/k/v/o 四个 $4096\times4096$ 矩阵，可训参数与显存各是多少？（7B 含视觉塔，语言骨干按 Llama-2 6.7B 计）</h3>
+                        <p>① 可训参数多少、占 6.7B 的百分之几？② 全参 AdamW（bf16 权重与梯度、fp32 一阶/二阶矩）的显存下界是多少，24 GB 单卡能否放下？③ LoRA 的权重、梯度与优化器状态约多少？</p>
+                        <div class="answer-section">
+                            <p>① 每个矩阵的可训参数是 $r(d+k)=32\times(4096+4096)=262{,}144$；4 个矩阵 $\times$ 32 层 $=128$ 个，共 $128\times262{,}144=33{,}554{,}432\approx3.36\times10^{7}$，占 $6.7\times10^{9}$ 的 $0.50\%$。② 每参数 $2+2+4+4=12$ 字节，$6.7\times10^{9}\times12=8.04\times10^{10}$ B $\approx80.4$ GB；24 GB 放不下，而且还没算激活。③ $3.36\times10^{7}\times12\approx4.03\times10^{8}$ B $\approx0.40$ GB；加上 4bit 基座约 3.5–4 GB 与激活，24 GB 卡可行——这就是第 13 页“LoRA 单卡可训、全参要 80 GB+”的算术来源。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5：LoRA 微调 loss 正常下降，但真机上动作头输出几乎恒定、抓取位置不随指令变化，先查什么？</h3>
+                        <p>① 先查配置里的哪两项？② 若 <code>target_modules</code> 只写 q_proj、v_proj 会怎样？③ 若把 $r$ 从 32 改成 64 而 <code>lora_alpha</code> 仍为 16，等效缩放怎么变、应该怎么办？</p>
+                        <div class="answer-section">
+                            <p>① 先查 <code>modules_to_save</code> 是否点名动作头（通用骨架写 <code>"action_head"</code>，OpenVLA 复用 <code>lm_head</code>），以及动作 token 是否加进 tokenizer 并 resize 了 embedding；再查动作反归一化统计量是否随 checkpoint 加载。动作头被冻结时 loss 仍会因语言/视觉 LoRA 下降，但动作分布不动。② 仍能训练，但 k/o 两个投影不更新，可训参数与表达力减半；对动作精度敏感的任务通常不够，且换模型时要先 <code>print(vla)</code> 确认层名。③ $\alpha/r$ 从 $16/32=0.5$ 变成 $16/64=0.25$，等效更新步长减半；应把 <code>lora_alpha</code> 同步调到 32 保持 0.5，而不是盲目加大学习率。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="conclusion"><span class="highlight">VLA 的本质是把“语义泛化”外包给互联网规模的预训练，把“实时控制”留给小策略与工程。</span>动手路径：先跑通 <a href="7-imitation-learning.html">7 · 模仿学习</a> 的小策略闭环，再在 OpenVLA/π0 类开源模型上用自有数据 LoRA 微调，最后按 <a href="13-deployment-safety.html">13 · 部署与安全</a> 把延迟与安全兜底做实。</p>
+            </div>
+        </section>
+
+        <!-- UI Elements -->
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

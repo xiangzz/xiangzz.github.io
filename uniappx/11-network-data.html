@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>网络请求与数据层 · uni-app x 跨平台 App 开发</title>
+    <link rel="icon" href="./icons/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="./css/theme.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <span class="eyebrow">CHAPTER 11 · NETWORK &amp; DATA</span>
+            <h1>网络请求与数据层</h1>
+            <p>uni.request · 请求封装 · 分页与竞态 · 上传下载 · WebSocket</p>
+            <strong>把“能请求”升级为“可维护的数据层”</strong>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>uni.request 的基本形状</h2>
+                <pre><code class="language-typescript">uni.request({
+  url: 'https://api.example.com/posts',
+  method: 'GET',
+  header: {
+    'Content-Type': 'application/json',
+    'Authorization': 'Bearer ' + token
+  } as UTSJSONObject,
+  data: { page: 1, size: 20 } as UTSJSONObject,
+  timeout: 10000,
+  success: (res) =&gt; {
+    console.log(res.statusCode, res.header, res.cookies)
+    console.log(res.data)
+  },
+  fail: (err) =&gt; {
+    console.log(err.errCode, err.errMsg)
+  }
+})</code></pre>
+                <ul>
+                    <li>默认 <code>method</code> 为 GET，默认 <code>dataType</code> 为 json，会自动解析响应。</li>
+                    <li>App 的 Android 端，<code>data</code> 只能是 <code>UTSJSONObject</code> 或字符串。</li>
+                    <li>返回的是 <code>RequestTask</code>，可用于取消请求；App 端不支持 Promise。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>先封装，再使用</h2>
+                <pre><code class="language-typescript">// api/request.uts
+const BASE_URL : string = 'https://api.example.com'
+
+export function request&lt;T&gt;(
+  path : string,
+  method : string,
+  data : UTSJSONObject | null
+) : Promise&lt;T&gt; {
+  return new Promise&lt;T&gt;((resolve, reject) =&gt; {
+    uni.request&lt;T&gt;({
+      url: BASE_URL + path,
+      method: method,
+      data: data,
+      header: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + getToken()
+      } as UTSJSONObject,
+      timeout: 10000,
+      success: (res) =&gt; {
+        if (res.statusCode == 200) {
+          resolve(res.data)
+        } else {
+          reject(new Error('HTTP ' + res.statusCode))
+        }
+      },
+      fail: (err) =&gt; {
+        reject(new Error(err.errMsg))
+      }
+    })
+  })
+}</code></pre>
+                <p class="callout">页面里不出现 <code>BASE_URL</code>、Token、状态码判断。这些属于数据层，不属于某个页面。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂请求怎么流动</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/request-layer.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/request-layer.svg" alt="页面调用 API 层，经 request 封装访问服务端，再以 Promise 返回数据"></a>
+                    <figcaption>页面 → API → request → 服务端，错误在封装层统一处理</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>请求向下、数据向上，页面只调用 API 层。</li><li>401、竞态、超时和错误码都在封装层统一处理。</li></ul></div>
+                
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>API 层：按业务分组</h2>
+                <div class="file-tree"><span class="dir">api/</span>
+├─ <span class="file">request.uts</span>      <span class="comment"># 基础请求、鉴权、错误</span>
+├─ <span class="file">post.uts</span>         <span class="comment"># 资讯相关接口</span>
+└─ <span class="file">user.uts</span>         <span class="comment"># 用户相关接口</span>
+<span class="dir">types/</span>
+└─ <span class="file">models.uts</span>       <span class="comment"># Post / User / PageResult</span></div>
+                <pre><code class="language-typescript">// api/post.uts
+import { request } from './request.uts'
+import { PageResult, Post } from '@/types/models.uts'
+
+export function fetchPosts(page : number, size : number) : Promise&lt;PageResult&lt;Post&gt;&gt; {
+  return request&lt;PageResult&lt;Post&gt;&gt;('/posts?page=' + page + '&amp;size=' + size, 'GET', null)
+}
+
+export function fetchPostDetail(id : string) : Promise&lt;Post&gt; {
+  return request&lt;Post&gt;('/posts/' + id, 'GET', null)
+}</code></pre>
+                <p>页面只调用 <code>fetchPosts</code>，不关心 URL 怎么拼。接口变更时只改一处。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>统一处理 HTTP 与业务错误</h2>
+                <pre><code class="language-typescript">type ApiResponse&lt;T&gt; = {
+  code : number;
+  message : string;
+  data : T
+}
+
+export function request&lt;T&gt;(...) : Promise&lt;T&gt; {
+  return new Promise&lt;T&gt;((resolve, reject) =&gt; {
+    uni.request&lt;ApiResponse&lt;T&gt;&gt;({
+      // ...
+      success: (res) =&gt; {
+        if (res.statusCode == 401) {
+          clearToken()
+          uni.reLaunch({ url: '/pages/login/login' })
+          reject(new Error('登录已过期'))
+          return
+        }
+        if (res.statusCode != 200) {
+          reject(new Error('网络错误 ' + res.statusCode))
+          return
+        }
+        if (res.data.code != 0) {
+          reject(new Error(res.data.message))
+          return
+        }
+        resolve(res.data.data)
+      }
+    })
+  })
+}</code></pre>
+                <p class="warning">HTTP 200 不等于业务成功。把 <code>code / message / data</code> 的约定固化在封装层，页面只处理成功值与用户提示。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>取消请求：离开页面就别再回来</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  let task : RequestTask | null = null
+
+  const load = () =&gt; {
+    task = uni.request({
+      url: 'https://api.example.com/feed',
+      success: (res) =&gt; {
+        if (res.statusCode == 200) {
+          // 更新列表
+        }
+      }
+    })
+  }
+
+  onUnload(() =&gt; {
+    task?.abort()
+    task = null
+  })
+&lt;/script&gt;</code></pre>
+                <ul>
+                    <li>封装成 Promise 后，原始 <code>RequestTask</code> 被隐藏；需要取消时，让封装返回 <code>{ promise, task }</code> 或在页面直接保留 task。</li>
+                    <li>详情页快速返回、搜索框连续输入，都是必须取消或忽略旧请求的场景。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>竞态：后发先至的响应</h2>
+                <pre><code class="language-typescript">let searchSeq : number = 0
+
+const search = async (keyword : string) : Promise&lt;void&gt; =&gt; {
+  const seq = ++searchSeq
+  const result = await request&lt;Array&lt;Post&gt;&gt;(
+    '/search?q=' + encodeURIComponent(keyword), 'GET', null
+  )
+
+  // 只有最后一次搜索的结果才允许写入
+  if (seq != searchSeq) return
+  list.value = result
+}</code></pre>
+                <p class="callout">用户输入 “uni”，先发出的 “u” 请求可能后返回。用递增序号或请求 ID 丢弃过期响应，比“相信网络顺序”可靠。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂请求竞态</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/race-condition.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/race-condition.svg" alt="后发请求先返回时，旧请求的响应必须被丢弃"></a>
+                    <figcaption>后发请求先返回时，丢弃过期响应</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>时间从上往下：B 先返回并渲染，A 后返回时按序号丢弃。</li><li>只接受最新序号，或者在离开页面时取消旧请求。</li></ul></div>
+                <p class="callout">只接受最新序号；离开页面时取消未完成的请求。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>分页：状态要闭环</h2>
+                <pre><code class="language-typescript">const list = ref&lt;Post[]&gt;([])
+const page = ref(1)
+const loading = ref(false)
+const finished = ref(false)
+
+const loadMore = async () : Promise&lt;void&gt; =&gt; {
+  if (loading.value || finished.value) return
+  loading.value = true
+  try {
+    const res = await fetchPosts(page.value, 20)
+    list.value = list.value.concat(res.items)
+    finished.value = res.items.length &lt; 20
+    page.value++
+  } catch (e) {
+    uni.showToast({ title: '加载失败', icon: 'none' })
+  } finally {
+    loading.value = false
+  }
+}
+
+onReachBottom(() =&gt; { loadMore() })</code></pre>
+                <p>三个状态各司其职：<code>loading</code> 防止重复请求，<code>finished</code> 阻止无效翻页，<code>page</code> 记录下一页。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>上传：选择图片 + 进度</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  const progress = ref(0)
+
+  const chooseAndUpload = () =&gt; {
+    uni.chooseImage({
+      count: 1,
+      sizeType: ['compressed'],
+      success: (pick) =&gt; {
+        const path = pick.tempFilePaths[0]
+        let task : UploadTask | null = null
+        task = uni.uploadFile({
+          url: 'https://api.example.com/upload',
+          filePath: path,
+          name: 'file',
+          formData: { scene: 'avatar' } as UTSJSONObject,
+          header: { 'Authorization': 'Bearer ' + getToken() } as UTSJSONObject,
+          success: (res) =&gt; {
+            console.log(res.statusCode, res.data)
+          },
+          complete: () =&gt; { task = null }
+        })
+        task?.onProgressUpdate((p) =&gt; {
+          progress.value = p.progress
+        })
+      }
+    })
+  }
+&lt;/script&gt;</code></pre>
+                <p class="warning">iOS 平台任务完成后会自动释放原生对象，建议在 <code>complete</code> 中把 Task 置空，避免后续调用报 “instance object does not exist”。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>下载：进度与临时路径</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  const progress = ref(0)
+  const localPath = ref('')
+
+  const download = () =&gt; {
+    const task = uni.downloadFile({
+      url: 'https://example.com/app-guide.pdf',
+      success: (res) =&gt; {
+        if (res.statusCode == 200) {
+          localPath.value = res.tempFilePath
+          uni.openDocument({ filePath: res.tempFilePath })
+        }
+      }
+    })
+
+    task.onProgressUpdate((p) =&gt; {
+      progress.value = p.progress
+    })
+  }
+&lt;/script&gt;</code></pre>
+                <ul>
+                    <li>默认下载到应用沙盒的 cache 目录，系统可能在空间不足时清理。</li>
+                    <li>需要长期保存时，用文件 API 复制到用户目录；需要在 App 外打开，使用 <code>uni.openDocument</code>。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>WebSocket：实时消息</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  type ChatMessage = { from : string; text : string }
+  const messages = ref&lt;ChatMessage[]&gt;([])
+  const connected = ref(false)
+  const socket = uni.connectSocket({ url: 'wss://api.example.com/ws' })
+
+  socket.onOpen(() =&gt; { connected.value = true })
+
+  socket.onMessage((res) =&gt; {
+    const msg = JSON.parse&lt;ChatMessage&gt;(res.data as string)
+    messages.value = messages.value.concat([msg])
+  })
+
+  socket.onClose(() =&gt; { connected.value = false })
+
+  const send = (text : string) =&gt; {
+    if (!connected.value) return
+    socket.send({ data: JSON.stringify({ from: 'me', text: text } as ChatMessage) })
+  }
+
+  onUnload(() =&gt; { socket.close({}) })
+&lt;/script&gt;</code></pre>
+                <p class="callout">多个连接时，务必通过 <code>SocketTask</code> 操作，而不是使用全局的 <code>uni.onSocketMessage</code> 等旧 API。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>Web 端联调提醒</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>浏览器</h4>
+                        <ul>
+                            <li>跨域请求需要服务端返回 CORS 头。</li>
+                            <li>可在浏览器 DevTools 的 Network 面板看请求与响应。</li>
+                            <li>HTTPS 页面不能请求 HTTP 接口（混合内容）。</li>
+                        </ul>
+                    </div>
+                    <div class="card accent">
+                        <h4>App</h4>
+                        <ul>
+                            <li>没有浏览器同源限制，但仍应使用 HTTPS。</li>
+                            <li>真机网络切换、弱网、后台挂起都会影响请求。</li>
+                            <li>原生层错误通过 <code>fail</code> 的 <code>errCode</code> / <code>errMsg</code> 返回。</li>
+                        </ul>
+                    </div>
+                </div>
+                <p class="conclusion">同一套接口封装，Web 先验证业务，真机再验证网络与权限。</p>
+            </div>
+        </section>
+
+                <section class="slide">
+            <div class="slide-content">
+                <h2>完整案例：带类型的请求层与分页</h2>
+                <p class="callout"><strong>目标</strong> 页面只调用 api/，请求层统一带 token、处理 401 与错误；分页状态闭环。</p>
+                <pre class="workshop"><code class="language-typescript">// utils/request.uts
+export function request&lt;T&gt;(path : string, query : string) : Promise&lt;T&gt; {
+  return new Promise&lt;T&gt;((resolve, reject) =&gt; {
+    uni.request({
+      url: BASE_URL + path + query,
+      method: 'GET',
+      header: { Authorization: 'Bearer ' + token.value },
+      success: (res) =&gt; {
+        if (res.statusCode == 401) {
+          logout()
+          reject(new Error('登录已过期'))
+          return
+        }
+        if (res.statusCode != 200) {
+          reject(new Error('HTTP ' + res.statusCode))
+          return
+        }
+        resolve(res.data as T)
+      },
+      fail: (err) =&gt; reject(new Error(err.errMsg))
+    })
+  })
+}
+
+// api/activity.uts
+export function fetchActivities(page : number, size : number) : Promise&lt;ActivityPage&gt; {
+  return request&lt;ActivityPage&gt;('/activities', '?page=' + page + '&amp;size=' + size)
+}
+
+// 页面
+const load = async (reset : boolean) =&gt; {
+  if (loading.value) return
+  loading.value = true
+  try {
+    const res = await fetchActivities(reset ? 1 : page.value, 10)
+    list.value = reset ? res.list : list.value.concat(res.list)
+    page.value = (reset ? 1 : page.value) + 1
+    hasMore.value = res.hasMore
+  } catch (e) {
+    errorText.value = '加载失败，请重试'
+  } finally {
+    loading.value = false
+    refreshing.value = false
+  }
+}</code></pre>
+                <p class="warning"><strong>验收</strong> 首屏、下拉刷新、触底加载都走同一个 load；401 清登录态并跳登录；失败显示错误态；不会重复请求。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>常见报错与修复</h2>
+                <table>
+                    <thead><tr><th>现象 / 报错</th><th>原因</th><th>修复</th></tr></thead>
+                    <tbody><tr><td><code>await uni.request 拿到 undefined</code></td><td>App 端返回的是 RequestTask，不是 Promise</td><td>用 success/fail 封装成 Promise</td></tr><tr><td><code>401 后连续跳多次登录页</code></td><td>并发请求都触发跳转</td><td>加 redirecting 标志位</td></tr><tr><td><code>列表出现旧数据覆盖新数据</code></td><td>请求竞态</td><td>用请求序号丢弃过期响应</td></tr><tr><td><code>返回数据字段对不上</code></td><td>泛型写了但没有校验结构</td><td>在接口层做字段校验或转换</td></tr><tr><td><code>请求一直 loading</code></td><td>异常分支没有复位状态</td><td>finally 统一复位 loading / refreshing</td></tr></tbody>
+                </table>
+                <p class="callout">先定位第一条错误和对应文件，不要从最后一行开始猜。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测：请求层</h2>
+                <div class="qa"><details><summary>1. 为什么页面不能直接拼 URL？</summary><p>换后端、加 token、统一错误处理都会散落在页面里，无法维护。</p></details><details><summary>2. 401 应该在哪里处理？</summary><p>请求层统一识别、清除登录态、跳登录页，并用标志位防止重复跳转。</p></details><details><summary>3. 分页要维护哪些状态？</summary><p>list、page、hasMore、loading、refreshing、error，各自独立更新。</p></details></div>
+                <p class="warning">先自己回答，再展开对照。答不出来就回到对应小节重看。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>安全与可维护性清单</h2>
+                <table>
+                    <thead><tr><th>项</th><th>做法</th></tr></thead>
+                    <tbody>
+                        <tr><td>传输</td><td>全站 HTTPS / WSS，不要把证书校验关掉</td></tr>
+                        <tr><td>令牌</td><td>请求头携带，不拼进 URL；过期统一跳登录</td></tr>
+                        <tr><td>密钥</td><td>App 端没有真正的秘密，三方密钥应由服务端代理</td></tr>
+                        <tr><td>日志</td><td>不要打印 Token、手机号、身份证等敏感字段</td></tr>
+                        <tr><td>输入</td><td>服务端必须再次校验，客户端校验只用于体验</td></tr>
+                        <tr><td>超时</td><td>所有请求设置合理 timeout，并给用户可重试入口</td></tr>
+                    </tbody>
+                </table>
+                <p class="callout">练习：为资讯 App 实现“列表分页 + 搜索防抖 + 竞态丢弃 + 下拉刷新”，并用本地 mock 服务验证空态与失败重试。</p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="uni-app x 跨平台 App 开发教程"></script>
+</body>
+</html>

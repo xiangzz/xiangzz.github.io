@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S13 · 接触、摩擦与抓取</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>S13 · 接触、摩擦与抓取</h1>
+            <p>具身智能（Embodied AI）· 32 讲</p>
+            <strong>为什么“抓住”不是一个布尔事件</strong>
+            <p class="annotation" style="margin-top:18px;font-size:.92em;"><a href="./sessions.html">← 32 讲目录</a>　·　<a href="./s12-classical-control.html">← S12</a>　·　<a href="./s14-task-impedance.html">S14 →</a></p>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲目标与路线</h2>
+                <div style="display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:1 1 380px;">
+                        <p style="margin:0 0 14px 0;color:#4B5563;"><strong>为什么现在学：</strong>为什么“抓住”不是一个布尔事件</p>
+                        <h3>学完你能</h3>
+                        <ul>
+                        <li>写出摩擦锥与力闭合条件</li>
+                        <li>逐列拼出抓取矩阵 G</li>
+                        <li>判断一个外力旋量能否被抵抗</li>
+                        </ul>
+                        <p class="annotation">前置：第 10 讲　·　配套：第 9 章算例</p>
+                    </div>
+                    <div style="flex:1 1 300px;">
+                        <h3>本讲路线</h3>
+                        <ol style="margin:0;padding-left:1.2em;line-height:1.95;color:#4B5563;">
+                            <li>接触与摩擦：力旋量、摩擦锥与 LCP</li>
+                            <li>抓取的形式化：坐标系、参数与质量度量</li>
+                            <li>力闭合的数学：抓取矩阵、摩擦锥与 Q1/ε …</li>
+                            <li>抓取矩阵 G 的逐列推导：两指、正方形、边长…</li>
+                            <li>数值算例：二指夹爪能否抵抗给定外力旋量</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>接触与摩擦：力旋量、摩擦锥与 LCP</h2>
+                <ul>
+                    <li><strong>twist 与 wrench 对偶</strong>：速度用 twist $V=(v,\omega)$，力用 wrench $F=(f,m)$；功率 $P=F^{\mathsf T}V$。二者都表达在某坐标系下，换系用伴随变换 $V'=\operatorname{Ad}_T V$（$T=(R,p)$ 时 $\operatorname{Ad}_T=\begin{bmatrix}R&[p]R\\0&R\end{bmatrix}$）。</li>
+                    <li><strong>库仑摩擦锥</strong>：接触力 $f=(f_n,f_t)$（法向 + 切向）可行当且仅当
+                        $$ \mathcal{F}_c=\{\,f\in\mathbb{R}^3:\ f_n\ge0,\ \|f_t\|\le\mu f_n\,\} $$
+                        一个以 $\mu$ 为半角的<strong>二阶锥</strong>——单个锥是凸的，但多个接触点、各方向摩擦锥取并集后整体不再凸。</li>
+                    <li><strong>线性化摩擦锥</strong>：用 $k=4/8$ 条棱的多面体 $\{f:\ f_n\ge0,\ \pm f_t\cdot d_j\le\mu f_n\}$ 内接近似，把二阶锥换成线性不等式，才能进 QP（二次规划）/ LCP 求解器。抓取力可行性（force closure）即在此基础上做。</li>
+                    <li><strong>LCP 线性互补问题</strong>：求
+                        $$ 0\le\lambda\ \perp\ (A\lambda+b)\ge0 $$
+                        “不穿透 $\Leftrightarrow$ 法向力非负、接触分离 $\Leftrightarrow$ 力为零”的互补条件天然对应接触。一般情形 NP 难，实际用 Lemke 算法 / PGS 迭代近似。</li>
+                </ul>
+                <table>
+                    <thead>
+                        <tr><th>仿真器方案</th><th>思路</th><th>特点</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>MuJoCo：软接触 + 凸求解</td><td>允许微小穿透，接触力 = 虚拟弹簧-阻尼（solref/solimp 参数化），摩擦锥椭圆化后问题是<strong>凸</strong>的</td><td>Newton/CG/PGS 求解器稳定快速；代价是接触非刚性、有穿透</td></tr>
+                        <tr><td>Drake：hydroelastic 接触</td><td>接触面建模为连续压力场（水弹性），网格变形积分出 wrench</td><td>力分布物理一致、可复现，适合严谨验证；计算较重</td></tr>
+                        <tr><td>PhysX（Isaac Sim）：TGS/PGS</td><td>最大坐标 + 迭代式求解（Temporal Gauss-Seidel）</td><td>GPU 批量强；单次解的收敛精度低于 MuJoCo Newton</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>步长与积分器稳定性</strong>：接触是刚性的，显式积分 dt 过大时接触力振荡→能量爆炸（物体弹飞）。半隐式欧拉（先更新速度、再用新速度更新位置）要求 dt ≲ 2–4 ms；MuJoCo 的 solref 时间常数必须 ≥ 2·dt，否则虚拟弹簧发散。这正是<strong>不同仿真器对同一场景给出不同结果</strong>、进而成为 <a href="4-simulation-ros.html">4 · 仿真与机器人系统</a> 中 sim-to-real 讨论根源的原因。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>抓取的形式化：坐标系、参数与质量度量</h2>
+                <figure class="concept-figure">
+                <img src="./images/9-grasp-frame.svg" alt="两指平行夹爪夹住物体：z 为接近方向，x 为两指闭合方向，w 为指间开度；两个接触点处画半透明橙色摩擦锥，两接触点连线为虚线并落在两侧锥内，表示力封闭。右上卡片列出平面四参数 x、y、θ、w 与力封闭、对跖点、Q1 度量三条质量指标；右下按输入与适用场景对比解析采样评分、图像 GQ-CNN、点云 6-DoF AnyGrasp、端到端策略四条抓取生成路线。" loading="lazy">
+                <figcaption><span class="fig-tag">图 9-1</span>左图是抓取坐标系的最小图示：z 是接近方向、x 是闭合方向、w 是指间开度；两个橙色楔形是接触点的摩擦锥，两接触点连线（虚线）落在锥内，抓取才是力封闭的。右上把 (x, y, θ, w) 与力封闭、对跖点、Q1 三条度量放在一起，右下按输入与场景对比四条生成路线。<strong>Q1 高只回答“握得住”，不回答“放得准”</strong>——抓取之后还有力闭环、运动规划与放置。</figcaption>
+                </figure>
+                <pre><code class="language-text">            z = approach（接近方向）
+            │
+            ▼
+      ┌─────●─────┐        抓取坐标系 G：
+      │    物体    │         z：指尖闭合前进的接近轴
+◀────┤            ├────▶    x：两指闭合方向（夹持轴）
+  x  └───────────┘          y = z × x
+   width w = 指间开度
+   三个执行参数：
+     approach a ── 从预抓取位姿沿 −z 平移的距离（mm）
+     depth    d ── 指尖侵入物体表面的深度
+     width    w ── 闭合前的指间开度（w 须大于物体宽度 1–3 mm）</code></pre>
+                <ul>
+                    <li><strong>平面 4 参数抓取 (x, y, θ, w)</strong>：俯视深度图场景下，抓取退化为图像平面内的中心点、旋转角与开度——这是 Dex-Net 系列的全部输出空间，训练与评测都容易得多。</li>
+                    <li><strong>力封闭（force closure）</strong>：接触摩擦锥（friction cone，允许接触力方向的锥，半角 $\alpha=\arctan\mu$）生成的接触力能抵抗<strong>任意</strong>方向的外力/力矩。充分条件（Nguyen 判据）：接触点处摩擦锥的正向张成整个力旋量空间。二指抓取要求两接触点落在彼此的摩擦锥内（对顶抓取 antipodal 是特例）。</li>
+                    <li><strong>Q1 度量（Ferrari–Canny）</strong>：把所有接触基元力旋量（primitive contact wrench）归一化后取凸包，Q1 = 原点到凸包边界的最大内接球半径。Q1 越大，抓取能抵抗的最坏外力越大；Q1 = 0 即无力封闭。</li>
+                    <li><strong>Antipodal score</strong>：评价两指连线与接触法线的夹角是否在摩擦锥半角内（典型假设 μ = 0.5，半角约 26.6°），常用 cos 加权，是图像法抓取网络最常用的标注准则。</li>
+                </ul>
+                <p><strong>把角度算出来</strong>：摩擦锥半角 $\alpha=\arctan\mu$。$\mu=0.5$ 时 $\alpha=26.6°$，$\mu=0.3$ 时 $16.7°$，$\mu=0.1$ 时只剩 $5.7°$。二指对顶抓取要求两接触点连线落在两侧锥内，所以 $\mu$ 从 0.5 降到 0.3，允许的法线偏差从 ±26.6° 缩到 ±16.7°——这就是“同一个抓取位姿，换一种材料就失败”的几何原因。Q1 与 $\varepsilon$ 的严格定义、以及二指点接触在三维空间为什么不能力闭合，见下一张幻灯片。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>力闭合的数学：抓取矩阵、摩擦锥与 Q1/ε 度量</h2>
+                <p>“抓得稳”不是一句定性描述，而是一个可以在 6 维力旋量空间里验证的条件。设物体受到 $k$ 个接触点，第 $i$ 个接触点在物体坐标系中的位置为 $p_i$，接触力为 $f_i$，则该接触对物体贡献的力旋量为：</p>
+                <div class="eq-block"><span class="eq-label">式 9-1 · 单点接触的力旋量</span>
+                    $$ w_i = \begin{bmatrix} f_i \\ p_i \times f_i \end{bmatrix} \in \mathbb{R}^6 $$
+                </div>
+                <p>把所有接触力堆成向量 $f=[f_1;\dots;f_k]$，则合力旋量是 $w=Gf$，其中 $G$ 就是<strong>抓取矩阵</strong>。它的每一列可以理解为“单位接触力对物体产生的 6 维作用”：</p>
+                <div class="eq-block"><span class="eq-label">式 9-2 · 抓取矩阵的分块形式</span>
+                    $$ \begin{aligned} G_i &= \begin{bmatrix} R_i \\ [p_i]_\times R_i \end{bmatrix} \\ w &= \sum_{i=1}^{k} G_i f_i \end{aligned} $$
+                </div>
+                <p>这里 $R_i$ 把第 $i$ 个接触局部坐标系旋转到物体坐标系，$[p_i]_\times$ 是叉乘反对称矩阵。接触力不能任意取，必须落在<strong>摩擦锥</strong>内：切向分量不超过 $\mu$ 倍法向分量（$\|f_t\|\le\mu f_n$，$f_n\ge0$），$\mu$ 为摩擦系数；<strong>力闭合</strong>要求这些受限接触力的正向张成整个 $\mathbb{R}^6$：</p>
+                <div class="eq-block"><span class="eq-label">式 9-3 · 力闭合的代数判据</span>
+                    $$ \mathrm{pos}\{G_i f_i\} = \mathbb{R}^6 \;\Longleftrightarrow\; 0 \in \mathrm{int}\,\mathrm{conv}\{w_{ij}\} $$
+                </div>
+                <p>式中 $\mathrm{pos}$ 表示非负线性组合张成的锥（conic hull），$\mathrm{conv}$ 为凸包，$w_{ij}$ 是第 $i$ 个接触第 $j$ 条锥边对应的单位力旋量。直观解释：把每个摩擦锥边缘对应的“单位力旋量”画成点，如果原点落在这些点的凸包内部，那么沿任意方向施加外力，都能找到一组非负的锥内接触力与之平衡。这也给出了两个工程上必须知道的事实：</p>
+                <ul>
+                    <li><strong>二指点接触在三维空间里不可能力闭合。</strong>两个接触点的力都过接触点，对“两接触点连线”这一轴的力矩恒为零，抓取矩阵最多秩 5；真实平行夹爪靠<strong>面接触/软指垫</strong>提供绕接触法向的摩擦力矩，才把这个自由度补上。因此本章的定量分析放在平面 3 维力旋量空间 $(f_x,f_y,m_z)$ 中做，结论对指垫宽度足够的夹爪成立。</li>
+                    <li><strong>接触点越多不代表越好。</strong>$k$ 个接触、每个锥用 $m$ 条边线性化，参与凸包的点有 $km$ 个；$k=4,m=8$ 时是 32 个 6 维点。精确 Q1 要解 6 维凸包/线性规划，单次约 0.1–1 ms，面对上万候选仍然太慢，所以学习式方法改用网络直接回归分数。</li>
+                </ul>
+                <p>为了把“稳”变成一个可比较的数，Ferrari–Canny 用<strong>最大的原点内接球半径</strong>来定义 Q1。记全部基元力旋量的集合为 $\mathcal{W}=\{w_{ij}\}$，$B_r(0)$ 为以原点为心、半径 $r$ 的球：</p>
+                <div class="eq-block"><span class="eq-label">式 9-4 · Q1 度量</span>
+                    $$ Q_1 = \max\{ r : B_r(0)\subseteq \mathrm{conv}(\mathcal{W}) \} $$
+                </div>
+                <p>Q1 的量纲依赖力旋量的归一化方式，所以再除以所有基元力旋量的最大模长，得到无量纲的 $\varepsilon$：</p>
+                <div class="eq-block"><span class="eq-label">式 9-5 · 归一化质量 ε</span>
+                    $$ \varepsilon = \frac{Q_1}{\max_{ij}\|w_{ij}\|} \in (0,1] $$
+                </div>
+                <p>$\varepsilon$ 越接近 1，抓取在各方向上的“抗扰余量”越均匀；$\varepsilon\to0$ 表示某个方向一推就开。注意 Q1/ε 只回答<strong>静力平衡</strong>，不回答接触刚度、滑动、物体是否会被挤出夹爪——后者要靠摩擦锥数值检查与执行闭环。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>抓取矩阵 G 的逐列推导：两指、正方形、边长 0.1 m</h2>
+                <div class="intro-block">
+                    <p>上一页的式 9-2 把 $G_i$ 写成了一个分块矩阵，但没有说它从哪来。这一页只做一件事：<strong>把每个接触的法向力、切向力分别作用在接触点 $p_i$ 上，算出它们对物体的力与力矩，再按列排好</strong>。会做叉乘就能跟上。</p>
+                </div>
+                <p><strong>设定</strong>：正方形边长 $0.1\ \text{m}$，中心在原点；两指夹住上下两条边，接触点 $p_1=(0,0.05)$、$p_2=(0,-0.05)$（单位 m）。接触法向指向物体内部，$n_1=(0,-1)$、$n_2=(0,1)$；切向取 $x$ 方向，$t_1=t_2=(1,0)$。平面情形只保留力旋量的三个分量 $(f_x,f_y,m_z)$：接触力只有法向/切向两个分量，所以式 9-2 的 $6\times3$ 分块 $G_i=[R_i;\,[p_i]_\times R_i]$ 退化为 $3\times2$，$R_i$ 的两列正是 $n_i,t_i$。</p>
+                <p><strong>单列的物理含义</strong>：一个接触能施加两个方向的力，所以 $G_i$ 有两列。第 1 列表示“1 N 法向力作用在 $p_i$”，第 2 列表示“1 N 切向力作用在 $p_i$”；力是矢量，力矩是力臂叉乘力，于是：</p>
+                <div class="eq-block"><span class="eq-label">推导 · 接触子矩阵的两列</span>
+                    $$ G_i=\begin{bmatrix} n_{ix} & t_{ix}\\ n_{iy} & t_{iy}\\ (p_i\times n_i)_z & (p_i\times t_i)_z \end{bmatrix} $$
+                </div>
+                <ul>
+                    <li><strong>第 1 列</strong> $[\,n_{ix},\ n_{iy},\ (p_i\times n_i)_z\,]^{\mathsf T}$：沿接触法向的单位力，把物体“往里推”；第三行是它对原点产生的力矩。</li>
+                    <li><strong>第 2 列</strong> $[\,t_{ix},\ t_{iy},\ (p_i\times t_i)_z\,]^{\mathsf T}$：沿接触切向的单位力，即摩擦力；第三行同样是力臂 $p_i$ 产生的力矩。</li>
+                    <li><strong>没有独立的第三列</strong>：力就作用在接触点，力臂从原点量到 $p_i$，所以力矩项 $p_i\times n_i$ 已经并进每一列。注意它是<strong>绕原点</strong>的力矩，不是绕接触点的——若把参考点搬到接触点，这一项就是零，所以写力矩必须说明“对哪个点取矩”。教材里的简写 $G_i=[\,n_i,\ t_i,\ p_i\times n_i\,]$ 就是“两个力列 + 法向力的力矩项”并排写出，不是三个独立的力；只有软指垫能额外传递绕接触法向的纯力矩时，才补一列 $(0,0,1)$。</li>
+                </ul>
+                <p><strong>接触 1（上边）</strong>：$n_1=(0,-1)$，$p_1\times n_1=0\times(-1)-0.05\times0=0$；$t_1=(1,0)$，$p_1\times t_1=0\times0-0.05\times1=-0.05$。所以</p>
+                <div class="eq-block"><span class="eq-label">推导 · 接触 1</span>
+                    $$ G_1=\begin{bmatrix} 0 & 1\\ -1 & 0\\ 0 & -0.05 \end{bmatrix} $$
+                </div>
+                <p><strong>接触 2（下边）</strong>：$n_2=(0,1)$，$p_2\times n_2=0\times1-(-0.05)\times0=0$；$t_2=(1,0)$，$p_2\times t_2=0\times0-(-0.05)\times1=+0.05$。所以</p>
+                <div class="eq-block"><span class="eq-label">推导 · 接触 2</span>
+                    $$ G_2=\begin{bmatrix} 0 & 1\\ 1 & 0\\ 0 & 0.05 \end{bmatrix} $$
+                </div>
+                <p>两指拼起来，列顺序取 $(f_{n1},f_{t1},f_{n2},f_{t2})$：</p>
+                <div class="eq-block"><span class="eq-label">推导 · 拼成 G（3×4）</span>
+                    $$ G=[\,G_1\ G_2\,]=\begin{bmatrix} 0 & 1 & 0 & 1\\ -1 & 0 & 1 & 0\\ 0 & -0.05 & 0 & 0.05 \end{bmatrix} $$
+                </div>
+                <p>第 1、3 列是两指的法向力（沿 $\pm y$），第 2、4 列是切向摩擦力（沿 $x$）。力矩行的 $-0.05$ 与 $+0.05$ 不是笔误：上下两个同向切向力恰好形成一对力偶（大小相等、方向相反、作用线平行的一对力）。</p>
+                <p><strong>算一次 $Gf$</strong>：取夹紧力 $f_{n1}=f_{n2}=10\ \text{N}$、两指各提供 $f_{t1}=f_{t2}=2\ \text{N}$ 的切向摩擦，即 $f=(10,2,10,2)^{\mathsf T}$。逐行相乘：</p>
+                <div class="eq-block"><span class="eq-label">推导 · 合力旋量</span>
+                    $$ \begin{aligned} f_x&=0\times10+1\times2+0\times10+1\times2=4\ \text{N}\\ f_y&=-1\times10+0\times2+1\times10+0\times2=0\ \text{N}\\ m_z&=0\times10-0.05\times2+0\times10+0.05\times2=0\ \text{N·m} \end{aligned} $$
+                </div>
+                <p>结果 $Gf=(4,0,0)$：两指法向力大小相等、方向相反，作为<strong>内力互相抵消</strong>；剩下的 4 N 全部来自两侧摩擦，力矩也正好抵消。若法向力不等（如 10 N 与 14 N），$f_y$ 就会多出 4 N——这正是下一页式 9-7 要解的未知量。</p>
+                <p class="warning"><strong>只背这一页拼出的 $G$ 的数字没用</strong>（下一页把它记作式 9-6）：换接触点、换法向方向，$G$ 的每一行都会变。检验自己是否真懂：遮住上面的矩阵，只用 $p_i,n_i,t_i$ 重算一遍，看能否得到同样的 $G$。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>数值算例：二指夹爪能否抵抗给定外力旋量</h2>
+                <div class="intro-block">
+                    <p>设定：物体宽 100 mm，两接触点在物体坐标系中为 $p_1=(0,0.05)$、$p_2=(0,-0.05)$（单位 m），法线沿 $\pm y$、切线沿 $x$；夹爪对物体施加的总法向力上限 20 N。外力旋量 $w_{ext}=(4,-9.81,0.1)$：侧向拉 4 N、重力 9.81 N、绕 $z$ 的力矩 0.1 N·m。问 $\mu=0.3$ 时能否抓稳？最小需要多大摩擦系数？</p>
+                </div>
+                <p>取接触力分量 $f=(f_{n1},f_{t1},f_{n2},f_{t2})$，逐项写力与力矩平衡，得到平面抓取矩阵（就是上一页对边长 0.1 m 正方形按列拼出的同一个 $G$，只是把数字换成了待求的力）：</p>
+                <div class="eq-block"><span class="eq-label">式 9-6 · 平面二指抓取的 G（3×4）</span>
+                    $$ G = \begin{bmatrix} 0 & 1 & 0 & 1 \\ -1 & 0 & 1 & 0 \\ 0 & -0.05 & 0 & 0.05 \end{bmatrix} $$
+                </div>
+                <p>平衡条件是 $Gf=-w_{ext}$。前两行给出合力，第三行是绕原点的力矩；代入数值：</p>
+                <div class="eq-block"><span class="eq-label">式 9-7 · 力与力矩平衡</span>
+                    $$ \begin{aligned} f_{t1}+f_{t2} &= -4 \\ -f_{n1}+f_{n2} &= 9.81 \\ -0.05f_{t1}+0.05f_{t2} &= -0.1 \end{aligned} $$
+                </div>
+                <p>由第三行得 $f_{t2}=f_{t1}-2$，与第一行联立得 $f_{t1}=-1$ N、$f_{t2}=-3$ N；法向力只由第二行约束，二者之差固定为 $f_{n2}-f_{n1}=9.81$ N。摩擦锥要求 $|f_{ti}|\le\mu f_{ni}$，在最优（总法向力最小）处两个不等式同时取等号，即 $|f_{t1}|=\mu f_{n1}$、$|f_{t2}|=\mu f_{n2}$；两式相减得 $|f_{t2}|-|f_{t1}|=\mu(f_{n2}-f_{n1})=\mu\times9.81$，于是：</p>
+                <div class="eq-block"><span class="eq-label">式 9-8 · 最小摩擦系数</span>
+                    $$ \mu_{\min} = \frac{|f_{t2}|-|f_{t1}|}{9.81} = \frac{2}{9.81} \approx 0.204 $$
+                </div>
+                <p>代入 $\mu=0.3$：接触 1 的切向力已由平衡定出 $|f_{t1}|=1$ N，先令它饱和，$f_{n1}=1/0.3=3.33$ N，由力平衡得 $f_{n2}=3.33+9.81=13.14$ N，总法向力 $3.33+13.14\approx16.48$ N；此时接触 2 的摩擦需求为 $3/13.14=0.228<0.3$，尚有余量。若总法向力被限制在 20 N，则由 $f_{n1}+f_{n2}=20$、$f_{n2}-f_{n1}=9.81$ 解得 $f_{n1}=5.10$ N、$f_{n2}=14.91$ N，要求摩擦系数不低于 0.201。</p>
+                <p><strong>校验</strong>：合力 $f_x=-4$ N、$f_y=9.81$ N、$m_z=-0.1$ N·m，与外力的负值逐项相等；$\mu=0.3$ 时接触 1 恰好饱和（$|f_{t1}|=\mu f_{n1}=1$ N），接触 2 尚余 $0.3\times13.14-3=0.94$ N。若物体是潮湿玻璃、$\mu=0.15$，则接触 2 要求 $f_{n2}\ge20$ N，代入差值后 $f_{n1}\ge10.19$ N，总法向力至少 30.2 N，超过 20 N 上限——<strong>同样 4 N 侧向扰动，μ 从 0.3 降到 0.15 就抓不住</strong>。</p>
+                <p>上面只用了最简单的“切向力不超过 μ×法向力”。严格写，接触力必须落在二阶锥（摩擦锥）内：</p>
+                <div class="eq-block"><span class="eq-label">式 9-9 · 库仑摩擦锥</span>
+                    $$ \mathcal{F}_i = \{ f \in \mathbb{R}^3 : \|f_t\| \le \mu f_n,\ f_n \ge 0 \} $$
+                </div>
+                <p>优化与凸包计算里把锥用 $m$ 条棱锥近似：</p>
+                <div class="eq-block"><span class="eq-label">式 9-10 · 摩擦锥的多面体线性化</span>
+                    $$ \begin{aligned} d_j &= (\sin\alpha\cos\phi_j,\ \sin\alpha\sin\phi_j,\ \cos\alpha) \\ \mathcal{F} &\approx \mathrm{pos}\{d_1,\dots,d_m\},\quad \alpha=\arctan\mu \end{aligned} $$
+                </div>
+                <p>取内接棱锥时，允许的切向力被低估 $1-\cos(\pi/m)$：$m=4$ 低估 29.3%，$m=8$ 低估 7.6%，$m=16$ 降到 1.9%。所以 Q1 计算常用 $m=8$–$16$；$m$ 再大，凸包点数与计算量线性增长，收益却已小于建模误差。</p>
+                <table>
+                    <thead><tr><th>接触材料组合（干燥）</th><th>μ 典型范围</th><th>摩擦锥半角 α = arctan μ</th><th>工程含义</th></tr></thead>
+                    <tbody>
+                        <tr><td>橡胶 / 塑料</td><td>0.6–1.0</td><td>31°–45°</td><td>软指垫，容错最大</td></tr>
+                        <tr><td>硅胶指尖 / 塑料</td><td>0.5–0.8</td><td>27°–39°</td><td>常见科研夹爪配置</td></tr>
+                        <tr><td>塑料 / 塑料（PLA、ABS）</td><td>0.3–0.5</td><td>17°–27°</td><td>硬指硬物，需较大法向力</td></tr>
+                        <tr><td>金属 / 金属</td><td>0.15–0.3</td><td>9°–17°</td><td>油污时还要再降</td></tr>
+                        <tr><td>玻璃 / 橡胶（潮湿）</td><td>0.1–0.2</td><td>6°–11°</td><td>吸盘优于夹爪</td></tr>
+                        <tr><td>PTFE / 金属</td><td>0.04–0.1</td><td>2°–6°</td><td>几乎无法用平行夹爪</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>“μ 越大越好”是危险的直觉</strong>：仿真里把 μ 设成 1.0，策略会学会“轻捏就走”；真机塑料件 μ 只有 0.3，同一策略在提举阶段就会滑脱。域随机化应覆盖 $\mu\in[0.1,1.0]$，而不是只在一个乐观值附近抖动。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页或式号重读。12 条覆盖正运动学、DH/PoE、雅可比、奇异与动力学五条主线。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>用一句话说清为什么网络回归姿态默认输出 6D，而不是欧拉角或四元数</td><td>「旋转的四种表示」「神经网络该输出哪种旋转」；式 3-1</td><td>重读 6D 页三条“为什么 3/4 维不行”，并手写一遍 Gram-Schmidt</td></tr>
+                        <tr><td>☐</td><td>写出齐次变换的复合与逆，并说明 ${}^{a}T_{b}$ 的上下标方向</td><td>式 3-2、3-3</td><td>用“map→base→tool”链手算一次 $T^{-1}T=I$</td></tr>
+                        <tr><td>☐</td><td>给一个 2 连杆臂列出 FK 公式，并用两组关节角手算出末端坐标</td><td>「齐次变换 SE(3) 与坐标系链」「数值算例」；式 3-10</td><td>先算 $q=0$ 的特例，再代一般角，检查 $q=0$ 时 $x=l_1+l_2$</td></tr>
+                        <tr><td>☐</td><td>说出 DH 与 PoE 各自的参数、FK 公式与适用场景</td><td>「运动学建模两流派」；式 3-4</td><td>用一张纸各写一个 2 关节的 FK，比较哪个需要建中间坐标系</td></tr>
+                        <tr><td>☐</td><td>写出 SE(3) 指数映射，并在“绕 $z$ 轴转 $90^\circ$、轴过原点”的例子上手算</td><td>「运动学建模两流派」中的“前置 · SE(3) 指数映射”</td><td>把 $\omega=(0,0,1)$、$v=0$、$\theta=\pi/2$ 代进 $e^{[\omega]\theta}$</td></tr>
+                        <tr><td>☐</td><td>从 FK 求导推出 2 连杆雅可比，并解释每一列的物理意义</td><td>式 3-8、3-10</td><td>先对 $x,y$ 分别求 $\partial/\partial q_1$，再排成矩阵；对照“关节 $i$ 单位速度产生的末端 twist”</td></tr>
+                        <tr><td>☐</td><td>判断一个位形是否奇异，并说出奇异的三个物理后果</td><td>「雅可比矩阵」；式 3-9</td><td>算 $\det J=l_1l_2\sin q_2$，令其为零；复述“不可达 / 关节飞车 / 出力为零”</td></tr>
+                        <tr><td>☐</td><td>用 DLS 公式算奇异方向的逆解增益，并解释 $\lambda$ 过大、过小分别会怎样</td><td>式 3-5、3-11</td><td>把 $\sigma_2=0.222,\lambda=0.1$ 代入 $g_2=\sigma_2/(\sigma_2^2+\lambda^2)$ 手算 3.75</td></tr>
+                        <tr><td>☐</td><td>说出解析 IK 的 Pieper 判据，并判断一个机构该用解析还是数值 IK</td><td>「逆运动学 IK」</td><td>先问“三相邻轴是否交于一点或平行”，再问“有没有冗余/避障/限位约束”</td></tr>
+                        <tr><td>☐</td><td>写出刚体动力学方程，并说出 $M$、$C\dot q$、$g$、$J^{\mathsf T}F$ 各是什么、单位是什么</td><td>式 3-12</td><td>逐项念出“惯性 / 科氏离心 / 重力 / 外力等效力矩”，单位统一为 N·m</td></tr>
+                        <tr><td>☐</td><td>说出 RNEA、ABA、CRBA 各解什么问题、复杂度各是多少</td><td>「刚体动力学方程与递推算法」表</td><td>记“ID 反推力矩、FD 正推加速度、CRBA 只算 M”，$O(n)$ 与 $O(n^2)$ 对号入座</td></tr>
+                        <tr><td>☐</td><td>写出计算力矩控制律，并解释模型误差为何只剩“有界误差”</td><td>式 3-13 及其后的误差动力学</td><td>把 $10\%$ 的 $\Delta M$ 代进 $\ddot e+K_v\dot e+K_pe=M^{-1}\Delta$ 看右端不为零</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 5 道题；做错 2 道以上，回到清单里对应的两条重读。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>自测题与本章结论</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：手推 2 连杆雅可比</h3>
+                        <p>平面 2R 臂，$l_1=0.6\ \text{m}$、$l_2=0.4\ \text{m}$，$q_1=0^\circ,\ q_2=90^\circ$（$q_2$ 为相对角）。从 $x=l_1\cos q_1+l_2\cos(q_1+q_2)$、$y=l_1\sin q_1+l_2\sin(q_1+q_2)$ 出发求 $J(q)$，算出 $\det J$，并用 $l_1l_2\sin q_2$ 校验。</p>
+                        <div class="answer-section">
+                            <p>① 对 $q_1$ 求偏导（两项都要用链式法则）：$\partial x/\partial q_1=-l_1\sin q_1-l_2\sin(q_1+q_2)$，$\partial y/\partial q_1=l_1\cos q_1+l_2\cos(q_1+q_2)$。</p>
+                            <p>② 对 $q_2$ 求偏导（第一项与 $q_2$ 无关，导数为 0）：$\partial x/\partial q_2=-l_2\sin(q_1+q_2)$，$\partial y/\partial q_2=l_2\cos(q_1+q_2)$。</p>
+                            <p>③ 按“行是输出、列是输入”排成 $J=\begin{bmatrix}-l_1\sin q_1-l_2\sin(q_1+q_2)&-l_2\sin(q_1+q_2)\\ l_1\cos q_1+l_2\cos(q_1+q_2)&l_2\cos(q_1+q_2)\end{bmatrix}$。</p>
+                            <p>④ 代入 $\sin0=0,\cos0=1,\sin90^\circ=1,\cos90^\circ=0$：$J=\begin{bmatrix}-0.4&-0.4\\0.6&0\end{bmatrix}$。第 1 列 $(-0.4,0.6)$ 是“只动 $q_1$ 时，两节连杆各自绕基座转动的速度之和”；第 2 列 $(-0.4,0)$ 是“只动 $q_2$ 时，第二节连杆的切向速度”。</p>
+                            <p>⑤ $\det J=(-0.4)(0)-(-0.4)(0.6)=0.24$；校验 $l_1l_2\sin q_2=0.6\times0.4\times1=0.24$ ✓。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：条件数与奇异位形</h3>
+                        <p>沿用问题 1 的 $J$。求 $JJ^{\mathsf T}$ 的特征值、奇异值与条件数 $\kappa$；再说明 $q_2\to0$ 时 $\kappa$ 如何变化，以及该奇异位形下末端不能运动的方向。</p>
+                        <div class="answer-section">
+                            <p>① $JJ^{\mathsf T}=\begin{bmatrix}0.32&-0.24\\-0.24&0.36\end{bmatrix}$（$J$ 的两行分别与自身、与另一行点乘）。</p>
+                            <p>② $\operatorname{tr}=0.32+0.36=0.68$，$\det=0.32\times0.36-0.24^2=0.1152-0.0576=0.0576$。</p>
+                            <p>③ 特征值 $\lambda=\dfrac{0.68\pm\sqrt{0.68^2-4\times0.0576}}{2}=\dfrac{0.68\pm0.4817}{2}$，得 $0.5808$ 与 $0.0992$。</p>
+                            <p>④ 奇异值 $\sigma_i=\sqrt{\lambda_i}$：$\sigma_1=0.762$、$\sigma_2=0.315$；$\kappa=\sigma_1/\sigma_2=2.42$。校验 $\sigma_1\sigma_2=0.240\approx\det J$ ✓。</p>
+                            <p>⑤ $q_2\to0$ 时 $\det J=l_1l_2\sin q_2\to0$，故 $\sigma_2\to0$、$\kappa\to\infty$：两列趋于成比例，臂伸直。此时末端沿<strong>臂杆方向</strong>（单位向量 $(\cos q_1,\sin q_1)$）的速度为零，$J^{\mathsf T}$ 作用在该方向上得到零关节力矩——推不动也测不到力。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3：该用解析 IK 还是数值 IK</h3>
+                        <p>分别判断并写出一句判据：(a) UR5 类 6R 臂，腕部三轴交于一点，目标在工作空间内，控制周期 1 ms，需要全部解；(b) 7-DoF 冗余臂，末端 6D 位姿 + 避障 + 关节限位，100 Hz；(c) 6R 臂，腕部三轴既不交于一点也不平行。</p>
+                        <div class="answer-section">
+                            <p>(a) <strong>解析 IK</strong>：满足 Pieper 判据（三相邻关节轴交于一点），位置与姿态解耦，闭式给出最多 8 组解，微秒到毫秒级，1 ms 周期来得及。</p>
+                            <p>(b) <strong>数值 IK</strong>：$n=7&gt;m=6$ 有冗余，且避障/限位是不等式约束，没有闭式解；用阻尼最小二乘或 SQP（TRAC-IK、Pink、cuRobo），100 Hz 下 10 ms 预算足够。</p>
+                            <p>(c) <strong>数值 IK</strong>：不满足 Pieper（既不交于一点也不平行），一般无闭式解；用 DLS + 多初值，并检查收敛标志。</p>
+                            <p>判据一句话：<strong>先看几何是否满足 Pieper，再看有没有冗余或不等式约束</strong>；任一为“是”，就准备数值解。解析解的“快”只在满足判据时成立。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 4：三个概念判断</h3>
+                        <p>1) 四元数插值为什么要用 slerp，而不是线性插值后归一化（nlerp）？<br>
+                           2) DLS 的阻尼系数 λ 过大、过小分别有什么问题？<br>
+                           3) 为什么 Ṁ − 2C 斜对称这一性质如此重要？</p>
+                        <div class="answer-section">
+                            <p>1) 线性插值后归一化（nlerp）角速度不均匀：两端快、中间慢，且插值路径不是大圆最短弧；slerp 沿测地线（球面大圆）以恒定角速度旋转。夹角很小时 nlerp 是 slerp 的廉价近似（误差 O(θ³)），但大角度必须 slerp。两者都要先检查 q₀·q₁ 符号，为负时取 −q₁（双覆盖）。</p>
+                            <p>2) λ 过小：接近伪逆，奇异附近 ‖Δq‖ ∝ 1/σ_min 爆炸，关节飞车；λ 过大：Δq ≈ (1/λ²)Jᵀe，步长过小收敛慢，且到达目标前就有稳态误差（阻尼偏置）。工程上按可操作度自适应：w 小时增大 λ。</p>
+                            <p>3) 它给出系统的<strong>无源性（passivity）</strong>：d/dt(½q̇ᵀMq̇) = q̇ᵀτ − q̇ᵀg，科氏项不做功。自适应控制、PD+重力补偿的全局稳定性证明全靠构造 V = ½q̇ᵀMq̇ + 误差项后利用 q̇ᵀ(Ṁ−2C)q̇ = 0 消去危险项。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5：工程排错——FK 差 0.35 m</h3>
+                        <p>新接一台 6 轴臂，同一组关节角下你自写的 FK 与 Pinocchio 的末端位置相差 $0.35\ \text{m}$（不是 $10^{-9}$）。按优先级写出前三个检查项与验证动作，并说明所有关节置零时两边读数应满足什么关系。</p>
+                        <div class="answer-section">
+                            <p>① <strong>角度单位</strong>：URDF/Pinocchio 全用弧度，把度直接喂给 $\cos/\sin$ 会产生米级偏差。验证：全部关节置零，两边位置应一致到 $10^{-9}$；再只把 $q_1$ 设 $0.1\ \text{rad}$，末端位移应约为 $0.1\times$ 力臂。</p>
+                            <p>② <strong>DH 约定与关节零位</strong>：标准 DH 与改进 DH 的 $A_i$ 不同，URDF 的 origin rpy 还含 $\theta_{\text{offset}}$ 与关节正方向。验证：打印每个连杆的 ${}^{i-1}T_i$，与 URDF 的 origin 逐项对照；检查 $q=0$ 时各关节轴方向是否与 URDF 的 axis 一致。</p>
+                            <p>③ <strong>末端坐标系定义</strong>：flange、tool0、TCP 之间差一个固定变换，夹爪长度恰好可能是 $0.35\ \text{m}$。验证：打印 Pinocchio 的 frame id 与 URDF 中 <code>ee_link</code> 的 placement，比较平移；若差值不随 $q$ 变，基本可锁定为固定偏移。</p>
+                            <p>零位关系：若末端 frame 与零位约定一致，$q=0$ 时两边位置差应为 $10^{-9}$ 量级；若差一个常数且不随位形变化，优先怀疑第 ③ 项，而不是雅可比或动力学。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="conclusion"><span class="highlight">本章四个必须内化的心智模型：</span>① 旋转是 SO(3) 上的对象，表示选择取决于用途——计算用矩阵、存储用四元数、<strong>网络输出用 6D</strong>；② 一切几何沿坐标系链复合，FK/雅可比/TF 都是同一棵树的读法；③ τ = Mq̈ + Cq̇ + g + JᵀF 是控制与仿真的共同语言，RNEA/CRBA 让它实时可算；④ 接触与摩擦决定任务上限——看不懂摩擦锥与接触求解器，就看不懂仿真与真机的差距。下一章 <a href="4-simulation-ros.html">4 · 仿真与机器人系统</a> 把这些方程放进大规模并行环境。</p>
+            </div>
+        </section>
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

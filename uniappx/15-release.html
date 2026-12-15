@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>打包发行与上架 · uni-app x 跨平台 App 开发</title>
+    <link rel="icon" href="./icons/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="./css/theme.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+<section class="slide title-slide active">
+            <span class="eyebrow">CHAPTER 15 · RELEASE</span>
+            <h1>打包发行与上架</h1>
+            <p>应用身份 · 云打包 · 证书 · 隐私合规 · 多端发行</p>
+            <strong>把作品变成可以交付的产品</strong>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>发行前：先确定“应用身份”</h2>
+                <table>
+                    <thead><tr><th>信息</th><th>放在哪里</th><th>注意</th></tr></thead>
+                    <tbody>
+                        <tr><td>应用名称</td><td><code>manifest.json</code> → <code>name</code></td><td>桌面图标下方显示，避免过长</td></tr>
+                        <tr><td>DCloud AppID</td><td><code>manifest.json</code> → <code>appid</code></td><td>云打包、统计、推送都依赖它</td></tr>
+                        <tr><td>版本名称</td><td><code>versionName</code></td><td>给用户看的，如 <code>1.2.0</code></td></tr>
+                        <tr><td>版本号</td><td><code>versionCode</code></td><td>整数，1 ~ 2147483647，升级必须递增</td></tr>
+                        <tr><td>包名 / Bundle ID</td><td>打包界面填写</td><td>上架后不可随意更改</td></tr>
+                        <tr><td>图标 / 启动图</td><td><code>manifest.json</code> 可视化配置</td><td>各平台尺寸不同，需分别准备</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">包名、Bundle ID、签名证书是应用的“身份证”。一旦上架，换包名等于换了一个新应用，老用户无法升级。</p>
+                <p class="callout">云打包界面各字段怎么填、证书怎么准备，见 <a href="./19-hbuilderx.html">第 19 章 · HBuilderX 配置与操作</a>。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂调试与发行</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/release-flow.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/release-flow.svg" alt="调试通过标准或自定义基座运行；发行经云打包生成安装包；wgt 只更新前端资源"></a>
+                    <figcaption>调试走基座，发行走云打包，wgt 只更新资源</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>三条线：调试基座、发行打包、wgt 更新，互不替代。</li><li>原生配置变了必须重新打包；wgt 只能更新前端资源。</li></ul></div>
+                <p class="warning">改包名、证书、原生插件后必须重新打包；wgt 只能更新资源，救不了原生变更。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>manifest 的最小发行配置</h2>
+                <pre><code class="language-json">{
+  "name": "校园活动助手",
+  "appid": "__UNI__XXXXXXX",
+  "description": "校园活动聚合与报名",
+  "versionName": "1.0.0",
+  "versionCode": 100,
+  "uni-app-x": {}
+}</code></pre>
+                <ul>
+                    <li><code>uni-app-x</code> 节点标识这是 uni-app x 项目，不要删除。</li>
+                    <li>Android 的 <code>minSdkVersion</code> 可在 <code>app-android.distribute</code> 中配置；VDOM 默认 21，蒸汽模式默认 23。</li>
+                    <li>提高最低系统版本后，低版本设备无法安装或升级，发布前要确认用户设备分布。</li>
+                    <li>权限、三方 SDK、推送、地图等模块按需开启；未使用的模块不会打包，开启后必须重新云打包才生效。</li>
+                </ul>
+                <p class="callout">manifest 只放“应用级”配置。页面路径、导航栏标题、tabBar 属于 <code>pages.json</code>，不要放错文件。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>Android 云打包：三件事</h2>
+                <div class="grid-3">
+                    <div class="card">
+                        <h4>包名</h4>
+                        <p>反写域名，如 <code>com.example.campus</code>。可含字母、数字、下划线，每一段必须以字母开头。</p>
+                        <p>包名一旦上架不要修改。</p>
+                    </div>
+                    <div class="card accent">
+                        <h4>证书</h4>
+                        <p><strong>云证书</strong>：DCloud 按 appid 自动生成，开发方便，有效期长。</p>
+                        <p><strong>自选证书</strong>：用 <code>keytool</code> 生成 keystore，发布证书由团队单独保管。</p>
+                    </div>
+                    <div class="card green">
+                        <h4>格式</h4>
+                        <p><strong>APK</strong>：国内应用市场通用。</p>
+                        <p><strong>AAB</strong>：Google Play 要求；固定 google 渠道，不能直接用 adb 安装。</p>
+                    </div>
+                </div>
+                <p class="warning">商业应用建议开发与发布证书分离：开发阶段用云证书，正式包由专人用发布证书重签。证书丢失将无法更新已上架应用。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>渠道包：一份代码，多个市场</h2>
+                <p>云打包时可勾选华为、OPPO、vivo、小米、荣耀、应用宝等渠道；APK 会写入对应渠道标识。运行时读取：</p>
+                <pre><code class="language-typescript">const info = uni.getAppBaseInfo()
+console.log('channel:', info.channel)
+// huawei / oppo / vivo / xiaomi / honor / yyb
+// 未选择渠道时为空字符串</code></pre>
+                <p>默认渠道不够时，在 <code>manifest.json</code> 根节点添加自定义渠道：</p>
+                <pre><code class="language-json">{
+  "__hbuilderx": {
+    "channel_list": [
+      { "id": "lenovo", "name": "联想" }
+    ]
+  }
+}</code></pre>
+                <p class="callout">渠道信息常用于统计与差异化运营。业务代码只读 <code>channel</code>，不要把渠道判断散落到每个页面。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>什么时候必须做自定义基座</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>标准基座够用</h4>
+                        <ul>
+                            <li>纯 uvue 页面与内置组件</li>
+                            <li>只调用公开 uni API</li>
+                            <li>没有三方原生 SDK</li>
+                        </ul>
+                    </div>
+                    <div class="card accent">
+                        <h4>必须自定义基座</h4>
+                        <ul>
+                            <li>使用 uts 原生插件</li>
+                            <li>配置微信、推送、地图、支付等三方 SDK</li>
+                            <li>需要自定义包名、证书、图标、启动图</li>
+                            <li>需要验证权限与原生模块配置</li>
+                        </ul>
+                    </div>
+                </div>
+                <p>自定义基座会打包 manifest 中的原生配置，但仍保留热刷新与控制台日志，适合开发阶段验证原生能力。</p>
+                <p class="warning">自定义调试基座<strong>不能</strong>提交应用市场。正式上架必须走正式云打包或离线打包。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>iOS 打包：证书、设备、Bundle ID</h2>
+                <table>
+                    <thead><tr><th>项目</th><th>说明</th></tr></thead>
+                    <tbody>
+                        <tr><td>Bundle ID</td><td>反写域名，只含字母、数字、中划线、点号；不区分大小写，推荐全小写</td></tr>
+                        <tr><td>支持设备</td><td>iPhone、iPad 至少勾选一项；不勾 iPad 仍可安装，但会以黑边运行</td></tr>
+                        <tr><td>私钥证书</td><td><code>.p12</code>，来自 Apple 开发者账号，需知道私钥密码</td></tr>
+                        <tr><td>Profile 文件</td><td><code>.mobileprovision</code>，必须与证书、Bundle ID 匹配</td></tr>
+                        <tr><td>上架</td><td>打包 ipa → Transporter / Xcode 上传 → App Store Connect 提交审核</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">iOS 真机调试自 2022 年起不再支持 DCloud 标准基座，需要申请苹果证书制作自定义基座，或在 Mac 上使用 iOS 模拟器。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>HarmonyOS：借助 DevEco 工具链</h2>
+                <ul>
+                    <li>HBuilderX 4.61+ 支持 uni-app x 项目运行到鸿蒙；需安装 DevEco Studio 与鸿蒙 SDK。</li>
+                    <li>要求鸿蒙系统 API 14 以上；模拟器建议 API 19+，真机无此限制。</li>
+                    <li>HBuilderX 在 <code>unpackage/dist/dev/app-harmony</code> 与 <code>unpackage/dist/build/app-harmony</code> 生成鸿蒙工程。</li>
+                    <li>鸿蒙工具链对路径敏感：工程目录不能含中文和特殊字符，Windows 下还要控制路径长度。</li>
+                    <li>签名可在 DevEco Studio 中配置，调试证书可由 DevEco 自动申请。</li>
+                </ul>
+                <pre><code class="language-json">{
+  "version": "1.0",
+  "configurations": [
+    {
+      "type": "uni-app:app-harmony",
+      "distPathDev": "D:/harmony-project-dev",
+      "distPathBuild": "D:/harmony-project-build"
+    }
+  ]
+}</code></pre>
+                <p class="callout">把上面的配置放进项目根目录的 <code>.hbuilderx/launch.json</code>，可以自定义鸿蒙工程目录，避开项目路径限制。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>Web 与小程序发行</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>Web</h4>
+                        <ul>
+                            <li>HBuilderX「发行 → 网站」生成静态资源</li>
+                            <li>部署到 HTTPS 服务器，配置 history / hash 路由回退</li>
+                            <li>后端接口需正确配置 CORS，避免携带凭证时的通配符</li>
+                            <li>文件系统、部分设备 API 在 Web 不可用，需降级</li>
+                        </ul>
+                    </div>
+                    <div class="card accent">
+                        <h4>小程序</h4>
+                        <ul>
+                            <li>HBuilder 4.41+ 支持微信，5.31+ 支持支付宝</li>
+                            <li>在 <code>manifest.json</code> 填入小程序 appid</li>
+                            <li>公众平台配置 request / upload / download / socket 合法域名</li>
+                            <li>发行后用开发者工具上传、提交审核</li>
+                        </ul>
+                    </div>
+                </div>
+                <p class="warning">uni-app x 编译到小程序默认使用 flex 布局，并启用 <code>virtualHost</code> 去掉组件外层节点。依赖“组件外层 DOM”的写法在 App 与小程序间可能表现不同。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>wgt 热更新：能做什么，不能做什么</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>能力</h4>
+                        <ul>
+                            <li>蒸汽模式 Android / iOS 支持（5.31+）</li>
+                            <li>wgt 包含 uvue、脚本、静态资源，不含原生插件</li>
+                            <li>zstd 压缩，下载体积与解压速度优于 zip</li>
+                            <li>通过 <code>uni.installWgt</code> 安装，性能与原生一致</li>
+                        </ul>
+                    </div>
+                    <div class="card accent">
+                        <h4>边界</h4>
+                        <ul>
+                            <li>不能更新原生 SDK、权限、包名与证书</li>
+                            <li>会校验 appid、版本号、最低 Runtime 与编译规则版本</li>
+                            <li>iOS 热更新内容需符合 App Store 审核规则</li>
+                            <li>不同平台的 wgt 包不能混用</li>
+                        </ul>
+                    </div>
+                </div>
+                <pre><code class="language-typescript">uni.installWgt({
+  filePath: wgtPath,
+  success: () =&gt; {
+    console.log('资源安装成功，按策略重启生效')
+  },
+  fail: (err) =&gt; {
+    console.error('安装失败', err.errCode, err.errMsg)
+  }
+})</code></pre>
+                <p class="callout">生产环境建议使用 uni 升级中心：支持灰度、强制/静默更新、sha256 验签，并把下载与安装放到子线程。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>隐私合规：启动即弹窗</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  onLaunch(() =&gt; {
+    uni.getPrivacySetting({
+      success: (res) =&gt; {
+        if (res.needAuthorization) {
+          uni.openDialogPage({ url: '/pages/privacy/privacy' })
+        }
+      }
+    })
+  })
+&lt;/script&gt;</code></pre>
+                <ul>
+                    <li>uni-app x 没有老 uni-app 的原生隐私模板，开发者代码执行得足够早，需要自己先弹窗。</li>
+                    <li>用户同意前，不能调用任何涉及隐私的 API、组件或三方 SDK。</li>
+                    <li>弹窗不会阻塞首页打开；首页代码必须自己判断“是否已同意”，不能默认已授权。</li>
+                    <li>同意按钮必须是 <code>&lt;button open-type="agreePrivacyAuthorization"&gt;</code>，确保是用户真实操作。</li>
+                </ul>
+                <p class="warning">manifest 中 <code>app.initPrivacyAuthorization</code> 设为 <code>auto</code> 时，Android / 鸿蒙初始为未同意，iOS 初始为已同意；不要把它当成“用户已经授权系统权限”。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂隐私同意流程</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/privacy-flow.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/privacy-flow.svg" alt="首次启动展示隐私弹窗，同意后才初始化涉及隐私的 SDK"></a>
+                    <figcaption>首次启动 → 弹窗 → 同意后初始化 SDK</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>同意是初始化隐私 SDK 的前置条件。</li><li>拒绝后仍要能浏览基础内容；设置里的撤回入口形成回路。</li></ul></div>
+                <p class="warning">同意前不初始化涉及隐私的 SDK；撤回同意的入口要能找到。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>隐私政策要写什么</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>必写内容</h4>
+                        <ul>
+                            <li>收集哪些信息、用途、方式、保存期限</li>
+                            <li>权限清单与对应业务场景</li>
+                            <li>第三方 SDK 名称、收集内容、隐私政策链接</li>
+                            <li>用户如何查询、更正、删除、注销账号</li>
+                        </ul>
+                    </div>
+                    <div class="card accent">
+                        <h4>容易漏掉的</h4>
+                        <ul>
+                            <li>DCloud App 引擎本身会采集崩溃堆栈与设备信息</li>
+                            <li>广告、推送、地图、支付、一键登录等 SDK</li>
+                            <li>插件市场引入的 uts 插件所带的三方 SDK</li>
+                            <li>未成年人保护与个人信息出境场景</li>
+                        </ul>
+                    </div>
+                </div>
+                <p class="callout">隐私政策不是复制模板。用了哪个 SDK、调了哪个权限，就要写清楚；没用的不要写，写了却实际超范围收集，同样不合规。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>上架材料与审核要点</h2>
+                <table>
+                    <thead><tr><th>材料</th><th>用途</th><th>说明</th></tr></thead>
+                    <tbody>
+                        <tr><td>APP 备案</td><td>国内应用市场</td><td>按工信部要求完成备案，商店会校验</td></tr>
+                        <tr><td>软件著作权</td><td>多数安卓市场</td><td>证明权属，部分品类强制</td></tr>
+                        <tr><td>行业资质</td><td>新闻、教育、医疗、金融等</td><td>按应用实际功能准备，含三方服务</td></tr>
+                        <tr><td>隐私政策 URL</td><td>全部市场</td><td>可公网访问，内容与 App 实际一致</td></tr>
+                        <tr><td>截图 / 图标 / 描述</td><td>全部市场</td><td>不得出现其他品牌设备与水印</td></tr>
+                        <tr><td>测试账号</td><td>需要登录的应用</td><td>提供可完整体验的账号与说明</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">带账号体系的应用，Apple 与国内商店通常要求提供<strong>账号注销入口</strong>；仅提供“退出登录”不算注销。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>发布节奏与回滚</h2>
+                <div class="grid-3">
+                    <div class="card">
+                        <h4>内测</h4>
+                        <p>内部真机 + 自定义基座，覆盖低端机、弱网、权限拒绝、首次安装。</p>
+                    </div>
+                    <div class="card accent">
+                        <h4>灰度</h4>
+                        <p>先放小比例用户，观察崩溃率、接口错误率、启动耗时与关键转化。</p>
+                    </div>
+                    <div class="card green">
+                        <h4>全量</h4>
+                        <p>确认无异常后全量发布；保留上一版本安装包与 wgt，出问题可回退。</p>
+                    </div>
+                </div>
+                <ul>
+                    <li><code>versionName</code> 表达语义版本，<code>versionCode</code> 每次发版严格递增。</li>
+                    <li>只改页面与脚本：优先 wgt；动了原生插件、权限、SDK：必须整包更新。</li>
+                    <li>每次发布写清变更点、已知问题、回滚方式与负责人。</li>
+                </ul>
+                <p class="conclusion">发布不是“点一下打包”，而是一次<strong>可回滚的变更</strong>。能回滚，才敢快速迭代。</p>
+            </div>
+        </section>
+
+                <section class="slide">
+            <div class="slide-content">
+                <h2>完整案例：隐私弹窗与 Android 云打包</h2>
+                <p class="callout"><strong>目标</strong> 首次启动先弹隐私政策，同意后才初始化 SDK；云打包产出可安装的 APK。</p>
+                <pre class="workshop"><code class="language-json">// manifest.json（节选）
+{
+  "name": "校园活动助手",
+  "appid": "__UNI__XXXXXXX",
+  "versionName": "1.0.0",
+  "versionCode": 100,
+  "uni-app-x": {}
+}
+
+// App.uvue
+onLaunch(() =&gt; {
+  uni.getPrivacySetting({
+    success: (res) =&gt; {
+      if (res.needAuthorization) {
+        uni.openDialogPage({ url: '/pages/privacy/privacy' })
+      }
+    }
+  })
+})
+
+&lt;!-- 隐私页按钮 --&gt;
+&lt;button open-type="agreePrivacyAuthorization" @agreeprivacyauthorization="onAgree"&gt;
+  同意并继续
+&lt;/button&gt;</code></pre>
+                <p class="warning"><strong>验收</strong> 首次启动出现隐私弹窗；同意前不初始化推送/统计；同意后进入首页；云打包下载 APK 并能安装启动。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>常见报错与修复</h2>
+                <table>
+                    <thead><tr><th>现象 / 报错</th><th>原因</th><th>修复</th></tr></thead>
+                    <tbody><tr><td><code>包名不合法或重复</code></td><td>包名格式/归属冲突</td><td>用反写域名，确保唯一</td></tr><tr><td><code>证书与包名不匹配</code></td><td>换了包名或证书</td><td>用同一套正式证书重新打包</td></tr><tr><td><code>iOS 安装失败</code></td><td>证书与 Profile 不匹配</td><td>检查 App ID、设备、证书三者</td></tr><tr><td><code>隐私审核被拒</code></td><td>同意前初始化了 SDK</td><td>延后初始化，提供撤回入口</td></tr><tr><td><code>wgt 安装不生效</code></td><td>版本号或原生代码变更</td><td>递增版本，原生变更重新打包</td></tr></tbody>
+                </table>
+                <p class="callout">先定位第一条错误和对应文件，不要从最后一行开始猜。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测：发布与合规</h2>
+                <div class="qa"><details><summary>1. APK 和 AAB 怎么选？</summary><p>侧载和国内渠道用 APK；Google Play 用 AAB。</p></details><details><summary>2. 什么时候必须自定义基座？</summary><p>接入原生插件、推送、地图、支付，或需要自己的包名/证书时。</p></details><details><summary>3. 隐私合规的最低要求？</summary><p>首次启动展示政策、同意后再初始化 SDK、提供撤回入口。</p></details></div>
+                <p class="warning">先自己回答，再展开对照。答不出来就回到对应小节重看。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>发行检查表</h2>
+                <div class="checklist">
+                    <div>应用名称、图标、启动图、版本号已确认</div>
+                    <div>包名 / Bundle ID / 签名证书由团队妥善保管</div>
+                    <div>正式包使用正式证书，未混用调试基座</div>
+                    <div>目标平台均已真机验证，权限拒绝路径可走通</div>
+                    <div>启动即展示隐私政策，同意前不调用隐私 API</div>
+                    <div>隐私政策覆盖全部三方 SDK，URL 可公网访问</div>
+                    <div>APP 备案、软著、行业资质按市场要求准备</div>
+                    <div>已准备测试账号、截图、版本说明与回滚包</div>
+                </div>
+                <p class="callout">练习：为你前几章的项目写一份发行清单，列出 Android、iOS、Web、小程序四个目标分别缺什么材料、由谁准备。</p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="uni-app x 跨平台 App 开发教程"></script>
+</body>
+</html>

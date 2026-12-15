@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S02 · 数值计算与自动求导</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>S02 · 数值计算与自动求导</h1>
+            <p>具身智能（Embodied AI）· 32 讲</p>
+            <strong>把忘掉的微积分，用 NumPy 和 PyTorch 重新算一遍</strong>
+            <p class="annotation" style="margin-top:18px;font-size:.92em;"><a href="./sessions.html">← 32 讲目录</a>　·　<a href="./s01-course-map.html">← S01</a>　·　<a href="./s03-linear-algebra.html">S03 →</a></p>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲目标与路线</h2>
+                <div style="display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:1 1 380px;">
+                        <p style="margin:0 0 14px 0;color:#4B5563;"><strong>为什么现在学：</strong>把忘掉的微积分，用 NumPy 和 PyTorch 重新算一遍</p>
+                        <h3>学完你能</h3>
+                        <ul>
+                    <li>说清解析、数值差分、自动微分三种导数算法的误差与代价</li>
+                    <li>手算一个两层网络的反向传播，并用 PyTorch autograd 对上数字</li>
+                    <li>在精度、softmax、求逆与优化器上做出不退化的工程选择</li>
+                </ul>
+                        <p class="annotation">前置：S01 环境与 NumPy　·　配套实验：本讲第 6、12 页的 NumPy 代码</p>
+                    </div>
+                    <div style="flex:1 1 300px;">
+                        <h3>本讲路线</h3>
+                        <ol style="margin:0;padding-left:1.2em;line-height:1.95;color:#4B5563;">
+                            <li>导数不是公式，是“局部线性化”的斜率</li>
+                            <li>三种求导方式：精度、代价、适用场景不同</li>
+                            <li>数值差分：中心差分更准，但步长不是越小越好</li>
+                            <li>手写反向传播（一）：先算前向</li>
+                            <li>手写反向传播（二）：链式法则把误差逐层乘回去</li>
+                            <li>autograd 的四个动作：backwar…</li>
+                            <li>梯度默认累加：这是特性，不是 bug</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学这一讲之前：你只需要三样东西</h2>
+                <div class="intro-block">
+                    <p>本讲不要求你会推复杂公式，只要求三件可验证的小事。每件都能在 30 秒内做出来，就可以直接往下读；缺哪一项，先花 15 分钟补。</p>
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>前置知识</th><th>具体到哪一步</th><th>在哪补</th><th>本讲哪里用</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>导数与链式法则</td>
+                            <td>能对 $y=(2x+1)^3$ 求导，并代入 $x=1$ 得到 54</td>
+                            <td><a href="0-preliminary.html">0 · 预备知识</a>「先修定量自测」第 2 题</td>
+                            <td>第 5–8 页</td>
+                        </tr>
+                        <tr>
+                            <td>矩阵乘向量</td>
+                            <td>能算 $2\times2$ 矩阵乘 $2\times1$ 向量，知道 $(m\times n)(n\times p)$ 的形状</td>
+                            <td><a href="0-preliminary.html">0 · 预备知识</a>「诊断 2」</td>
+                            <td>第 7–8、14 页</td>
+                        </tr>
+                        <tr>
+                            <td>NumPy 与 PyTorch</td>
+                            <td>会建数组、会写 <code>torch.tensor(..., requires_grad=True)</code> 并调用 <code>.backward()</code></td>
+                            <td><a href="s01-course-map.html">S01 · 课程地图与环境</a></td>
+                            <td>第 6、9–12 页</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <h3>热身自测（3 题，5 分钟；答不出就看对应章节）</h3>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>热身 1：幂函数的导数</h3>
+                        <p>$f(x)=x^3$，求 $f'(2)$。</p>
+                        <div class="answer-section">
+                            <p>① 幂法则：$f'(x)=3x^2$；② 代入 $x=2$：$3\times4=12$。最终答案 12。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 2：链式法则</h3>
+                        <p>$y=(2x+1)^3$，求 $\mathrm dy/\mathrm dx$ 在 $x=1$ 的值。</p>
+                        <div class="answer-section">
+                            <p>① 外层求导：$3(2x+1)^2$；② 乘内层导数 2：$6(2x+1)^2$；③ 代入 $x=1$：$6\times3^2=54$。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 3：矩阵乘向量与矩阵乘矩阵</h3>
+                        <p>$A=\begin{pmatrix}1&2\\3&4\end{pmatrix}$，$x=\begin{pmatrix}1\\1\end{pmatrix}$。求 $Ax$ 与 $A^2$。</p>
+                        <div class="answer-section">
+                            <p>① $Ax$：第一行 $1\times1+2\times1=3$，第二行 $3\times1+4\times1=7$，所以 $Ax=(3,7)^{\mathsf T}$；② $A^2$ 第一行第一列 $1\times1+2\times3=7$，第一行第二列 $1\times2+2\times4=10$，第二行同理得 15、22；③ $A^2=\begin{pmatrix}7&10\\15&22\end{pmatrix}$。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning"><strong>如果 3 题错 2 题以上</strong>：不要硬读本讲，先回 <a href="0-preliminary.html">0 · 预备知识</a> 的「先修知识定量自测」做完第 1、2、6 题，再回 S01 把 NumPy 环境跑通。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>导数不是公式，是“局部线性化”的斜率</h2>
+                <p>先看一个数：$f(x)=\sin x$ 在 $x=1$ 处，$f(1)=0.84147$，$f'(1)=\cos1=0.54030$。把 $x$ 挪动 $0.01$，线性近似给出 $0.84147+0.54030\times0.01=0.84687$；真值是 $0.84683$，只差 $4.2\times10^{-5}$。</p>
+                <div class="eq-block">
+                    $$ f(x+\delta)=f(x)+f'(x)\delta+O(\delta^2) $$
+                </div>
+                <p>机器人里的“局部”算法，几乎都在重复这一步：用当前点的斜率，把一个小扰动变成一个小输出。区别只在于斜率是手推的、差分的，还是 autograd 算的。</p>
+                <table>
+                    <thead>
+                        <tr><th>场景</th><th>导数是什么</th><th>对应讲</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>正运动学</td><td>$J_{ij}=\partial p_i/\partial q_j$，末端位置对关节角</td><td>S07 雅可比</td></tr>
+                        <tr><td>逆运动学</td><td>用 $J$ 把末端误差变成关节修正量</td><td>S08 IK</td></tr>
+                        <tr><td>策略梯度</td><td>$\nabla_\theta\log\pi_\theta(a\mid s)$，动作概率对参数</td><td>S18–S19 强化学习</td></tr>
+                        <tr><td>动力学线性化</td><td>$A=\partial f/\partial x$，下一步状态对当前状态</td><td>S10–S11 动力学</td></tr>
+                    </tbody>
+                </table>
+                <p class="annotation">本讲只回答一个工程问题：这个斜率，怎么算得又快又准；算不准时，误差从哪里来。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>三种求导方式：精度、代价、适用场景不同</h2>
+                <p>同一个 $\cos1$，三种算法都能给出 0.5403，但背后的误差和成本完全不同。先把这张表记住，后面每一页都是在填表里的某一格。</p>
+                <table>
+                    <thead>
+                        <tr><th>方法</th><th>怎么得到</th><th>误差与代价</th><th>什么时候用</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>解析求导</td>
+                            <td>手推 $f'(x)$ 的公式，再代值</td>
+                            <td>公式误差为 0，只剩浮点运算的舍入；推导成本高，改模型要重推</td>
+                            <td>函数简单、公式已知，或作为标准答案</td>
+                        </tr>
+                        <tr>
+                            <td>数值差分</td>
+                            <td>用 $[f(x+h)-f(x)]/h$ 近似</td>
+                            <td>截断误差与舍入误差同时存在；每维要 1–2 次函数调用，高维很贵</td>
+                            <td>黑盒函数、检查解析梯度、没有计算图</td>
+                        </tr>
+                        <tr>
+                            <td>自动微分</td>
+                            <td>对计算图逐节点应用链式法则</td>
+                            <td>机器精度；一次反向约 2–3 倍前向；要存中间结果，占显存</td>
+                            <td>神经网络、复杂复合函数、PyTorch 默认</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <p><strong>自动微分不是数值差分，也不是符号求导。</strong>它把 $y=\sin x$ 拆成“读入 $x$、做 sin、输出 $y$”的图，反向时每个节点只乘一个局部导数 $\cos x$，所以既没有截断误差，也不需要把公式展开。</p>
+                <p class="annotation">经验法则：训练用 autograd；怀疑 autograd 时用中心差分抽查；只在公式简单或要写进论文时手推解析式。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>数值差分：中心差分更准，但步长不是越小越好</h2>
+                <p>前向差分用当前点和右边一点；中心差分用左右两边对称的点。对称让一阶误差项相互抵消，所以中心差分的截断误差从 $O(h)$ 降到 $O(h^2)$。</p>
+                <div class="eq-block"><span class="eq-label">式 S02-1 · 前向与中心差分</span>
+                    $$ \begin{aligned}
+                    f'_{\text{fwd}}(x)&=\frac{f(x+h)-f(x)}{h},\\
+                    f'_{\text{ctr}}(x)&=\frac{f(x+h)-f(x-h)}{2h}.
+                    \end{aligned} $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 S02-2 · 误差的量级</span>
+                    $$ \begin{aligned}
+                    e_{\text{fwd}}&=O(h)+\frac{O(\varepsilon)}{h},\\
+                    e_{\text{ctr}}&=O(h^2)+\frac{O(\varepsilon)}{h}.
+                    \end{aligned} $$
+                </div>
+                <p>第一项是截断误差：$h$ 越大，用一条直线替代曲线越不准。第二项是舍入误差：两个相近的数相减会丢掉有效位，$h$ 越小，这个差越接近浮点噪声。两者相加是一条 U 形曲线，最优点在 $h_{\text{fwd}}\sim\sqrt{\varepsilon}$、$h_{\text{ctr}}\sim\varepsilon^{1/3}$ 附近。</p>
+                <p>用 $f(x)=\sin x$、$x=1$、真值 $\cos1=0.540302305868$ 实测（float64）：</p>
+                <table>
+                    <thead>
+                        <tr><th>步长 $h$</th><th>前向误差</th><th>中心误差</th><th>谁在主导</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>$10^{-2}$</td><td>$4.22\times10^{-3}$</td><td>$9.01\times10^{-6}$</td><td>截断</td></tr>
+                        <tr><td>$10^{-4}$</td><td>$4.21\times10^{-5}$</td><td>$9.00\times10^{-10}$</td><td>截断</td></tr>
+                        <tr><td>$10^{-6}$</td><td>$4.21\times10^{-7}$</td><td>$2.77\times10^{-11}$</td><td>接近最优</td></tr>
+                        <tr><td>$10^{-8}$</td><td>$1.41\times10^{-8}$</td><td>$2.97\times10^{-9}$</td><td>舍入开始抬头</td></tr>
+                        <tr><td>$10^{-10}$</td><td>$5.85\times10^{-8}$</td><td>$5.85\times10^{-8}$</td><td>舍入</td></tr>
+                    </tbody>
+                </table>
+                <pre><code class="language-python">import numpy as np
+x = 1.0
+for h in [1e-2, 1e-4, 1e-6, 1e-8, 1e-10]:
+    fwd = (np.sin(x + h) - np.sin(x)) / h
+    ctr = (np.sin(x + h) - np.sin(x - h)) / (2 * h)
+    print(f"{h:.0e}  {abs(fwd - np.cos(x)):.2e}  {abs(ctr - np.cos(x)):.2e}")</code></pre>
+                <p class="warning"><strong>不要背“$h=10^{-6}$ 最好”</strong>：它依赖精度。float32 的 $\varepsilon\approx1.19\times10^{-7}$，中心差分的误差地板约 $10^{-5}$，最优步长约 $7\times10^{-3}$；同样的公式换成 float64，误差地板能到 $10^{-11}$，最优步长约 $10^{-5}$。第 11 页会把这件事量化。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>手写反向传播（一）：先算前向</h2>
+                <p>网络很小，但每一层的形状都和真实网络一样：输入 2 维，隐藏层 2 个 ReLU，输出 1 个标量。目标 $y=0$，损失用均方误差。</p>
+                <div class="eq-block">
+                    $$ h=W_1x+b_1,\quad a=\operatorname{ReLU}(h),\quad z=W_2a+b_2,\quad L=\tfrac12(z-y)^2 $$
+                </div>
+                <p>取 $x=(1,2)^{\mathsf T}$，$y=0$，参数为：</p>
+                <div class="eq-block">
+                    $$ \begin{aligned}
+                    W_1&=\begin{pmatrix}0.5&0.5\\-0.5&0.5\end{pmatrix},\quad b_1=(0,0)^{\mathsf T},\\
+                    W_2&=(1,-1),\quad b_2=0.
+                    \end{aligned} $$
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>量</th><th>计算</th><th>结果</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>$h_1$</td><td>$0.5\times1+0.5\times2+0$</td><td>$1.5$</td></tr>
+                        <tr><td>$h_2$</td><td>$-0.5\times1+0.5\times2+0$</td><td>$0.5$</td></tr>
+                        <tr><td>$a=\operatorname{ReLU}(h)$</td><td>两个分量都为正，原样通过</td><td>$(1.5,0.5)$</td></tr>
+                        <tr><td>$z$</td><td>$1\times1.5+(-1)\times0.5+0$</td><td>$1.0$</td></tr>
+                        <tr><td>$L$</td><td>$\tfrac12(1.0-0)^2$</td><td>$0.5$</td></tr>
+                    </tbody>
+                </table>
+                <p class="annotation">先只做前向。把 $h$、$a$、$z$ 的数值写在纸上，下一步反向时就不用反复代公式——这也是写反向传播代码时“缓存中间量”的原因。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>手写反向传播（二）：链式法则把误差逐层乘回去</h2>
+                <p>反向传播只有三种动作：标量对向量求导、乘转置、做外积。下面每一行都能在前向表里找到对应的数字。</p>
+                <div class="eq-block"><span class="eq-label">式 S02-3 · 两层网络的链式法则</span>
+                    $$ \begin{aligned}
+                    \frac{\partial L}{\partial z}&=z-y,\qquad
+                    \frac{\partial L}{\partial W_2}=\frac{\partial L}{\partial z}a^{\mathsf T},\\
+                    \frac{\partial L}{\partial a}&=W_2^{\mathsf T}\frac{\partial L}{\partial z},\qquad
+                    \frac{\partial L}{\partial h}=\frac{\partial L}{\partial a}\odot\mathbf 1[h\gt0],\\
+                    \frac{\partial L}{\partial W_1}&=\frac{\partial L}{\partial h}x^{\mathsf T},\qquad
+                    \frac{\partial L}{\partial b_1}=\frac{\partial L}{\partial h}.
+                    \end{aligned} $$
+                </div>
+                <p>代入 $z=1$、$y=0$、$a=(1.5,0.5)^{\mathsf T}$、$x=(1,2)^{\mathsf T}$：</p>
+                <div class="eq-block">
+                    $$ \frac{\partial L}{\partial z}=1,\quad
+                    \frac{\partial L}{\partial W_2}=(1.5,\ 0.5),\quad
+                    \frac{\partial L}{\partial b_2}=1 $$
+                </div>
+                <div class="eq-block">
+                    $$ \frac{\partial L}{\partial a}=(1,-1)^{\mathsf T},\quad
+                    \frac{\partial L}{\partial h}=(1,-1)^{\mathsf T},\quad
+                    \frac{\partial L}{\partial W_1}=\begin{pmatrix}1&2\\-1&-2\end{pmatrix},\quad
+                    \frac{\partial L}{\partial b_1}=(1,-1)^{\mathsf T} $$
+                </div>
+                <p>取学习率 $\eta=0.1$，沿负梯度走一步：$W_2'=(0.85,-1.05)$、$b_2'=-0.1$、$W_1'=\begin{pmatrix}0.4&0.3\\-0.6&0.7\end{pmatrix}$、$b_1'=(-0.1,0.1)^{\mathsf T}$。再前向一次，$h=(0.9,0.9)$、$z=-0.28$、$L=0.0392$，损失从 0.5 降到 0.0392。</p>
+                <p class="warning"><strong>形状检查</strong>：$\partial L/\partial W_1$ 必须和 $W_1$ 同形状 $2\times2$，$\partial L/\partial b_1$ 必须和 $b_1$ 同形状 $2$。如果算出来是转置，先检查外积顺序，不要先怀疑公式。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>autograd 的四个动作：backward、zero_grad、detach、no_grad</h2>
+                <p>PyTorch 把上面的链式法则自动做了，但四个动作各管一件事；混用它们，梯度就会悄悄错。</p>
+                <table>
+                    <thead>
+                        <tr><th>动作</th><th>做什么</th><th>常见误用</th><th>正确姿势</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td><code>backward()</code></td><td>从标量损失反向传播，把梯度加到叶子的 <code>.grad</code></td><td>对非标量张量直接调用</td><td><code>loss.backward()</code>；非标量要传 <code>gradient=</code></td></tr>
+                        <tr><td><code>zero_grad()</code></td><td>清空上一轮的 <code>.grad</code></td><td>忘记调用，梯度越加越大</td><td><code>optimizer.zero_grad(set_to_none=True)</code></td></tr>
+                        <tr><td><code>detach()</code></td><td>返回共享数据、但切断计算图的张量</td><td>detach 后还想让它参与反传</td><td>记录 target、日志、指标时用</td></tr>
+                        <tr><td><code>no_grad()</code></td><td>上下文内不建计算图</td><td>以为 <code>model.eval()</code> 会关闭梯度</td><td><code>with torch.no_grad():</code> 做推理</td></tr>
+                    </tbody>
+                </table>
+                <p>用第 7–8 页的同一组参数验证：</p>
+                <pre><code class="language-python">import torch
+x = torch.tensor([1., 2.])
+W1 = torch.tensor([[0.5, 0.5], [-0.5, 0.5]], requires_grad=True)
+b1 = torch.zeros(2, requires_grad=True)
+W2 = torch.tensor([1., -1.], requires_grad=True)
+b2 = torch.tensor(0., requires_grad=True)
+
+h = W1 @ x + b1
+a = torch.relu(h)
+z = W2 @ a + b2
+loss = 0.5 * (z - 0.0) ** 2
+loss.backward()
+print(W1.grad, W2.grad, b1.grad, b2.grad)
+# W1.grad = [[1, 2], [-1, -2]]；W2.grad = [1.5000, 0.5000]
+# b1.grad = [1, -1]；b2.grad = 1</code></pre>
+                <p class="annotation"><code>model.eval()</code> 只切换 Dropout/BatchNorm 的行为，不会关闭梯度；要省显存必须显式用 <code>no_grad</code>。反过来，<code>no_grad</code> 也不会改变已有计算图，只是让新操作不记录。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>梯度默认累加：这是特性，不是 bug</h2>
+                <p><code>.grad</code> 是一个缓冲区，<code>backward()</code> 做的是“加”而不是“覆盖”。所以连续两次反传，梯度会变成两倍；训练循环里不 zero，它就会变成所有历史 batch 的和。</p>
+                <pre><code class="language-python">x = torch.tensor(2., requires_grad=True)
+for _ in range(2):
+    y = x ** 2
+    y.backward()
+    print(x.grad)   # 第一次 4，第二次 8</code></pre>
+                <p>为什么这样设计：如果损失是 $L=L_1+L_2$，那么 $\partial L/\partial\theta=\partial L_1/\partial\theta+\partial L_2/\partial\theta$。一次反传累加两条支路，正好是多任务、GAN、梯度累积需要的语义。</p>
+                <div class="eq-block">
+                    $$ \frac{\partial}{\partial\theta}\sum_{i=1}^{B}L_i
+                    =\sum_{i=1}^{B}\frac{\partial L_i}{\partial\theta} $$
+                </div>
+                <p>标准的单卡训练循环，顺序不能反：</p>
+                <pre><code class="language-python">for x, y in loader:
+    optimizer.zero_grad(set_to_none=True)
+    loss = criterion(model(x), y)
+    loss.backward()
+    optimizer.step()</code></pre>
+                <p>如果想用小显存模拟大 batch，就每 <code>accum_steps</code> 个 micro-batch 才更新一次，并把每个 loss 除以 <code>accum_steps</code>：</p>
+                <pre><code class="language-python">loss = criterion(model(x), y) / accum_steps
+loss.backward()
+if (step + 1) % accum_steps == 0:
+    optimizer.step()
+    optimizer.zero_grad(set_to_none=True)</code></pre>
+                <p class="warning"><code>set_to_none=True</code> 会把 <code>.grad</code> 置为 <code>None</code>，省内存，也让“这一轮没有梯度”可被检查；写成 <code>False</code> 会写回 0，旧梯度仍占内存。需要把同一张图反传两次时才用 <code>retain_graph=True</code>，跨 batch 累积不需要它。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>float32 够快，但这四类计算必须用 float64</h2>
+                <p>float32 有 24 位二进制有效位，float64 有 53 位；机器精度 $\varepsilon$ 差约 $10^9$ 倍。平时训练用 float32 没问题，但下面四类计算会把这点精度放大成错误。</p>
+                <table>
+                    <thead>
+                        <tr><th>精度</th><th>尾数位</th><th>$\varepsilon$</th><th><code>1 + 1e-8</code></th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>float32</td><td>24</td><td>$1.19\times10^{-7}$</td><td><code>1.0</code>（被舍掉）</td></tr>
+                        <tr><td>float64</td><td>53</td><td>$2.22\times10^{-16}$</td><td><code>1.00000001</code></td></tr>
+                    </tbody>
+                </table>
+                <p><strong>第一类：长累加。</strong>顺序累加 1000 万个 0.1，float32 的结果是 $1.0879\times10^6$，比真值高 8.8%；float64 的相对误差约 $1.6\times10^{-10}$。NumPy 的 <code>np.sum</code> 用成对求和，结果好得多；但训练循环里手写的标量累加器不会自动享受这个优化。</p>
+                <pre><code class="language-python">import numpy as np
+s32 = np.cumsum(np.full(10_000_000, 0.1, dtype=np.float32))[-1]
+s64 = np.cumsum(np.full(10_000_000, 0.1, dtype=np.float64))[-1]
+print(s32, s64)   # 1.0879e6, 1.0000e6</code></pre>
+                <p><strong>第二类：条件数放大。</strong>线性方程 $Ax=b$ 的相对误差上界是 $\kappa(A)\varepsilon$ 量级。若 $\kappa=10^6$，float32 的 $\kappa\varepsilon\approx0.12$，解的相对误差可以到 12%；float64 只有 $2\times10^{-10}$。</p>
+                <div class="eq-block"><span class="eq-label">式 S02-4 · 条件数放大</span>
+                    $$ \begin{aligned}
+                    \frac{\|\delta x\|}{\|x\|}&\le\kappa(A)\frac{\|\delta b\|}{\|b\|},\\
+                    \kappa(A)&=\frac{\sigma_{\max}}{\sigma_{\min}}.
+                    \end{aligned} $$
+                </div>
+                <p><strong>第三类：数值差分与梯度检查。</strong>float32 的中心差分误差地板约 $10^{-5}$，float64 约 $10^{-11}$；<code>torch.autograd.gradcheck</code> 默认要求双精度。 <strong>第四类：离线几何。</strong>标定、SVD、点云配准、长基线三角化，坐标可能到 $10^3$ m，而容差是毫米级；float32 在 1000 附近的间隔已经是 $6.1\times10^{-5}$ m，再经过旋转和累加就不够用了。</p>
+                <p class="annotation">训练默认 float32（混合精度更快）；做验证、几何解算、病态线性代数时，把相关张量显式转成 <code>torch.float64</code> 或 <code>np.float64</code>，不要靠“看起来差不多”。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>数值稳定性：先减最大值，再取 exp；能解方程就别求逆</h2>
+                <p>不稳定不是“精度差一点”，而是中间量溢出或相消，最后得到 <code>nan</code>。下面三件事，任何一件写错都能让训练在一个 batch 内坏掉。</p>
+                <div class="eq-block"><span class="eq-label">式 S02-5 · 稳定 softmax 与 log-sum-exp</span>
+                    $$ \operatorname{softmax}(z)_i=\frac{e^{z_i-m}}{\sum_j e^{z_j-m}},\qquad m=\max_j z_j $$
+                    $$ \operatorname{logsumexp}(z)=m+\log\sum_j e^{z_j-m} $$
+                </div>
+                <p>取 $z=(1000,1001,1002)$：直接算 $e^{1000}$ 在 float64 里也已经溢出（$e^{709}$ 就到上限），float32 更早；减去最大值 1002 后，只需要算 $e^{-2},e^{-1},e^0$，得到 $(0.0900,0.2447,0.6652)$。$\operatorname{logsumexp}(z)=1002.4076$，而不是 $\log(\infty)$。</p>
+                <table>
+                    <thead>
+                        <tr><th>问题</th><th>不稳定写法</th><th>稳定写法</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>softmax</td><td><code>exp(z) / exp(z).sum()</code></td><td>先减 <code>z.max()</code>，再取 exp、归一化</td></tr>
+                        <tr><td>对数概率</td><td><code>log(softmax(z))</code></td><td><code>z - logsumexp(z)</code></td></tr>
+                        <tr><td>线性方程</td><td><code>inv(A) @ b</code></td><td><code>solve(A, b)</code></td></tr>
+                        <tr><td>最小二乘</td><td>显式解正规方程</td><td><code>lstsq</code> / QR / SVD</td></tr>
+                    </tbody>
+                </table>
+                <pre><code class="language-python">def softmax(z):
+    z = z - z.max(axis=-1, keepdims=True)
+    e = np.exp(z)
+    return e / e.sum(axis=-1, keepdims=True)
+
+def logsumexp(z):
+    m = z.max(axis=-1, keepdims=True)
+    return (m + np.log(np.exp(z - m).sum(axis=-1, keepdims=True))).squeeze(-1)</code></pre>
+                <p>矩阵求逆也不要显式做：<code>inv(A) @ b</code> 先花 $O(n^3)$ 求一个完整矩阵，再乘一次；<code>solve(A,b)</code> 用带主元的 LU 分解直接解，少一次矩阵乘，也不会把逆矩阵的误差带进中间量。最小二乘更不要形成 $A^{\mathsf T}A$：条件数会平方，$\kappa(A^{\mathsf T}A)=\kappa(A)^2$。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>优化器：学习率决定成败，裁剪与 Adam 只是补丁</h2>
+                <p>先看最简单的一维二次目标。梯度是 $\lambda\theta$，梯度下降就是乘一个系数：</p>
+                <div class="eq-block"><span class="eq-label">式 S02-6 · 一维二次目标的学习率</span>
+                    $$ L(\theta)=\tfrac12\lambda\theta^2,\qquad \theta_{t+1}=(1-\eta\lambda)\theta_t $$
+                </div>
+                <p>要收敛，必须 $0\lt\eta\lambda\lt2$，即 $\eta\lt2/\lambda$；收敛速度由 $|1-\eta\lambda|$ 决定。多维时，最大的特征值限制学习率上限，最小的特征值限制收敛速度，迭代次数大致按条件数 $\kappa=\lambda_{\max}/\lambda_{\min}$ 放大——这和第 11 页的矩阵条件数是同一件事。</p>
+                <table>
+                    <thead>
+                        <tr><th>优化器</th><th>更新方向</th><th>关键超参</th><th>直觉与适用</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>SGD</td><td>原始梯度 $g_t$</td><td>$\eta$</td><td>沿坡走；对梯度尺度敏感，大 batch/CNN 常泛化更好</td></tr>
+                        <tr><td>Momentum</td><td>梯度的指数平均 $v_t$</td><td>$\eta,\ \beta\approx0.9$</td><td>像小球带惯性，能冲过狭长山谷的抖动</td></tr>
+                        <tr><td>Adam</td><td>$g_t/\sqrt{\hat v_t}$，逐坐标缩放</td><td>$\eta\approx3\times10^{-4},\ \beta_1=0.9,\ \beta_2=0.999$</td><td>每个方向有自己的步长；Transformer/RL 常用，但泛化可能不如调好的 SGD</td></tr>
+                    </tbody>
+                </table>
+                <p>Adam 的直觉：如果某个参数的梯度一直很大，就把它除以一个大的历史均方根，步子自动变小；梯度稀疏或尺度差异大时，这比手调一个全局 $\eta$ 稳。代价是它可能把噪声也放大，且权重衰减要和自适应分母解耦（AdamW）。</p>
+                <p><strong>梯度裁剪</strong>是保险丝，不是发动机：当所有参数梯度的全局范数超过阈值，就整体按比例缩小。它防的是个别 batch 的爆炸，不修复错误的损失函数。</p>
+                <pre><code class="language-python">loss.backward()
+torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+optimizer.step()</code></pre>
+                <p class="warning"><strong>排错顺序</strong>：loss 不降先查学习率（太大震荡/发散，太小几乎不动）和输入归一化；再查梯度范数（突然到 $10^3$ 就裁剪并找原因）；最后才换优化器。换 Adam 之前，先用 SGD 把一个小模型跑通，能省掉很多“玄学调参”。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>三个常见坑：广播、in-place、把张量当数组</h2>
+                <p>这三类错误不会报语法错，只会让结果悄悄偏掉。共同点是：形状和计算图都“看起来对”。</p>
+                <table>
+                    <thead>
+                        <tr><th>坑</th><th>现象</th><th>原因</th><th>修法</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>广播维度</td>
+                            <td><code>(N,3) - (3,)</code> 会逐列减；若想逐行减就减错了轴。<code>(N,3) @ (3,)</code> 变成 <code>(N,)</code></td>
+                            <td>NumPy/PyTorch 从尾部对齐广播；一维向量没有“行/列”概念</td>
+                            <td>用 <code>keepdims=True</code>（NumPy）或 <code>keepdim=True</code>（PyTorch）；打印 <code>.shape</code>；需要矩阵乘时显式写 <code>(3,1)</code></td>
+                        </tr>
+                        <tr>
+                            <td>in-place 修改</td>
+                            <td>对叶子 <code>x += 1</code> 报 “leaf Variable … in-place operation”；<code>relu_</code> 后梯度不对</td>
+                            <td>原地改写破坏了反向需要的旧值/版本计数</td>
+                            <td>用 out-of-place 的 <code>x = x + 1</code>；改参数放在 <code>no_grad</code> 里</td>
+                        </tr>
+                        <tr>
+                            <td>把张量当数组</td>
+                            <td><code>.numpy()</code> 报错；<code>total += loss</code> 显存一直涨</td>
+                            <td>需要 grad 的张量不能直接转 NumPy；<code>total</code> 保留了整张计算图</td>
+                            <td><code>loss.detach().cpu().numpy()</code>；累计指标用 <code>loss.item()</code></td>
+                        </tr>
+                    </tbody>
+                </table>
+                <pre><code class="language-python"># 1) 每行减均值：PyTorch 用 dim/keepdim，NumPy 用 axis/keepdims
+x = x - x.mean(dim=1, keepdim=True)
+
+# 2) 记录 loss：用 item() 切断计算图
+total += loss.item()
+
+# 3) 需要 NumPy：先 detach 再转 CPU
+arr = loss.detach().cpu().numpy()</code></pre>
+                <p>调试时先打印形状，再打印 dtype，最后看 <code>requires_grad</code> 和 <code>grad_fn</code>；这三行信息能解释大多数“维度对但结果不对”。PyTorch 的 <code>torch.autograd.set_detect_anomaly(True)</code> 能定位 in-place/NaN 的反向位置，但会显著变慢，只在排错时打开。</p>
+                <p class="annotation">下一讲 S03 会把“广播”和“矩阵乘”彻底分开：<code>*</code> 是逐元素，<code>@</code> 是线性变换；今天先把形状检查变成肌肉记忆。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p>合上讲义，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。</p>
+                <table>
+                    <thead>
+                        <tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>☐</td><td>说出解析、数值、自动微分三者的误差来源与一次梯度的代价</td><td>第 5 页表</td><td>重读三种方法的“误差与代价”列</td></tr>
+                        <tr><td>☐</td><td>写出前向/中心差分公式，并解释 $h$ 太大、太小分别由什么误差主导</td><td>式 S02-1、S02-2</td><td>重读第 6 页的 U 形曲线与实测表</td></tr>
+                        <tr><td>☐</td><td>用 $\varepsilon$ 估算 float32/float64 下中心差分的最优步长量级</td><td>第 6、11 页</td><td>记住 $h_{\text{ctr}}\sim\varepsilon^{1/3}$，各代一次</td></tr>
+                        <tr><td>☐</td><td>手算 2→2→1 网络的前向、反向与一次参数更新</td><td>第 7–8 页、式 S02-3</td><td>从 $h=W_1x+b_1$ 重新算一遍，检查每个矩阵形状</td></tr>
+                        <tr><td>☐</td><td>区分 <code>backward</code>、<code>zero_grad</code>、<code>detach</code>、<code>no_grad</code></td><td>第 9 页表</td><td>各写一行最小代码，观察 <code>.grad</code> 与 <code>grad_fn</code></td></tr>
+                        <tr><td>☐</td><td>解释梯度为什么默认累加，以及梯度累积的正确写法</td><td>第 10 页</td><td>重读“两次 backward 得 4、8”的例子</td></tr>
+                        <tr><td>☐</td><td>判断一个计算该用 float32 还是 float64</td><td>第 11 页四类计算</td><td>用 $\kappa\varepsilon$ 估一次误差上界</td></tr>
+                        <tr><td>☐</td><td>写出数值稳定的 softmax 与 log-sum-exp，并说明为什么要减最大值</td><td>式 S02-5</td><td>用 $z=(1000,1001,1002)$ 手算一遍</td></tr>
+                        <tr><td>☐</td><td>解释为什么用 <code>solve</code>/<code>lstsq</code> 而不是 <code>inv</code>，以及正规方程为什么要少用</td><td>第 12 页</td><td>重读“条件数平方”那一句</td></tr>
+                        <tr><td>☐</td><td>根据现象判断学习率过大/过小，并说出裁剪与 Adam 各自解决什么问题</td><td>第 13 页</td><td>重读一维二次目标的收敛条件 $\eta\lt2/\lambda$</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 4 道题；做错 2 道以上，回到清单中标红的两条对应的页。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>习题（一）：反向传播与差分误差</h2>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：手算一个 2→2→1 网络的反向传播</h3>
+                        <p>输入 $x=(2,1)^{\mathsf T}$，目标 $y=1$，损失 $L=\tfrac12(z-y)^2$，ReLU 激活。参数：$W_1=\begin{pmatrix}0.2&0.4\\-0.1&0.3\end{pmatrix}$，$b_1=(0,0.1)^{\mathsf T}$，$W_2=(1,0.5)$，$b_2=-0.2$。求 $\partial L/\partial W_1$、$\partial L/\partial b_1$、$\partial L/\partial W_2$、$\partial L/\partial b_2$；取 $\eta=0.01$ 更新一次，并算出新损失。</p>
+                        <div class="answer-section">
+                            <p>① 前向：$h_1=0.2\times2+0.4\times1+0=0.8$，$h_2=-0.1\times2+0.3\times1+0.1=0.2$，两个都为正，$a=(0.8,0.2)^{\mathsf T}$；$z=1\times0.8+0.5\times0.2-0.2=0.7$；$L=\tfrac12(0.7-1)^2=0.045$。</p>
+                            <p>② 输出层：$\partial L/\partial z=z-y=-0.3$；$\partial L/\partial W_2=(-0.3)(0.8,0.2)=(-0.24,-0.06)$；$\partial L/\partial b_2=-0.3$。</p>
+                            <p>③ 隐藏层：$\partial L/\partial a=W_2^{\mathsf T}\partial L/\partial z=(-0.3,-0.15)^{\mathsf T}$；ReLU 两个分量都为正，所以 $\partial L/\partial h=(-0.3,-0.15)^{\mathsf T}$；$\partial L/\partial W_1=(-0.3,-0.15)^{\mathsf T}(2,1)=\begin{pmatrix}-0.6&-0.3\\-0.3&-0.15\end{pmatrix}$；$\partial L/\partial b_1=(-0.3,-0.15)^{\mathsf T}$。</p>
+                            <p>④ 更新：$W_1'=\begin{pmatrix}0.206&0.403\\-0.097&0.3015\end{pmatrix}$，$b_1'=(0.003,0.1015)^{\mathsf T}$，$W_2'=(1.0024,0.5006)$，$b_2'=-0.197$。</p>
+                            <p>⑤ 新前向：$h'=(0.818,0.209)^{\mathsf T}$，$z'=1.0024\times0.818+0.5006\times0.209-0.197\approx0.7276$；新损失 $L'=\tfrac12(0.7276-1)^2\approx0.0371$，比 0.045 小。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：中心差分的误差</h3>
+                        <p>$f(x)=e^x$，在 $x=0$ 处真值为 1。取 $h=10^{-2}$ 和 $h=10^{-8}$，分别计算前向差分与中心差分的绝对误差；用截断/舍入两项解释哪个 $h$ 更准，以及 $h=10^{-8}$ 时误差为什么反而变大。</p>
+                        <div class="answer-section">
+                            <p>① $h=10^{-2}$：前向 $(e^{0.01}-1)/0.01=1.0050167084$，误差 $5.0167\times10^{-3}$；中心 $(e^{0.01}-e^{-0.01})/(0.02)=1.0000166667$，误差 $1.6667\times10^{-5}$。中心差分的截断项约 $h^2/6=1.67\times10^{-5}$，与实测吻合；前向的截断项约 $h/2=5\times10^{-3}$，也吻合。</p>
+                            <p>② $h=10^{-8}$：前向与中心都得到 $0.999999993922529$，误差约 $6.08\times10^{-9}$。中心差分的截断项只有 $h^2/6\approx1.7\times10^{-17}$，但舍入项约 $\varepsilon/(2h)=2.22\times10^{-16}/(2\times10^{-8})\approx1.1\times10^{-8}$，已经占主导；两个相近的数相减，有效位被抵消。</p>
+                            <p>③ 结论：$h=10^{-2}$ 时中心差分已经很好；再减小到 $10^{-8}$ 不会更好，反而被浮点舍入卡住。float64 下中心差分的最优步长约 $10^{-5}$，误差地板约 $10^{-11}$。</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>习题（二）：zero_grad 排错与 softmax 稳定性</h2>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 3：训练循环漏了 zero_grad</h3>
+                        <p>下面这段循环没有清梯度。第 1 个 batch 的梯度范数是 1.0，第 2 个 batch 的梯度范数也是 1.0（方向相同）；第 3 步开始 loss 突然变成 NaN。写出第 2 步实际使用的梯度范数，解释原因，并给出两种修法（普通训练 / 梯度累积）。</p>
+                        <pre><code class="language-python">for x, y in loader:
+    loss = criterion(model(x), y)
+    loss.backward()
+    optimizer.step()</code></pre>
+                        <div class="answer-section">
+                            <p>① 第 1 步梯度范数 1.0；第 2 步 <code>backward()</code> 把新梯度加到旧的 <code>.grad</code> 上，实际范数是 $1.0+1.0=2.0$；第 $k$ 步是 $k$，不是 1.0。等效学习率随步数线性增长，所以几步后发散/NaN。</p>
+                            <p>② 原因：<code>.grad</code> 是累加缓冲区，<code>backward()</code> 不做覆盖；这不是 PyTorch 的 bug，而是多任务/梯度累积需要的语义。</p>
+                            <p>③ 普通训练：在 <code>loss.backward()</code> 之前调用 <code>optimizer.zero_grad(set_to_none=True)</code>。梯度累积：每 <code>accum_steps</code> 个 micro-batch 才 <code>step()</code> 一次，并在 <code>step()</code> 之后清梯度；每个 loss 先除以 <code>accum_steps</code>，保证总梯度与一个大 batch 同量级。</p>
+                            <p>④ 自检：清梯度后打印一次 <code>p.grad</code>，应为 <code>None</code>；第一步反传后的范数应等于单 batch 的 1.0。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 4：softmax 溢出</h3>
+                        <p>logits $z=(1000,1001,1002)$。直接算 <code>np.exp(z)</code> 会得到什么？写出稳定的 softmax 计算过程，给出三个概率和 $\operatorname{logsumexp}(z)$ 的数值。</p>
+                        <div class="answer-section">
+                            <p>① <code>np.exp(1000)</code> 在 float64 中也溢出为 <code>inf</code>（$e^{709}$ 已接近上限），三个 <code>inf</code> 相除得到 <code>nan</code>；float32 更早溢出。</p>
+                            <p>② 减最大值 $m=1002$：$z-m=(-2,-1,0)$；$e^{z-m}=(0.1353,0.3679,1.0000)$，和 $S=1.5032$。</p>
+                            <p>③ 概率 $=(0.1353,0.3679,1.0000)/1.5032=(0.0900,0.2447,0.6652)$，和严格为 1。</p>
+                            <p>④ $\operatorname{logsumexp}(z)=1002+\log(1.5032)=1002+0.4076=1002.4076$；不要先算 softmax 再取 log，否则小概率会下溢成 $-\infty$。</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>小结：把“会算”变成“算得准”</h2>
+                <div class="intro-block">
+                    <p>这一讲没有新的机器人学概念，只做了三件事：把导数拆成三种算法；把反向传播手算到具体数字；把“精度、稳定性、优化器”变成可检查的工程习惯。</p>
+                </div>
+                <ul>
+                    <li><strong>算法选择</strong>：解析求导给标准答案，数值差分做抽查，自动微分负责训练；三者的误差与代价不同，不能互相替代。</li>
+                    <li><strong>autograd 的语义</strong>：<code>backward</code> 累加、<code>zero_grad</code> 清空、<code>detach</code> 切断、<code>no_grad</code> 不建图；四个动作各管一件事。</li>
+                    <li><strong>数值卫生</strong>：长累加和病态解算用 float64；softmax 先减最大值；线性方程用 <code>solve</code>/<code>lstsq</code>，不要显式求逆。</li>
+                </ul>
+                <p>下一讲把这些“数”换成“矩阵”：矩阵乘法为什么是线性变换、特征值和 SVD 怎样描述“哪些方向能动、哪些方向动不了”，以及伪逆为什么是最小二乘的解。今天手算的梯度形状检查，会在那里变成维度规则。</p>
+                <p class="conclusion"><span class="highlight">下一讲</span>：<a href="s03-linear-algebra.html">S03 · 线性代数与几何直觉</a> —— 把矩阵看成变换，把分解看成几何。</p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

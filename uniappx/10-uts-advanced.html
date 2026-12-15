@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>UTS 进阶与原生能力 · uni-app x 跨平台 App 开发</title>
+    <link rel="icon" href="./icons/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="./css/theme.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <span class="eyebrow">CHAPTER 10 · UTS ADVANCED</span>
+            <h1>UTS 进阶与原生能力</h1>
+            <p>class · interface · 泛型 · 条件编译 · Android / iOS 原生能力</p>
+            <strong>把手机系统能力接进你的 App</strong>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>从“会写类型”到“能接原生”</h2>
+                <div class="grid-3">
+                    <div class="card">
+                        <h4>语言层</h4>
+                        <p>class、interface、继承、泛型，用来组织复杂业务与可复用契约。</p>
+                    </div>
+                    <div class="card accent">
+                        <h4>平台层</h4>
+                        <p>条件编译 + 原生 API 导入，让同一份代码在各平台调用各自能力。</p>
+                    </div>
+                    <div class="card green">
+                        <h4>插件层</h4>
+                        <p><code>uni_modules</code> + <code>utssdk</code>，把原生能力封装成可复用、可发布的插件。</p>
+                    </div>
+                </div>
+                <p class="conclusion">页面里写业务，插件里写原生。原生代码不要散落在各个 <code>.uvue</code> 中。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>class：属性、构造函数、继承</h2>
+                <pre><code class="language-typescript">class Animal {
+  name : string = ''
+
+  constructor(name : string) {
+    this.name = name
+  }
+
+  speak() : string {
+    return this.name + ' 发出了声音'
+  }
+}
+
+class Dog extends Animal {
+  constructor(name : string) {
+    super(name)
+  }
+
+  override speak() : string {
+    return super.speak() + '：汪！'
+  }
+}
+
+const dog = new Dog('旺财')
+console.log(dog.speak())   // 旺财 发出了声音：汪！</code></pre>
+                <p class="warning">iOS 平台重写父类构造函数时，需要在构造函数前加 <code>@UTSiOS.override</code>；跨端代码要留意平台注解。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>interface 与 type 怎么选</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>type：描述数据结构</h4>
+                        <pre><code class="language-typescript">type Post = {
+  id : string;
+  title : string;
+  views : number
+}
+
+const post : Post = {
+  id: '1',
+  title: 'Hello',
+  views: 0
+}</code></pre>
+                    </div>
+                    <div class="card accent">
+                        <h4>interface：描述能力契约</h4>
+                        <pre><code class="language-typescript">interface Payable {
+  pay(amount : number) : boolean
+}
+
+class Wallet implements Payable {
+  pay(amount : number) : boolean {
+    return amount &lt;= 1000
+  }
+}</code></pre>
+                    </div>
+                </div>
+                <p class="callout">对象字面量只能赋给 <code>type</code>；需要“实现某个能力”时用 <code>interface</code> + <code>implements</code>。插件对外契约也推荐用 interface。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>泛型：让容器与函数复用类型</h2>
+                <pre><code class="language-typescript">type ApiResult&lt;T&gt; = {
+  code : number;
+  message : string;
+  data : T
+}
+
+function firstOrNull&lt;T&gt;(list : Array&lt;T&gt;) : T | null {
+  if (list.length == 0) return null
+  return list[0]
+}
+
+const result : ApiResult&lt;Array&lt;Post&gt;&gt; = {
+  code: 0,
+  message: 'ok',
+  data: []
+}
+
+const firstPost = firstOrNull&lt;Post&gt;(result.data)</code></pre>
+                <p>泛型不是“炫技”，它解决的是：同一套逻辑要处理不同类型，又不想丢失类型检查。请求封装、分页容器、缓存工具都适合用泛型。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>条件编译：一份代码，多端分支</h2>
+                <pre><code class="language-typescript">// #ifdef APP-ANDROID
+console.log('只有 Android 会编译这一行')
+// #endif
+
+// #ifdef APP-IOS
+console.log('只有 iOS 会编译这一行')
+// #endif
+
+// #ifdef APP
+console.log('Android / iOS / HarmonyOS 都会编译')
+// #endif
+
+// #ifndef WEB
+console.log('除 Web 之外都编译')
+// #endif</code></pre>
+                <table>
+                    <thead><tr><th>标识</th><th>含义</th></tr></thead>
+                    <tbody>
+                        <tr><td><code>APP</code> / <code>APP-ANDROID</code> / <code>APP-IOS</code> / <code>APP-HARMONY</code></td><td>App 整体或具体平台</td></tr>
+                        <tr><td><code>WEB</code></td><td>浏览器</td></tr>
+                        <tr><td><code>MP-WEIXIN</code> 等</td><td>对应小程序平台</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂条件编译</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/conditional-compile.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/conditional-compile.svg" alt="同一份源码根据平台条件编译出 Android、iOS、鸿蒙和 Web 的产物"></a>
+                    <figcaption>同一份源码，按平台裁剪出不同产物</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>一个源文件根据平台条件分叉。</li><li>不满足条件的分支在编译期被裁掉，不会进入产物。</li></ul></div>
+                <p class="callout">条件编译是编译期行为，不满足的代码不会进入产物。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>调用原生能力的三种层次</h2>
+                <div class="steps">
+                    <div><strong>页面内直接调用</strong>：VDOM 模式的部分平台可在页面脚本 import 原生类，适合验证与临时方案。</div>
+                    <div><strong>封装为 uts 插件</strong>：跨端项目推荐做法，统一接口、隔离平台代码、可复用可发布。</div>
+                    <div><strong>使用现成插件</strong>：插件市场已有电量、扫码、推送、地图等能力，优先复用。</div>
+                </div>
+                <pre><code class="language-typescript">// VDOM 页面中的临时验证（Android）
+import Build from 'android.os.Build'
+console.log(Build.MODEL)
+console.log(uni.getSystemInfoSync().deviceModel)</code></pre>
+                <p class="warning">页面直接调用原生 API 会破坏跨端边界；正式项目应把它下沉到 <code>uni_modules</code> 插件中。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>uts 插件目录结构</h2>
+                <div class="file-tree"><span class="dir">uni_modules/</span>
+└─ <span class="dir">uts-getbatteryinfo/</span>
+   ├─ <span class="file">package.json</span>
+   └─ <span class="dir">utssdk/</span>
+      ├─ <span class="file">interface.uts</span>        <span class="comment"># 对外契约：类型、回调、错误码</span>
+      ├─ <span class="file">unierror.uts</span>         <span class="comment"># 统一错误对象实现（可选）</span>
+      ├─ <span class="dir">app-android/</span>
+      │  ├─ <span class="file">index.uts</span>        <span class="comment"># Kotlin 侧实现</span>
+      │  ├─ <span class="file">config.json</span>      <span class="comment"># 依赖、minSdk 等</span>
+      │  └─ <span class="file">AndroidManifest.xml</span>
+      ├─ <span class="dir">app-ios/</span>
+      │  └─ <span class="file">index.uts</span>        <span class="comment"># Swift 侧实现</span>
+      ├─ <span class="dir">app-harmony/</span>
+      │  └─ <span class="file">index.uts</span>        <span class="comment"># ArkTS 侧实现</span>
+      └─ <span class="dir">web/</span>
+         └─ <span class="file">index.uts</span>        <span class="comment"># JS 兜底实现</span></div>
+                <p>根目录 <code>index.uts</code> 是可选的总入口；分平台目录优先。调用方只依赖 <code>interface.uts</code> 暴露的能力。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>uni_modules 与插件类型</h2>
+                <table>
+                    <thead><tr><th>类型</th><th>目录 / 入口</th><th>用途</th></tr></thead>
+                    <tbody>
+                        <tr><td>UTS 插件</td><td><code>utssdk/</code></td><td>封装原生 API，页面像普通函数一样调用</td></tr>
+                        <tr><td>UTS 组件</td><td><code>components/</code> + <code>utssdk/</code></td><td>把原生 View 封装成 uvue 组件</td></tr>
+                        <tr><td>hybrid 插件</td><td><code>nativeResources/</code></td><td>复用已有 Android / iOS 原生工程</td></tr>
+                        <tr><td>uni-api 扩展</td><td><code>uni_modules/</code> 规范</td><td>为 uni 命名空间增加 API</td></tr>
+                        <tr><td>uasm / uni-gyp</td><td>高级原生构建</td><td>需要自定义编译流程时使用</td></tr>
+                    </tbody>
+                </table>
+                <p class="callout">先写 UTS 插件；只有已有原生工程或特殊构建需求时，才考虑 hybrid、uasm、uni-gyp。</p>
+                <p class="warning">插件目录、package.json、README 和示例要一起维护，否则别人装上也无法使用。</p>
+            </div>
+        </section>
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂 UTS 原生桥接</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/uts-bridge.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/uts-bridge.svg" alt="页面通过 UTS API 或插件调用 Android Kotlin、iOS Swift 与鸿蒙 ArkTS"></a>
+                    <figcaption>uvue → UTS API / 插件 → Kotlin / Swift / ArkTS</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>页面只依赖 UTS 接口，底层分别落到 Kotlin、Swift、ArkTS。</li><li>优先用官方 API；没有现成封装时才写原生插件。</li></ul></div>
+                <p class="callout">优先用官方 API；没有现成封装时才写插件。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>先定契约：interface.uts</h2>
+                <pre><code class="language-typescript">// utssdk/interface.uts
+export type GetBatteryInfoOptions = {
+  success ?: (res : GetBatteryInfoResult) =&gt; void
+  fail ?: (res : GetBatteryInfoFail) =&gt; void
+  complete ?: (res : GetBatteryInfoResult) =&gt; void
+}
+
+export type GetBatteryInfoResult = {
+  level : number;
+  isCharging : boolean
+}
+
+export type GetBatteryInfoErrorCode = 9010001
+
+export interface GetBatteryInfoFail extends IUniError {
+  errCode : GetBatteryInfoErrorCode
+}
+
+export type GetBatteryInfo = (options : GetBatteryInfoOptions) =&gt; void</code></pre>
+                <p class="callout">契约里不放任何 Kotlin / Swift 代码。这样页面、iOS、Android、HarmonyOS 看到的是同一套类型，IDE 也能正确提示。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>Android 实现：读取电池电量</h2>
+                <pre><code class="language-typescript">// utssdk/app-android/index.uts
+import Context from 'android.content.Context'
+import BatteryManager from 'android.os.BatteryManager'
+import { UTSAndroid } from 'io.dcloud.uts'
+import {
+  GetBatteryInfo, GetBatteryInfoOptions, GetBatteryInfoResult, GetBatteryInfoFail
+} from '../interface.uts'
+
+export const getBatteryInfo : GetBatteryInfo = (options : GetBatteryInfoOptions) : void =&gt; {
+  const context = UTSAndroid.getAppContext()
+  if (context == null) {
+    options.fail?.({ errCode: 9010001, errMsg: 'getAppContext is null' } as GetBatteryInfoFail)
+    return
+  }
+
+  const manager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+  const res : GetBatteryInfoResult = {
+    level: manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
+    isCharging: manager.isCharging()
+  }
+  options.success?.(res)
+  options.complete?.(res)
+}</code></pre>
+                <p><code>UTSAndroid.getAppContext()</code> 拿到应用上下文；<code>getSystemService</code> 取系统服务；返回前按契约回调。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>iOS 实现：UIDevice</h2>
+                <pre><code class="language-typescript">// utssdk/app-ios/index.uts
+import { UIDevice } from 'UIKit'
+import {
+  GetBatteryInfo, GetBatteryInfoOptions, GetBatteryInfoResult
+} from '../interface.uts'
+
+export const getBatteryInfo : GetBatteryInfo = (options : GetBatteryInfoOptions) : void =&gt; {
+  UIDevice.current.isBatteryMonitoringEnabled = true
+
+  const res : GetBatteryInfoResult = {
+    level: Number(UIDevice.current.batteryLevel * 100),
+    isCharging: UIDevice.current.batteryState == UIDevice.BatteryState.charging
+  }
+  options.success?.(res)
+  options.complete?.(res)
+}</code></pre>
+                <p class="callout">同一份契约，两个平台各写各的原生实现。页面层永远只看到 <code>getBatteryInfo</code> 和 <code>GetBatteryInfoResult</code>。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>页面调用：像普通 API 一样</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  import { getBatteryInfo } from '@/uni_modules/uts-getbatteryinfo'
+
+  const level = ref(-1)
+  const charging = ref(false)
+
+  const refresh = () =&gt; {
+    getBatteryInfo({
+      success: (res) =&gt; {
+        level.value = res.level
+        charging.value = res.isCharging
+      },
+      fail: (err) =&gt; {
+        uni.showToast({ title: err.errMsg, icon: 'none' })
+      }
+    })
+  }
+
+  onReady(() =&gt; { refresh() })
+&lt;/script&gt;
+
+&lt;template&gt;
+  &lt;text&gt;电量：{{ level }}% · {{ charging ? '充电中' : '未充电' }}&lt;/text&gt;
+&lt;/template&gt;</code></pre>
+                <p class="warning">插件目录通常只被编译进自定义基座或正式包；标准基座里调用会报找不到模块，开发原生插件需制作<strong>自定义调试基座</strong>。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>插件开发流程</h2>
+                <div class="steps">
+                    <div>在 <code>uni_modules</code> 上右键新建 uts 插件，确定插件 id 与平台。</div>
+                    <div>写 <code>interface.uts</code>：参数、返回值、错误码、回调全部定型。</div>
+                    <div>分平台实现 <code>index.uts</code>：Android 用 Kotlin API，iOS 用 Swift API，Web 用 JS 兜底。</div>
+                    <div>在页面中 import 调用，先跑 Web 验证接口形状，再上真机验证原生分支。</div>
+                    <div>制作自定义基座，真机运行；用日志与断点定位平台差异。</div>
+                </div>
+                <p class="conclusion">先契约、后实现；先 Web、后真机。这样大部分逻辑问题在便宜的环节就能暴露。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>插件发布与授权</h2>
+                <ol>
+                    <li>补齐 <code>package.json</code>、README、示例页面和平台兼容性说明。</li>
+                    <li>在本地真机验证 Android / iOS / 鸿蒙，至少覆盖一台低端机。</li>
+                    <li>通过 HBuilderX 插件市场发布，选择免费、付费或授权模式。</li>
+                    <li>付费插件配置授权与 oath 校验，避免被直接复制分发。</li>
+                    <li>发布后维护版本号、更新日志和兼容范围。</li>
+                </ol>
+                <p class="warning">插件是给别人用的：文档、示例和错误提示，比多写一个高级功能更重要。</p>
+                <p class="callout">课程只要求会“用插件”和“写自己的 UTS 插件”；发布与售卖属于生态能力，用到再深入。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>原生插件的高频坑</h2>
+                <table>
+                    <thead><tr><th>坑</th><th>原因</th><th>处理</th></tr></thead>
+                    <tbody>
+                        <tr><td>标准基座找不到插件</td><td>原生代码未编入基座</td><td>制作自定义调试基座</td></tr>
+                        <tr><td>插件 import 外部文件失败</td><td>插件只能引用自身目录内文件</td><td>把依赖复制进插件或发布为独立插件</td></tr>
+                        <tr><td>Android 权限缺失</td><td>Manifest 未声明或未动态申请</td><td>声明权限并按运行时权限流程申请</td></tr>
+                        <tr><td>iOS 构造函数报错</td><td>缺少重写标记</td><td>加 <code>@UTSiOS.override</code></td></tr>
+                        <tr><td>回调不触发</td><td>在非主线程更新 UI</td><td>切回主线程再回调页面</td></tr>
+                        <tr><td>类型对不上</td><td>原生返回 <code>Int</code> / <code>Float</code></td><td>用 <code>toInt()</code> / <code>Number.from()</code> 转换</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+                <section class="slide">
+            <div class="slide-content">
+                <h2>完整案例：条件编译与泛型函数</h2>
+                <p class="callout"><strong>目标</strong> 同一个 platformName() 在 Android / iOS / 鸿蒙 / Web 返回不同值；泛型函数安全取首项。</p>
+                <pre class="workshop"><code class="language-typescript">// utils/platform.uts
+export function platformName() : string {
+  let name = 'unknown'
+  // #ifdef APP-ANDROID
+  name = 'android'
+  // #endif
+  // #ifdef APP-IOS
+  name = 'ios'
+  // #endif
+  // #ifdef APP-HARMONY
+  name = 'harmony'
+  // #endif
+  // #ifdef WEB
+  name = 'web'
+  // #endif
+  return name
+}
+
+export function firstOrNull&lt;T&gt;(list : Array&lt;T&gt;) : T | null {
+  return list.length &gt; 0 ? list[0] : null
+}
+
+// 页面中
+console.log('平台', platformName())
+const first = firstOrNull&lt;string&gt;(['a', 'b'])
+if (first != null) console.log(first)</code></pre>
+                <p class="warning"><strong>验收</strong> Android 输出 android，iOS 输出 ios，Web 输出 web；不满足条件的代码没有进入产物；空数组返回 null。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>常见报错与修复</h2>
+                <table>
+                    <thead><tr><th>现象 / 报错</th><th>原因</th><th>修复</th></tr></thead>
+                    <tbody><tr><td><code>条件编译没生效</code></td><td>宏写错或注释不完整</td><td>检查 // #ifdef 与 // #endif 成对</td></tr><tr><td><code>调用平台 API 编译失败</code></td><td>当前平台没有该 API</td><td>条件编译隔离，并准备降级</td></tr><tr><td><code>插件方法找不到</code></td><td>插件未注册或方法名不一致</td><td>检查 uni_modules 与声明文件</td></tr><tr><td><code>Int 不能赋给 number</code></td><td>原生类型与 UTS 类型不同</td><td>用 toInt() / Number.from() 转换</td></tr><tr><td><code>原生对象导致内存增长</code></td><td>创建后没有释放</td><td>在 onUnmounted 中 destroy</td></tr></tbody>
+                </table>
+                <p class="callout">先定位第一条错误和对应文件，不要从最后一行开始猜。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测：跨端与原生</h2>
+                <div class="qa"><details><summary>1. 条件编译在什么时候生效？</summary><p>编译期，不满足条件的代码不会进入最终产物。</p></details><details><summary>2. UTS 调用原生能力有哪三种层次？</summary><p>官方 uni API、UTS 插件、原生 SDK 桥接，优先用官方 API。</p></details><details><summary>3. 为什么原生对象要注意生命周期？</summary><p>它们不受 Vue 响应式管理，页面销毁后不释放会泄漏内存。</p></details></div>
+                <p class="warning">先自己回答，再展开对照。答不出来就回到对应小节重看。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>什么时候值得写插件</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>值得</h4>
+                        <ul>
+                            <li>官方 API 没有覆盖的系统能力</li>
+                            <li>需要接三方 SDK（推送、地图、支付）</li>
+                            <li>多处复用、需要稳定契约的原生能力</li>
+                            <li>性能敏感、必须走原生的计算或渲染</li>
+                        </ul>
+                    </div>
+                    <div class="card accent">
+                        <h4>不值得</h4>
+                        <ul>
+                            <li>纯 UI 与业务逻辑：用 uvue 组件即可</li>
+                            <li>官方 API 已覆盖：优先用 <code>uni.xxx</code></li>
+                            <li>只在一个页面用一次、无复用价值</li>
+                            <li>能用 Web 技术满足且性能可接受</li>
+                        </ul>
+                    </div>
+                </div>
+                <p class="callout">练习：把第 9 章的 JSON 工具函数升级为泛型请求封装；再为“获取电量”插件补一个 Web 兜底实现，保证三端都能跑。</p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="uni-app x 跨平台 App 开发教程"></script>
+</body>
+</html>

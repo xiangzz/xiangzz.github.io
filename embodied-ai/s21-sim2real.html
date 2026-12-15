@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S21 · Sim-to-Real</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>S21 · Sim-to-Real</h1>
+            <p>具身智能（Embodied AI）· 32 讲</p>
+            <strong>仿真里学会，真机上不崩</strong>
+            <p class="annotation" style="margin-top:18px;font-size:.92em;"><a href="./sessions.html">← 32 讲目录</a>　·　<a href="./s20-offline-rl.html">← S20</a>　·　<a href="./s22-vla-intro.html">S22 →</a></p>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲目标与路线</h2>
+                <div style="display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:1 1 380px;">
+                        <p style="margin:0 0 14px 0;color:#4B5563;"><strong>为什么现在学：</strong>仿真里学会，真机上不崩</p>
+                        <h3>学完你能</h3>
+                        <ul>
+                        <li>列出 sim2real 的四类差距</li>
+                        <li>设计域随机化范围</li>
+                        <li>用置信区间量化真机退化</li>
+                        </ul>
+                        <p class="annotation">前置：第 19 讲　·　配套：第 6/13 章算例</p>
+                    </div>
+                    <div style="flex:1 1 300px;">
+                        <h3>本讲路线</h3>
+                        <ol style="margin:0;padding-left:1.2em;line-height:1.95;color:#4B5563;">
+                            <li>课程学习与域随机化</li>
+                            <li>观测一致性：“仿真能跑真机不行”的头号原因</li>
+                            <li>sim2real 差距的量化：成功率区间与误…</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>课程学习与域随机化</h2>
+                <h3>Curriculum：让难度跟着成功率走</h3>
+                <div class="eq-block"><span class="eq-label">式 6-19 · 地形等级的升降规则</span>
+                    $$ \ell_{i+1}=\operatorname{clip}\Big(\ell_i+\mathbf{1}[p_i>0.8]-\mathbf{1}[p_i<0.2],\ 0,\ L\Big) $$
+                </div>
+                <p>其中 $p_i$ 是当前等级 $i$ 上的通过率，$L$ 是最高等级（此处的 $L$ 指等级上限，与第 7 页的损失 $L$ 无关）。ETH terrain curriculum（ANYmal 上下楼梯的核心机制）把地形划成网格难度矩阵：机器人<strong>走得远就升级到更难地形，摔倒或卡住就降级</strong>，等价于按当前能力自动分配训练分布。典型设置是 10 个等级、$20\ \text{m}\times20\ \text{m}$ 的网格、每级地形参数（台阶高度、碎石尺度、坡度）线性递增；升级阈值 0.8、降级阈值 0.2 是为了在“太简单”和“太难”之间留一条迟滞带，避免等级抖动。</p>
+                <ul>
+                    <li><strong>指令幅值递进</strong>：速度指令范围从 $\pm0.3$ m/s 逐步放宽到 $\pm1.5$ m/s，角速度从 $\pm0.3$ rad/s 到 $\pm1.0$ rad/s。</li>
+                    <li><strong>扰动强度递进</strong>：推力从 0.5 m/s 加到 2–3 m/s，负载从 0 加到体重的 10%–20%，观测噪声随训练进度加码。</li>
+                    <li><strong>课程不是“从易到难”一条线</strong>：更稳的做法是维护一个难度分布，按成功率做重采样（如同步淘汰“太简单”和“太难”的格子），让每个 batch 里既有成功样本也有失败样本。</li>
+                </ul>
+                <h3>域随机化（domain randomization）：把 sim-to-real gap 当分布覆盖问题</h3>
+                <pre><code class="language-yaml">randomization:                        # Isaac Lab 风格事件配置
+  push_robot:                         # 随机推力扰动：练鲁棒恢复
+    interval_range_s: [4.0, 4.0]      # 每 4 s 推一次
+    velocity: {x: [-1.0, 1.0], y: [-1.0, 1.0]}   # m/s 突加基座速度
+  base_mass:            {range: [-3.0, 3.0]}     # kg，负载不确定
+  foot_friction:        {range: [0.4, 1.5]}      # 摩擦系数
+  joint_friction:       {range: [0.0, 0.1]}
+  joint_damping:        {range: [0.8, 1.2], op: mul}   # 乘性扰动电机模型
+  latency:              {range: [0.01, 0.04]}    # 执行器延迟 10-40 ms！
+  obs_noise:                                       # 观测噪声（对齐真实传感）
+    base_acc: 0.3       # m/s^2
+    base_gyro: 0.2      # rad/s
+    joint_pos: 0.01     # rad</code></pre>
+                <ul>
+                    <li><strong>执行器延迟是最容易被漏掉的一项</strong>：真机 CAN/EtherCAT 链路 10–40 ms 延迟普遍存在；不建模延迟的策略上真机高频震荡甚至发散（对应 <a href="5-perception-state.html">5 · 感知与状态估计</a> 的延迟补偿）。延迟 20 ms 在 50 Hz 控制下就是整整一个控制周期，相位裕度（闭环稳定余量）会被吃掉一大截。</li>
+                    <li>随机化不是越多越好：过宽的范围让策略保守（“平均最优”等于平庸）。先窄后宽、按真机失败模式定向加随机化；摩擦 0.4–1.5 已经覆盖木地板、瓷砖、地毯的常见区间，再宽就会逼策略学一种“对任何地面都打滑”的步态。</li>
+                </ul>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>观测一致性：“仿真能跑真机不行”的头号原因</h2>
+                <div class="intro-block">
+                    <p>策略是函数 π(o)，训练与部署时 o 的<strong>任何一个比特分布不同</strong>，都等价于给策略喂 OOD（out-of-distribution，训练分布外）输入。部署前先过一遍这张清单，能消掉一半以上的真机失败。</p>
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>#</th><th>检查项</th><th>典型翻车方式</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>1</td><td>图像 resize 插值方式</td><td>训练用 bilinear，部署用 nearest / 不同库（PIL vs OpenCV vs torchvision）结果不同</td></tr>
+                        <tr><td>2</td><td>BGR vs RGB 通道顺序</td><td>OpenCV 默认 BGR，训练数据是 RGB，通道悄悄反了</td></tr>
+                        <tr><td>3</td><td>归一化均值 / 方差</td><td>用了 ImageNet 统计量而训练时用的是数据集自身统计量</td></tr>
+                        <tr><td>4</td><td>相机内参与畸变校正</td><td>训练数据做过 undistort，真机图像没做（或相反）</td></tr>
+                        <tr><td>5</td><td>本体状态顺序与单位</td><td>关节序 [shoulder, elbow...] 与 URDF 序不一致；弧度 vs 角度混用</td></tr>
+                        <tr><td>6</td><td>归一化统计量来源</td><td><strong>必须用训练集那份 mean/std 文件</strong>，绝不能在部署机上现算</td></tr>
+                        <tr><td>7</td><td>时间对齐</td><td>图像与关节状态相差 50 ms，高速运动时相当于观测“半个动作前”的世界</td></tr>
+                        <tr><td>8</td><td>坐标系约定</td><td>base_link vs world vs 相机系；ROS 的 x 前 z 上 vs 视觉库的 z 前 y 下</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">调试技巧：把真机采集的一帧观测<strong>原样喂给仿真里训好的策略</strong>，对比两边输出的动作。动作不一致 → 预处理有 bug；动作一致但真机跑不了 → 问题在动力学/延迟，不在观测。时间错位也能量化：图像与关节状态差 50 ms，在 1.5 m/s 下就是 7.5 cm 的位置偏差，已经大于多数抓取任务的容差。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>sim2real 差距的量化：成功率区间与误差分解</h2>
+                <p>“仿真 95%、真机 80%”本身不是结论，除非同时给出<strong>试验次数与置信区间</strong>。成功率是二项分布的比例（$\hat p=k/n$：$n$ 次试验成功 $k$ 次），小样本下正态近似会给出荒谬的区间（甚至越过 0 或 1），应使用 Wilson 得分区间：中心 $\tilde p$ 向 0.5 收缩，半宽里的方差仍用未收缩的 $\hat p(1-\hat p)/n$，再加 $z^2/(4n^2)$ 修正。</p>
+                <div class="eq-block"><span class="eq-label">式 13-14 · Wilson 得分区间</span>
+                    $$ \begin{aligned}
+                    \tilde p&=\frac{\hat p+z^2/(2n)}{1+z^2/n},\\
+                    \mathrm{CI}_{1-\gamma}&=\tilde p\pm
+                    \frac{z_{1-\gamma/2}\sqrt{\frac{\hat p(1-\hat p)}{n}+\frac{z^2}{4n^2}}}{1+z^2/n}
+                    \end{aligned} $$
+                </div>
+                <p>取 95% 置信水平（$\gamma=0.05$，$z_{1-\gamma/2}=z_{0.975}=1.96$）。仿真 190/200：中心 $\tilde p=(0.95+3.8416/400)/(1+3.8416/200)=0.9415$，半宽 $1.96\sqrt{0.95\times0.05/200+3.8416/160000}/(1+3.8416/200)=0.0311$，区间 $[0.910,0.973]$。真机 80/100：中心 $(0.80+3.8416/200)/(1+3.8416/100)=0.7889$，半宽 $1.96\sqrt{0.80\times0.20/100+3.8416/40000}/(1+3.8416/100)=0.0777$，区间 $[0.711,0.867]$。两个区间<strong>不重叠</strong>（0.867 &lt; 0.910），差距 15 个百分点在 5% 水平上显著；若只报点估计，读者无法判断这是真差距还是 100 次试验的随机波动。</p>
+                <table>
+                    <thead>
+                        <tr><th>指标</th><th>仿真</th><th>真机</th><th>差距</th><th>验收判据</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>任务成功率</td><td>190/200 = 95.0%</td><td>80/100 = 80.0%</td><td>−15.0 pp（百分点）</td><td>Wilson 95% 区间不重叠</td></tr>
+                        <tr><td>末端位置 RMSE</td><td>8 mm</td><td>22 mm</td><td>2.75×</td><td>≤15 mm</td></tr>
+                        <tr><td>接触力均值偏差</td><td>+2 N</td><td>+7 N</td><td>+5 N</td><td>≤3 N</td></tr>
+                        <tr><td>峰值接触力</td><td>45 N</td><td>68 N</td><td>+23 N</td><td>≤40 N（课程整机峰值力硬上限，不分部位，逐次 rollout 判定；标准按部位/面积的限值见式 13-12，两者不可换算）</td></tr>
+                        <tr><td>端到端延迟 p99</td><td>12 ms</td><td>41 ms</td><td>+29 ms</td><td>≤33 ms（30 Hz）</td></tr>
+                    </tbody>
+                </table>
+                <p>三个指标要一起看（表中数值为一组教学示例）：成功率回答“能不能完成任务”，轨迹跟踪误差 $e_{\text{trk}}=\sqrt{\frac1N\sum_k\|p_k-p_k^{d}\|^2}$ 回答“完成得像不像”，接触力偏差 $\Delta F=\frac1N\sum_k(F_k-F_k^{\text{sim}})$ 回答“接触是否过猛”。只看成功率会把“碰巧推过去”也算成功；只看跟踪误差会忽略接触瞬间的峰值力。延迟 p99 则是解释项：真机 41 ms 比仿真 12 ms 多 29 ms，足以让 3 Hz 闭环多滞后 31°。<strong>这里必须说清口径</strong>：本表的 40 N 是课程自定的整机峰值接触力上限（不分部位、取最保守值，逐次 rollout 判定），不是 ISO/TS 15066 按部位与接触面积给出的限值（式 13-12 在 10 cm² 上是 300 N）；两套口径服务不同目的，不能互相折算，课程验收只看 40 N。注意表内仿真峰值 45 N 已经超过 40 N 的课程上限——它说明这条策略连仿真验收都没过，不能拿“真机只差 23 N”当借口。</p>
+                <p><strong>样本量决定分辨率。</strong>18/20 = 90%，代入式 13-14：中心 $(0.9+3.8416/40)/(1+3.8416/20)=0.8356$，半宽 $1.96\sqrt{0.9\times0.1/20+3.8416/1600}/(1+3.8416/20)=0.1366$，Wilson 区间是 $[0.699,0.972]$，宽 27 个百分点，根本区分不了 80% 与 95%；要检测 5 个百分点的差异（80% 功效、双侧 5%），每组约需 $2(1.96+0.84)^2\times0.875\times0.125/0.05^2\approx690$ 次（$0.875=(\hat p_1+\hat p_2)/2$ 为两组比例的平均，0.84 是 80% 功效对应的 $z$）；检测 10 个百分点约 172 次/组。这就是为什么“真机跑 20 次，成功 18 次”不能作为部署证据。</p>
+                <p class="warning">Wilson 区间假设试验独立同分布，而真机试验往往按<strong>会话、物体、操作员</strong>成簇，同一 session 内的失败高度相关，真实不确定性比区间更宽。严谨做法是按 session 做分层或 bootstrap（有放回重采样，用来估计不依赖分布假设的区间），并预先注册成功判据（是否允许重试、部分成功怎么算）。否则换一个操作员、换一批物体，区间立刻失效——这不是统计细节，是部署结论能否复现的前提。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。页码按本课件当前顺序（标题页算第 1 页），式号不变。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>写出 MDP 五元组，并把四足速度跟踪任务的状态、动作、终止条件各填一项</td><td>第 4 页 · 式 6-1</td><td>重读该页要素表，遮住右列自己填一遍</td></tr>
+                        <tr><td>☐</td><td>判断一段代码的 TD 目标该不该加 $\gamma V_\phi(s_{t+1})$，并说出 terminated 与 truncated 的区别</td><td>第 4 页 · 式 6-4</td><td>看该页对比表最后两行，自己举一个“时间片用完”的例子</td></tr>
+                        <tr><td>☐</td><td>写出 PPO 的 clip 目标，并解释 $\hat A_t>0$ 与 $\hat A_t&lt;0$ 时各截断哪一侧</td><td>第 7 页 · 式 6-7</td><td>重读 clip 梯度语义那一段，画出 $r$–目标值的折线</td></tr>
+                        <tr><td>☐</td><td>说明 GAE 的 $\lambda$ 如何在偏差与方差之间插值，并算出 $\gamma=0.99,\lambda=0.95$ 的有效视界</td><td>第 7 页 · 式 6-8；第 16 页 · 式 6-32</td><td>手算 $1/(1-0.9405)=16.8$，再想 $\lambda=1$ 与 $\lambda=0$ 两个极端</td></tr>
+                        <tr><td>☐</td><td>按反向递推算 4 步 GAE 的 $\hat A_t$，并说明终止与截断如何改末端条件</td><td>第 16 页算例表</td><td>遮住表最后一列，从 $t=3$ 往前重算一遍</td></tr>
+                        <tr><td>☐</td><td>说出 PPO 与 SAC 在 on/off-policy、样本效率、墙钟上的三点差别，并给出真机选 SAC 的理由</td><td>第 6、8 页</td><td>重读「为什么真机 RL 必须 off-policy」那张表</td></tr>
+                        <tr><td>☐</td><td>用 $N_{\text{env}}\times T_{\text{roll}}$ 算一轮 batch，并解释为什么增加环境数不等于更快</td><td>第 9 页 · 式 6-14/6-15；第 17 页表</td><td>重读第 17 页“墙钟由总样本量 / 吞吐决定”一段</td></tr>
+                        <tr><td>☐</td><td>指出奖励表中哪一项可能被 reward hacking，并写出 potential-based shaping 的形式</td><td>第 10 页 · 式 6-17/6-18</td><td>给每一项写一个“钻空子”的例子，再对照该页 warning</td></tr>
+                        <tr><td>☐</td><td>说出 sim-to-real 高频震荡的三个原因与对应处理</td><td>第 12 页故障表；第 13 页安全层</td><td>按“延迟、观测、PD 增益”三列各写一条</td></tr>
+                        <tr><td>☐</td><td>解释 $n=20$、$\hat p=0.9$ 时 Wilson 区间为什么约 $\pm14$ 个百分点，以及为什么至少要 3 个 seed</td><td>第 14 页 · 式 6-22</td><td>把 $n=20,\hat p=0.9$ 代进公式，核对 $[0.70,0.97]$</td></tr>
+                        <tr><td>☐</td><td>写出策略梯度定理，并说明它为什么必须 on-policy</td><td>第 15 页 · 式 6-27/6-29</td><td>从式 6-25 的轨迹分布出发，自己推一遍 $\log P$ 项为何消失</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 5 道题；做错 2 道以上，回到清单里对应的两条重读，不要直接翻答案。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>自测题</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：为什么 PPO 用 clip 而不是 KL 惩罚来限制策略更新？</h3>
+                        <div class="answer-section">
+                            <p>① TRPO 的 KL 约束需要二阶优化（Fisher 向量积 + 共轭梯度 + 线搜索），实现复杂且难以在 4096 并行环境的 GPU 流水里高效跑；② $\operatorname{clip}(r,1-\epsilon,1+\epsilon)$ 直接截断重要性比，用一阶 SGD 达到“单步更新不过大”的类似效果，20 行代码、天然批量并行；③ 二者都不保证硬约束，实践中 PPO 常再叠加 KL 早停/自适应 lr 作双保险。clip 的梯度只在“继续朝同方向走”时为零，回撤方向仍有梯度，所以它是软约束。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：on-policy 算法（如 PPO）为什么不适合直接在真机上训练？</h3>
+                        <div class="answer-section">
+                            <p>on-policy 每次更新后旧样本即作废（策略已变，重要性采样方差爆炸）。真机单机器人吞吐仅约 $10^{5}$ 步/小时，PPO 需要 $10^{7}$–$10^{9}$ 步，折算数百到上万小时，还不含摔倒复位与硬件损耗。off-policy（SAC/RLPD）用 replay buffer 把每个真机样本复用几十次，样本效率高一到两个数量级，才使“几小时真机学会一个技能”成为可能。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3：四足策略在仿真里走得很稳，上真机立刻高频震荡，列出三个最可能的原因。</h3>
+                        <div class="answer-section">
+                            <p>① 训练时未建模执行器/通信延迟（真机 10–40 ms），闭环相位裕度被吃掉；② 观测不一致：真机 $\dot q$ 由编码器差分噪声大，仿真 $\dot q$ 干净——缺观测噪声随机化；③ 策略频率与下层控制不匹配或 PD 增益不一致（仿真 $K_p$ 与真机电流环整定后的有效增益不同）；④ 动作未限幅/未低通，策略输出了训练分布外的高频指令。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 4：4096 环境、24 步 rollout、5 epoch、4 mini-batch，一轮更新有多少样本被前向传播？约多少 FLOP？</h3>
+                        <div class="answer-section">
+                            <p>一次 rollout 有 $4096\times24=98{,}304$ 条 transition；5 个 epoch 共 $491{,}520$ 次样本前向。按每参数每样本 6 FLOP、参数量 $3.8\times10^{5}$ 估算，约 $6\times4.9152\times10^{5}\times3.8\times10^{5}\approx1.1\times10^{12}$ FLOP，即 1.1 TFLOP。这个量在 RTX 4090 上理论十几毫秒，实测更新阶段 0.3–0.5 秒，瓶颈在调度与访存。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5：同一条 transition，terminated 与 truncated 的 TD 目标差多少？</h3>
+                        <p>某条 transition 的 $r_t=0.40$、$\gamma=0.99$、$V_\phi(s_t)=2.30$、$V_\phi(s_{t+1})=2.50$。① 分别写出 terminated 与 truncated 的 $y_t$，两者差多少？② 若真实是 truncated，而代码按 terminated 算，这一条的 TD 误差 $\delta_t=y_t-V_\phi(s_t)$ 偏大还是偏小、偏多少？③ 这种错误在 episode 边界附近会让价值系统性高估还是低估？</p>
+                        <div class="answer-section">
+                            <p>① 按式 6-4：terminated 时 $d_t=1$，$y_t=r_t=0.40$；truncated 时 $d_t=0$，$y_t=0.40+0.99\times2.50=0.40+2.475=2.875$。两者相差 $2.475$。② 正确（truncated）的 $\delta_t=2.875-2.30=+0.575$；错算成 terminated 时 $\delta_t=0.40-2.30=-1.90$，误差偏小 $2.475$。③ 每个 episode 的时间上限处都少 bootstrap 一次未来回报，价值被系统性低估；策略会学到“在截止前主动结束更划算”，即正文所说的“在截止前故意摔倒”。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning"><strong>奖励权重是超参而非真理</strong>：任何权重表都必须在你自己的机器人上做消融，别把论文数字当配方直接抄。</p>
+                <p class="conclusion"><span class="highlight">RL 给了机器人“会动”的底座；下一章（<a href="7-imitation-learning.html">7 · 模仿学习与扩散策略</a>）解决“会做事”——当奖励写不出来时，向示范学习。</span></p>
+            </div>
+        </section>
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

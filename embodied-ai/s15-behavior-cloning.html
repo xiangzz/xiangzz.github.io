@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S15 · 监督学习与行为克隆</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>S15 · 监督学习与行为克隆</h1>
+            <p>具身智能（Embodied AI）· 32 讲</p>
+            <strong>有示范时，最划算的第一步</strong>
+            <p class="annotation" style="margin-top:18px;font-size:.92em;"><a href="./sessions.html">← 32 讲目录</a>　·　<a href="./s14-task-impedance.html">← S14</a>　·　<a href="./s16-act.html">S16 →</a></p>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲目标与路线</h2>
+                <div style="display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:1 1 380px;">
+                        <p style="margin:0 0 14px 0;color:#4B5563;"><strong>为什么现在学：</strong>有示范时，最划算的第一步</p>
+                        <h3>学完你能</h3>
+                        <ul>
+                        <li>写出 BC 的损失与训练循环</li>
+                        <li>解释多模态动作被平均的现象</li>
+                        <li>用 T² 推导分布偏移</li>
+                        </ul>
+                        <p class="annotation">前置：第 9 讲　·　配套：第 7 章训练命令</p>
+                    </div>
+                    <div style="flex:1 1 300px;">
+                        <h3>本讲路线</h3>
+                        <ol style="margin:0;padding-left:1.2em;line-height:1.95;color:#4B5563;">
+                            <li>行为克隆（Behavior Cloning,…</li>
+                            <li>DAgger 与逆强化学习简述</li>
+                            <li>核心难题：多模态动作分布</li>
+                            <li>分布偏移的定量推导：$T^{2}$ 到底从哪…</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>行为克隆（Behavior Cloning, BC）</h2>
+                <p>BC 把模仿学习化为<strong>监督学习</strong>：在示范数据集 $\mathcal{D}=\{(o_i,a_i)\}_{i=1}^{N}$ 上直接拟合策略 $\pi_\theta(a\mid o)$。它不建环境模型、不估计价值、不做在线探索，因此实现最简单，也最容易在长程任务上失败。</p>
+                <div class="eq-block"><span class="eq-label">式 7-1 · BC 的最大似然目标</span>
+                    $$ \hat\theta=\arg\min_{\theta}\ \mathbb{E}_{(o,a)\sim\mathcal{D}}\big[\ell\big(\pi_\theta(o),a\big)\big] $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 7-2 · 回归损失与离散交叉熵</span>
+                    $$ \ell_{\text{MSE}}=\|\pi_\theta(o)-a\|^{2},\qquad \ell_{\text{CE}}=-\sum_{d=1}^{D}\log p_\theta(b_d\mid o) $$
+                </div>
+                <p>其中 $D$ 是动作维度，$b_d$ 是第 $d$ 维动作被量化到的 bin（下条展开）。</p>
+                <p>三种损失的选择决定了策略能表达什么：</p>
+                <ul>
+                    <li><strong>MSE 回归</strong>：最简单，但多模态下（同一观测对应多种同样合理的动作，第 6 页展开）回归到条件均值，均值可能落在两个动作峰之间，物理上完全无效。</li>
+                    <li><strong>离散化交叉熵</strong>：每维动作量化成 256 个 bin，$-\sum_d\log p_\theta(\text{bin}_d\mid o)$，与语言模型词表统一，能表达多模态；RT-1 / RT-2 / OpenVLA 走这条路，代价是分辨率受 bin 数限制、自回归解码慢。</li>
+                    <li><strong>生成式建模</strong>：把 $a$ 当作条件生成目标，用 CVAE（条件变分自编码器，ACT）、扩散（Diffusion Policy，迭代去噪生成动作）或 flow matching（学速度场、少步生成，π0）建模 $p_\theta(a\mid o)$；表达力最强，推理最贵。</li>
+                </ul>
+                <h3>复合误差：为什么 BC 是 $O(\varepsilon T^{2})$</h3>
+                <p>设任务长度为 $T$ 步（一次 rollout 的控制步数）、单步策略在<strong>训练分布内</strong>的平均误差为 $\varepsilon$（Ross &amp; Bagnell, 2010, <em>A Reduction of Imitation Learning and Structured Prediction</em>）。示范数据只覆盖专家访问的状态分布 $d_{\pi^{*}}$；策略一旦偏出该分布，误差 $\varepsilon$ 让它进入<strong>没见过的状态</strong>，在陌生状态上误差更大，进一步偏离。用一个最坏情况模型量化：令 $q_t$ 为“到第 $t$ 步已经至少偏离一次”的概率，偏离后假设每步都错；记 $C$ 为整段 rollout 的累计犯错步数，则</p>
+                <div class="eq-block"><span class="eq-label">式 7-3 · 偏离概率递推与复合损失</span>
+                    $$ q_{t+1}=q_t+(1-q_t)\varepsilon,\qquad \mathbb{E}[C]\approx\sum_{t=0}^{T-1}q_t\approx\frac{\varepsilon T^{2}}{2} $$
+                </div>
+                <p>解出 $q_t=1-(1-\varepsilon)^{t}\approx\varepsilon t$，于是 $\mathbb{E}[C]=\sum_{t=0}^{T-1}q_t\approx\sum_{t=0}^{T-1}\varepsilon t=\varepsilon T(T-1)/2=O(\varepsilon T^{2})$。这就是“$T$ 翻倍、损失四倍”的来源，但它只在 $\varepsilon T\ll1$ 的小误差区成立：当 $\varepsilon T$ 接近 1，$q_t$ 很快饱和到 1，总损失趋近 $T$（每步都错），BC 从“缓慢变差”突然变成“完全失效”。数值上，$\varepsilon=0.01,T=100$ 时复合损失约 36.6 步，而 DAgger（用专家给策略自己访问到的状态打标签，第 5 页）的 $O(\varepsilon T)$ 只有 1 步；$T=1000$ 时，$\varepsilon=0.001$ 的 BC 约 367.7 步、$\varepsilon=0.01$ 约 900 步，而 DAgger 分别约 1 步与 10 步。长程任务必须靠动作分块（第 7 页）或 DAgger（第 5 页）续命。</p>
+                <p class="warning">$T^{2}$ 意味着<strong>在 $\varepsilon T\ll1$ 的区间里，horizon 翻倍、损失约翻四倍</strong>；一旦 $\varepsilon T$ 接近 1，BC 会直接崩到“每步都错”。BC 的两大续命手段：① 缩短有效 horizon——动作分块（第 7 页）；② 把策略自己的状态纳入训练——DAgger（第 5 页）。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>DAgger 与逆强化学习简述</h2>
+                <h3>DAgger（Dataset Aggregation，数据集聚合；Ross, Gordon &amp; Bagnell, 2011）</h3>
+                <pre><code class="language-text">for iteration i = 1..N:
+    1. 用当前策略 π_i 在环境中 rollout，收集它【实际访问到】的状态 {o_t}
+    2. 请专家对这些状态标注正确动作 a_t* = π*(o_t)   ← 关键：查询专家
+    3. 把 (o_t, a_t*) 并入训练集 D
+    4. 在 D 上重新训练得到 π_{i+1}
+（β 混合版本：前几轮让专家部分接管，逐步过渡到纯策略 rollout）</code></pre>
+                <div class="eq-block"><span class="eq-label">式 7-4 · 数据集聚合</span>
+                    $$ \mathcal{D}_i=\mathcal{D}_{i-1}\cup\big\{(s,\pi^{*}(s)):\ s\sim d_{\pi_i}\big\} $$
+                </div>
+                <p>式 7-4 用 $s$ 泛指状态/观测，与上文的 $o$ 同义。$\mathcal{D}_i$ 是第 $i$ 轮累积的数据集；$d_{\pi_i}$ 是第 $i$ 轮策略 $\pi_i$ 实际访问到的状态分布，与第 4 页的 $d_{\pi^{*}}$ 是同一定义。式 7-5 中的 $\hat\pi_i$ 是第 $i$ 轮由数据训练出的策略，$\pi_i$ 是它与专家按 $\beta_i$ 混合后真正用于 rollout 的策略。</p>
+                <div class="eq-block"><span class="eq-label">式 7-5 · β 混合 rollout</span>
+                    $$ \pi_i=\beta_i\,\pi^{*}+(1-\beta_i)\,\hat\pi_i,\qquad \beta_i\to0 $$
+                </div>
+                <ul>
+                    <li><strong>原理</strong>：训练分布从 $d_{\pi^{*}}$ 逐步变为 $d_{\pi_\theta}$，策略“在自己会犯错的地方”得到纠正，理论误差降为 <strong>$O(\varepsilon T)$</strong>。这个界需要“在线学习器无 regret（累积后悔不增长）”与 $\beta$ 混合两条技术假设；$\beta$ 从 1 退到 0 的过程就是“先让专家兜底、再逐步放手”。</li>
+                    <li><strong>代价</strong>：需要一个<strong>可在线交互查询的专家</strong>。在机器人上，这就是每轮都要人坐在遥操作设备前实时纠正——人力成本极高，且早期策略乱动时不安全。$\beta=1$ 的纯专家 rollout 等于重新采数据，$\beta=0$ 的纯策略 rollout 又可能摔坏硬件，中间的调度本身就是工程难题。</li>
+                    <li><strong>HG-DAgger</strong>（Human-Gated DAgger, Kelly et al. 2019）：反过来由<strong>人类决定何时介入</strong>，人接管期间产生的示范自动成为标注，降低了不安全探索，是目前真机上少数可行的变体。</li>
+                    <li><strong>为什么工业界很少真跑 DAgger</strong>：① 专家不可扩展（人不是 oracle 函数：oracle 指能对任意状态给出正确动作的专家）；② 每轮 rollout 都在真实硬件上磨损；③ 实践中“多采一些覆盖偏差状态的示范 + 动作分块”通常就够了。</li>
+                </ul>
+                <h3>逆强化学习（IRL）与 GAIL</h3>
+                <div class="eq-block"><span class="eq-label">式 7-6 · MaxEnt IRL 的轨迹分布</span>
+                    $$ p(\tau)\propto\exp\big(R(\tau)\big)=\exp\Big(\sum_{t}r(s_t,a_t)\Big) $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 7-7 · GAIL 的对抗目标</span>
+                    $$ \max_{\pi}\min_{D}\ \mathbb{E}_{\pi}\big[\log D(s,a)\big]+\mathbb{E}_{\pi^{*}}\big[\log\big(1-D(s,a)\big)\big] $$
+                </div>
+                <ul>
+                    <li><strong>IRL 目标</strong>：不是学策略，而是从示范<strong>反推奖励函数</strong> $r$，再用 RL 解出策略。好处是奖励可迁移到新动力学。</li>
+                    <li><strong>MaxEnt IRL</strong>（Ziebart et al. 2008）：假设专家轨迹概率与 $\exp(\text{回报})$ 成正比，消除“最优动作不唯一”的歧义；经典应用是行人轨迹与自动驾驶行为预测。</li>
+                    <li><strong>GAIL</strong>（Generative Adversarial Imitation Learning；Ho &amp; Ermon 2016）：跳过显式恢复奖励，用 GAN（生成对抗网络）式判别器 $D$ 区分“专家轨迹 vs 策略轨迹”，其输出直接当作策略梯度的奖励信号——对抗形式的隐式 IRL。式 7-7 的最优判别器满足 $D^{*}=\pi^{*}/(\pi+\pi^{*})$，代回去等价于最小化 JS 散度（Jensen–Shannon 散度，衡量两个分布差异）。</li>
+                    <li><strong>实用边界</strong>：两者都需要大量在线交互采样，<strong>真机上极少使用</strong>；主要活跃在自动驾驶仿真与运动生成研究中。</li>
+                </ul>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>核心难题：多模态动作分布</h2>
+                <div class="intro-block">
+                    <p>同一观测下，人类示范往往包含<strong>多种同样合理的动作</strong>：绕过障碍物可以走左边也可以走右边；抓杯子可以从把手抓也可以从杯身抓。数据里的 $p(a\mid o)$ 是<strong>多峰的</strong>，而 MSE 回归学到的是<strong>条件均值</strong>——均值可能落在两个峰之间，<strong>物理上完全无效</strong>。</p>
+                </div>
+                <div class="eq-block"><span class="eq-label">式 7-8 · MSE 的最优解是条件均值</span>
+                    $$ \pi_{\text{MSE}}(o)=\mathbb{E}[a\mid o]=\int a\,p(a\mid o)\,da $$
+                </div>
+                <p>对 $\int (a-\pi)^2p(a\mid o)\,da$ 关于 $\pi$ 求导并令其为零，即得 $\pi=\mathbb{E}[a\mid o]$。</p>
+                <div class="eq-block"><span class="eq-label">式 7-9 · 双峰分布下的均值陷阱</span>
+                    $$ p(a\mid o)=\tfrac12\delta(a+1)+\tfrac12\delta(a-1)\ \Rightarrow\ \pi_{\text{MSE}}=0,\quad \mathbb{E}\big[(a-\pi_{\text{MSE}})^{2}\big]=1 $$
+                </div>
+                <p>其中 $\delta(\cdot)$ 是狄拉克 δ 函数，表示概率集中在 $a=\pm1$ 两点。两个峰各占一半时，均值的平方误差是 1.0，而任选一个峰的平方误差只有 0.5——<strong>均值把误差翻倍，还落在数据密度为零的位置</strong>。从方差分解看（全方差公式），$\operatorname{Var}(a)=\operatorname{Var}(\mathbb{E}[a\mid o])+\mathbb{E}[\operatorname{Var}(a\mid o)]$：MSE 只拟合第一项，把第二项（同一观测下的多模态性）当成噪声抹平。机器人执行时不会“平均两条绕行路线”，只会撞上障碍物。</p>
+                <pre><code class="language-text">        障碍物的“绕行”示范（同一状态 o，两类合理动作）：
+
+              ┌─────────┐
+     示范A ──▶│  障碍物  │◀── 示范B          MSE 学到的是 a = (A+B)/2：
+     （从上绕）└─────────┘   （从下绕）              直接撞上去！
+
+     动作分布 p(a|o)：                MSE 解：
+        ▲ p                              ▲ p
+        │  ╱╲      ╱╲                    │  ╱╲      ╱╲
+        │ ╱  ╲    ╱  ╲                   │ ╱  ╲    ╱  ╲
+        │╱ A  ╲__╱ B  ╲                  │╱ A  ╲_▲_╱ B  ╲   ← 回归到均值
+        └──────────────▶ a               └───────│──────▶ a
+                                          均值处的动作概率密度最低、
+                                          且没有任何一条示范走过</code></pre>
+                <table>
+                    <thead>
+                        <tr><th>解决路线</th><th>建模方式</th><th>代表工作</th><th>优缺点</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>动作离散 token</td><td>每维动作量化为 bin，交叉熵分类</td><td>RT-1 / RT-2 / OpenVLA / π0-FAST</td><td>天然多峰、与 LLM 统一；分辨率受 bin 数限制、自回归解码慢</td></tr>
+                        <tr><td>混合密度网络 MDN</td><td>输出 $K$ 个高斯的权重/均值/方差</td><td>Bishop 1994，早期机器人控制</td><td>解析可微；$K$ 难定，高维动作下表达力弱</td></tr>
+                        <tr><td>高斯混合 GMM 头</td><td>输出 GMM 参数，采样或取最大分量</td><td>部分操作策略网络</td><td>比 MDN 工程化；仍是参数化分布，模式数固定</td></tr>
+                        <tr><td>CVAE</td><td>隐变量 $z$ 选择模式，解码出动作块</td><td>ACT（Zhao et al. 2023）</td><td>训练稳定、推理只需一次前向；生成分辨率不如扩散</td></tr>
+                        <tr><td>扩散模型</td><td>迭代去噪生成动作序列</td><td>Diffusion Policy（Chi et al. 2023）</td><td>表达任意多峰分布、精度高；推理需多步去噪</td></tr>
+                        <tr><td>Flow Matching</td><td>学习速度场，沿直线路径少步生成</td><td>π0（2024）、π0.5</td><td>约 10 步即可采样，适合高频控制；实现较新</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">2023 年之后的操作策略史，基本就是“换一种更强的条件生成模型来拟合多模态动作分布”的历史。</span></p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>分布偏移的定量推导：$T^{2}$ 到底从哪来</h2>
+                <p>第 4 页给了结论，这里把“偏离概率”一步步算出来。假设：① 策略在专家分布上的单步错误率为 $\varepsilon$；② 一旦进入训练分布之外，最坏情况每步都错；③ 错误不可恢复（BC 没有在线纠正）。令 $q_t$ 为“到第 $t$ 步已至少偏离一次”的概率，$q_0=0$。第 $t$ 步仍未偏离的概率是 $1-q_t$，其中又有 $\varepsilon$ 的概率犯错并偏离，因此</p>
+                <div class="eq-block"><span class="eq-label">式 7-22 · 偏离概率的递推</span>
+                    $$ q_{t+1}=q_t+(1-q_t)\,\varepsilon,\qquad q_0=0 $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 7-23 · 闭式解与小误差近似</span>
+                    $$ q_t=1-(1-\varepsilon)^{t}\approx\varepsilon t-\tfrac{1}{2}\varepsilon^{2}t^{2} $$
+                </div>
+                <p>把小误差近似代进总损失 $\mathbb{E}[C]=\sum_{t=0}^{T-1}q_t$，得到 $\varepsilon T(T-1)/2$，即 $O(\varepsilon T^{2})$；严格求和用等比数列 $\sum_{t=0}^{T-1}(1-\varepsilon)^{t}=\frac{1-(1-\varepsilon)^{T}}{\varepsilon}$，得</p>
+                <div class="eq-block"><span class="eq-label">式 7-24 · 复合损失的闭式</span>
+                    $$ \mathbb{E}[C]=T-\frac{1-(1-\varepsilon)^{T}}{\varepsilon}\approx\frac{\varepsilon T(T-1)}{2} $$
+                </div>
+                <p>DAgger 把训练分布拉回策略自己的分布，每步的偏离概率被压回 $\varepsilon$，不再有“偏离后一直错”的放大器：</p>
+                <div class="eq-block"><span class="eq-label">式 7-25 · DAgger 的线性误差界</span>
+                    $$ \mathbb{E}[C_{\text{DAgger}}]\le\varepsilon T $$
+                </div>
+                <table>
+                    <thead><tr><th>$\varepsilon$</th><th>$T$</th><th>BC 闭式（步）</th><th>$\varepsilon T^{2}/2$ 近似</th><th>DAgger $\varepsilon T$</th><th>BC/DAgger</th></tr></thead>
+                    <tbody>
+                        <tr><td>0.01</td><td>50</td><td>10.5</td><td>12.5</td><td>0.5</td><td>21</td></tr>
+                        <tr><td>0.01</td><td>100</td><td>36.6</td><td>50.0</td><td>1.0</td><td>37</td></tr>
+                        <tr><td>0.001</td><td>500</td><td>106.4</td><td>125.0</td><td>0.5</td><td>213</td></tr>
+                        <tr><td>0.001</td><td>1000</td><td>367.7</td><td>500.0</td><td>1.0</td><td>368</td></tr>
+                    </tbody>
+                </table>
+                <p>读表要注意两件事。第一，比值约等于 $T/2$：<strong>horizon 是复合误差的主放大器</strong>，不是 $\varepsilon$。第二，近似式只在 $\varepsilon T\ll1$ 时成立；$\varepsilon=0.01,T=1000$ 时 $\varepsilon T=10$，真实闭式已饱和到 900（接近“每步都错”），远小于 $\varepsilon T^{2}/2=5000$，再长就趋近 $T$——每步都错。这解释了为什么 BC 在短任务上“看起来还行”，一上长程就断崖式失败。</p>
+                <p>这个最坏情况模型偏悲观：真实示范里包含大量“纠偏”动作，策略偏离后仍可能自己回来；所以实际 BC 往往好于 $T^{2}$ 上界。但它给出的两条工程结论是稳的：① 缩短 horizon（动作分块）直接降低放大器的阶数；② 把策略自己访问的状态纳入训练（DAgger/HG-DAgger）把放大器拆掉。前者便宜、后者需要人，这就是工业界优先做分块的原因。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。页码按本课件当前顺序（标题页算第 1 页），式号不变。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>写出 BC 的最大似然目标，并说出 MSE 与交叉熵各自隐含的分布假设</td><td>第 4 页 · 式 7-1/7-2</td><td>分别用“高斯”和“类别分布”写一遍似然，再对照该页三条损失</td></tr>
+                        <tr><td>☐</td><td>用双峰例子算出 MSE 解为 0、误差 1.0 而任选一峰只有 0.5，并解释均值为什么物理上无效</td><td>第 6 页 · 式 7-8/7-9</td><td>重画该页的双峰图，把均值位置与两条绕行路线标在同一张图上</td></tr>
+                        <tr><td>☐</td><td>写出偏离概率递推，并算出 $\varepsilon=0.01,T=100$ 的复合损失 36.6 步</td><td>第 15 页 · 式 7-22~7-24</td><td>从 $q_{t+1}=q_t+(1-q_t)\varepsilon$ 起，先手算到 $T=5$ 找规律</td></tr>
+                        <tr><td>☐</td><td>解释 DAgger 为什么把 $T^{2}$ 降到 $T$，并说出它在真机上的两个代价</td><td>第 5 页 · 式 7-4；第 15 页 · 式 7-25</td><td>重读“为什么工业界很少真跑 DAgger”三条，各配一个场景</td></tr>
+                        <tr><td>☐</td><td>写出 ACT 的 CVAE 损失，并解释 $\beta=10$ 与 32 维 $z$ 各防什么</td><td>第 7 页 · 式 7-10/7-11</td><td>重读该页“训练时看真值、推理时采样”两段</td></tr>
+                        <tr><td>☐</td><td>由 $k,s,f$ 算出重叠步数、推理占空比与响应延迟，并判断单卡能否每步重规划</td><td>第 16 页 · 式 7-26/7-27</td><td>用 $k=100,s=10$ 重算表中一行，核对 16.5% 与 233 ms</td></tr>
+                        <tr><td>☐</td><td>说出扩散训练目标与 DDIM 推理的区别，并算出 10 步 DDIM 在 50 Hz 下超预算多少</td><td>第 8 页 · 式 7-14/7-15；第 17 页表</td><td>把 $N=10$ 代进 $T_{\text{total}}$，逐项加相机、编码、通信</td></tr>
+                        <tr><td>☐</td><td>比较 diffusion 与 flow matching 的路径、回归目标与采样步数</td><td>第 9 页 · 式 7-17~7-19</td><td>重读该页对比表前两行，自己举一个“路径更直”的例子</td></tr>
+                        <tr><td>☐</td><td>写出动作归一化/反归一化，并解释统计量为什么必须随 checkpoint 保存</td><td>第 12 页 · 式 7-20</td><td>重读“归一化统计量随数据集走”一条，写出部署端要加载的三个量</td></tr>
+                        <tr><td>☐</td><td>解释按帧划分验证集为什么会泄漏，并给出按 episode 划分的做法</td><td>第 12 页；第 14 页失败表</td><td>用“50 条 × 300 帧”的例子算一次孪生帧概率</td></tr>
+                        <tr><td>☐</td><td>由 $n$、$\hat p$ 判断置信区间宽度，并说明“20 次 90%”为什么不能宣称 90% 可信</td><td>第 13 页 · 式 7-21</td><td>代入 $n=20,\hat p=0.9$ 算半宽 0.13，再想 $n=138$ 的来历</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 5 道题；做错 2 道以上，回到清单里对应的两条重读，不要直接翻答案。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自测</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>Q1：为什么 BC 的复合误差是 $O(\varepsilon T^{2})$ 而 RL 不是？</h3>
+                        <div class="answer-section">
+                            <p>BC 只在专家状态分布 $d_{\pi^{*}}$ 上训练，策略自己 rollout 时访问的是 $d_{\pi_\theta}$：每步以 $O(\varepsilon)$ 概率偏离，一旦偏离就进入未训练过的状态，误差在剩余 $O(T)$ 步中持续复合，regret 达 $O(\varepsilon T^{2})$。RL 是 on-policy 优化——价值与策略始终在<strong>自己产生的状态分布</strong>上评估和改进，单步误差直接累加，是 $O(\varepsilon T)$。DAgger 通过在线专家标注把训练分布拉回策略分布，从而恢复 $O(\varepsilon T)$。注意这个 $T^{2}$ 只在 $\varepsilon T\ll1$ 时成立；$\varepsilon T$ 接近 1 时 BC 会饱和到“每步都错”。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>Q2：扩散策略推理慢（100 步去噪），有哪些优化手段？各付出什么代价？</h3>
+                        <div class="answer-section">
+                            <p>① DDIM 把采样降到 10–16 步：代价是轻微精度损失与确定性采样多样性下降；② 一致性模型/蒸馏到 1–4 步：需要额外蒸馏训练，极端少步时质量下降；③ 换 flow matching（直线路径，约 10 步）：需要重新训练；④ 系统层面：action chunk 缓存 + 异步推理（执行旧块的同时生成新块），代价是动作滞后约一个块长；⑤ 减小去噪网络（U-Net 通道数/层数）或量化：精度换延迟。按 50 Hz、20 ms 预算算，10 步 DDIM 在 4090 上仍要 24 ms，单靠换采样器不够，必须叠加动作块。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>Q3：ACT 的 chunk size 从 100 降到 10 会发生什么？temporal ensemble 能完全补救吗？</h3>
+                        <div class="answer-section">
+                            <p>开环段变短、反应更快，但逐步决策的抖动与模态间来回切换回来了，误差复合更接近 $O(\varepsilon T^{2})$。temporal ensemble 通过加权平均相邻块预测能显著平滑轨迹，但它只是“事后平均”，无法恢复长块带来的“一次规划、模态内一致”的性质；对需要长程一致性的任务（如绕障路线选择），小 chunk 仍会在模态边界处犹豫。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>Q4：50 Hz、$k=100$、单次推理 33 ms，若每 10 步重规划，重叠多少？推理占空比多少？</h3>
+                        <div class="answer-section">
+                            <p>重叠 $k-s=90$ 步，即 $90\times20=1800$ ms；占空比 $33/(10\times20)=16.5\%$。此时窗口内有 10 个 chunk，按 $m=0.01$ 的指数权重，有效融合样本数 $N_{\text{eff}}\approx9.25$。若改成每步重规划，占空比 165%，单卡推理跟不上控制周期，队列会持续积压。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>Q5：$\varepsilon=0.005$、$T=400$ 时，BC 的期望错步数是多少？近似式还能用吗？</h3>
+                        <p>① 用闭式 7-24 算；② 用 $\varepsilon T^{2}/2$ 算；③ 两者差多少、说明什么；④ DAgger 的 $\varepsilon T$ 是多少？</p>
+                        <div class="answer-section">
+                            <p>① $(1-\varepsilon)^{T}=0.995^{400}=e^{400\ln0.995}=e^{-2.005}\approx0.1346$；$\mathbb{E}[C]=400-(1-0.1346)/0.005=400-173.1=226.9$ 步。② $0.005\times400^{2}/2=400$ 步。③ 近似高估 $400-226.9=173.1$ 步（约 43%）；因为 $\varepsilon T=2$，已不在 $\varepsilon T\ll1$ 的区间，$q_t$ 很快饱和，真实曲线趋近 $T$，不会按 $T^{2}/2$ 继续涨。④ DAgger 为 $0.005\times400=2$ 步，BC/DAgger $\approx113$ 倍。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="conclusion"><span class="highlight">模仿学习的工程闭环 = 高质量示范（<a href="11-data-teleoperation.html">11 · 数据采集与遥操作</a>）+ 生成式动作头（CVAE/扩散/flow）+ 分块执行 + 可信评测。</span>四者缺一，成功率都会在真机上现出原形。下一章把这些策略装上语义大脑：<a href="8-vla-models.html">8 · VLA 大模型</a>。</p>
+            </div>
+        </section>
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

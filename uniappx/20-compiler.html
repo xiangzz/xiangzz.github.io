@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>编译器与多端产物 · uni-app x 跨平台 App 开发</title>
+    <link rel="icon" href="./icons/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="./css/theme.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+<section class="slide title-slide active">
+            <span class="eyebrow">CHAPTER 20 · COMPILER</span>
+            <h1>编译器与多端产物</h1>
+            <p>编译目标 · 条件编译 · 静态资源 · 运行环境 · 缓存</p>
+            <strong>代码是怎么变成 Android、iOS、鸿蒙和 Web 产物的</strong>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>编译器到底做了什么</h2>
+                <table>
+                    <thead><tr><th>阶段</th><th>输入</th><th>输出 / 动作</th></tr></thead>
+                    <tbody>
+                        <tr><td>解析</td><td><code>.uvue</code>、<code>.uts</code>、<code>pages.json</code>、<code>manifest.json</code></td><td>建立页面、组件、路由与配置模型</td></tr>
+                        <tr><td>转换</td><td>模板、脚本、样式</td><td>按平台生成 Kotlin / Swift / ArkTS / JavaScript</td></tr>
+                        <tr><td>裁剪</td><td>条件编译标记</td><td>不满足当前平台的代码不进入产物</td></tr>
+                        <tr><td>打包</td><td>编译结果、static 资源、配置</td><td>生成基座可运行的包或 Web / 小程序产物</td></tr>
+                    </tbody>
+                </table>
+                <p class="callout">编译期能做的事，不要拖到运行时。条件编译、静态资源路径、环境变量都属于编译期。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>各端编译目标</h2>
+                <table>
+                    <thead><tr><th>目标平台</th><th>逻辑层</th><th>渲染方式</th></tr></thead>
+                    <tbody>
+                        <tr><td>Android</td><td>Kotlin</td><td>原生视图（Vapor）</td></tr>
+                        <tr><td>iOS</td><td>Swift</td><td>原生视图（Vapor）</td></tr>
+                        <tr><td>HarmonyOS</td><td>ArkTS</td><td>原生视图（Vapor）</td></tr>
+                        <tr><td>Web</td><td>JavaScript</td><td>浏览器 DOM（VDOM）</td></tr>
+                        <tr><td>小程序</td><td>JavaScript</td><td>小程序渲染层（VDOM）</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">App 端和 Web / 小程序的运行时不同。同一个 API、同一个组件，在不同平台的行为可能不一样，必须查兼容性表。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>条件编译：一份代码，多端分支</h2>
+                <p>编译器根据平台标记裁掉不需要的代码。它发生在编译期，不是运行时 if。</p>
+                <pre class="workshop"><code class="language-typescript">export function platformName() : string {
+  let name = 'unknown'
+  // #ifdef APP-ANDROID
+  name = 'android'
+  // #endif
+  // #ifdef APP-IOS
+  name = 'ios'
+  // #endif
+  // #ifdef APP-HARMONY
+  name = 'harmony'
+  // #endif
+  // #ifdef WEB
+  name = 'web'
+  // #endif
+  return name
+}</code></pre>
+                <ul>
+                    <li><code>#ifdef</code> 与 <code>#endif</code> 必须成对。</li>
+                    <li>不满足条件的代码不会进入产物，也不会参与类型检查。</li>
+                    <li>平台专属 API 用条件编译隔离，并准备降级方案。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>静态资源：static 与 assets</h2>
+                <table>
+                    <thead><tr><th>位置</th><th>处理方式</th><th>引用方式</th></tr></thead>
+                    <tbody>
+                        <tr><td><code>static/</code></td><td>原样拷贝，不参与编译</td><td><code>/static/logo.png</code></td></tr>
+                        <tr><td>其他目录（如 <code>assets/</code>）</td><td>参与编译，可能被压缩或改名</td><td>先 <code>import</code>，再使用变量</td></tr>
+                    </tbody>
+                </table>
+                <pre class="workshop"><code class="language-html">&lt;!-- static：直接写路径 --&gt;
+&lt;image src="/static/logo.png" /&gt;
+
+&lt;!-- 非 static：先 import --&gt;
+&lt;script setup lang="uts"&gt;
+  import icon from '@/assets/icon.png'
+&lt;/script&gt;
+&lt;template&gt;
+  &lt;image :src="icon" /&gt;
+&lt;/template&gt;</code></pre>
+                <p class="warning">静态资源路径必须能被编译期分析。不要用运行时拼接的字符串去引用 static 里的文件，否则可能 404。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>运行环境：NODE_ENV 与自定义环境</h2>
+                <pre class="workshop"><code class="language-typescript">if (process.env.NODE_ENV == 'development') {
+  console.log('开发环境，使用本地接口')
+} else {
+  console.log('生产环境，使用正式接口')
+}</code></pre>
+                <ul>
+                    <li>HBuilderX 的“运行”对应 <code>development</code>，“发行”对应 <code>production</code>。</li>
+                    <li>命令行构建遵循同样的约定。</li>
+                    <li>自定义环境可在 <code>package.json</code> 或 <code>vue-config.js</code> 中配置，具体以编译文档为准。</li>
+                    <li>业务代码只读取一个配置出口，不要到处判断环境变量。</li>
+                </ul>
+                <p class="callout">把 <code>NODE_ENV</code> 当成构建开关，不要把它当运行时用户设置。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>编译缓存：什么时候该清</h2>
+                <ul>
+                    <li>编译器会缓存中间结果来加速构建，正常情况下不需要手动清理。</li>
+                    <li>改了 <code>pages.json</code>、<code>manifest.json</code>、原生配置后仍不生效，先停止运行并重新构建。</li>
+                    <li>升级 HBuilderX 或插件后出现奇怪错误，清理编译缓存再试。</li>
+                    <li>不要用“清缓存”掩盖真正的配置错误；先看第一条报错。</li>
+                </ul>
+                <p class="warning">热更新只替换页面与逻辑，不会应用 manifest、原生插件、权限与证书变更。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>调试编译产物</h2>
+                <table>
+                    <thead><tr><th>目标</th><th>工具</th><th>看什么</th></tr></thead>
+                    <tbody>
+                        <tr><td>Web</td><td>浏览器 DevTools</td><td>DOM、网络、控制台、断点</td></tr>
+                        <tr><td>Android / iOS / 鸿蒙</td><td>HBuilderX 控制台 + uni-app x DevTools</td><td>视图快照、请求、Storage</td></tr>
+                        <tr><td>原生视图层级</td><td>Android Studio Layout Inspector</td><td>UniView / UniTextView 层级</td></tr>
+                        <tr><td>编译失败</td><td>HBuilderX 控制台</td><td>第一条错误、出错文件与行号</td></tr>
+                    </tbody>
+                </table>
+                <p class="callout">先确认代码有没有执行，再确认数据对不对，最后才怀疑渲染与编译。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>完整案例：一份页面，两种产物</h2>
+                <p class="callout"><strong>目标</strong> 同一个页面显示当前平台和构建环境，并在 Web 与 Android 上各运行一次。</p>
+                <pre class="workshop"><code class="language-html">&lt;template&gt;
+  &lt;view class="page"&gt;
+    &lt;text&gt;平台：{{ platform }}&lt;/text&gt;
+    &lt;text&gt;环境：{{ env }}&lt;/text&gt;
+  &lt;/view&gt;
+&lt;/template&gt;
+
+&lt;script setup lang="uts"&gt;
+  let platform = 'unknown'
+  // #ifdef APP-ANDROID
+  platform = 'android'
+  // #endif
+  // #ifdef WEB
+  platform = 'web'
+  // #endif
+  const env = process.env.NODE_ENV
+&lt;/script&gt;</code></pre>
+                <p class="warning"><strong>验收</strong> Web 显示 web + development；Android 显示 android + development；发行模式下环境变为 production。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>常见编译问题</h2>
+                <table>
+                    <thead><tr><th>现象</th><th>原因</th><th>修复</th></tr></thead>
+                    <tbody>
+                        <tr><td>静态图片 404</td><td>路径运行时拼接或文件不在 static</td><td>静态路径写死，或 import 非 static 资源</td></tr>
+                        <tr><td>条件编译没生效</td><td>宏拼写错误或缺少 #endif</td><td>检查平台宏与成对标记</td></tr>
+                        <tr><td>环境变量取不到</td><td>用错变量名或没重新构建</td><td>统一用 process.env.NODE_ENV，重新运行</td></tr>
+                        <tr><td>改了 manifest 没变化</td><td>只热更新，没有重新构建</td><td>停止运行并重新运行</td></tr>
+                        <tr><td>升级后编译异常</td><td>缓存或插件版本不匹配</td><td>清理缓存，检查插件兼容性</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测：编译与产物</h2>
+                <div class="qa">
+                    <details><summary>1. App 端和 Web 端的渲染方式有什么不同？</summary><p>App 端 Vapor 编译为原生视图；Web 与小程序走 VDOM，运行在 JS 引擎和对应渲染层。</p></details>
+                    <details><summary>2. static 目录和其他资源目录的区别？</summary><p>static 原样拷贝；其他目录参与编译，通常需要 import 后再引用。</p></details>
+                    <details><summary>3. 什么时候必须重新构建，而不能只热更新？</summary><p>修改 manifest、pages.json、原生插件、权限、证书等编译期或原生配置后，必须重新运行/打包。</p></details>
+                </div>
+            </div>
+        </section>
+
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="uni-app x 跨平台 App 开发教程"></script>
+</body>
+</html>

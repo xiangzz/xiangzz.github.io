@@ -1,0 +1,815 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>部署、实时性与安全</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <!-- Slide 1: Title -->
+        <section class="slide title-slide active">
+            <h1>部署、实时性与安全</h1>
+            <p>具身智能（Embodied AI）</p>
+            <strong>从“仿真里能跑”到“真机上能用且不伤人”，中间隔着的全部工程</strong>
+        </section>
+
+        <!-- Slide 2: 本章定位 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章定位：最后一公里</h2>
+                <div class="intro-block">
+                    <p>前面十二章解决的是“<strong>能力从哪来</strong>”：RL、模仿学习、VLA 都能在仿真里给出漂亮的成功率。本章解决的是“<strong>能力怎么活下来</strong>”：把策略放进一台真实的、有延迟的、会碰到人的机器里。</p>
+                    <p>学术界的典型断层：论文报告“sim 成功率 95%”，真机部署后掉到 40%——差距几乎全部来自本章的内容：延迟、观测不一致、失效无恢复、安全无分级。本章把这些模糊的“工程经验”拆成<strong>六个可测量的量</strong>：端到端延迟 p99、控制周期抖动、截止时间超时率、最小安全距离、风险优先数 RPN、成功率置信区间（这一页只需记住名字，六个量的定义与测法在下面逐页给出）。</p>
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>问题域</th><th>典型症状</th><th>本章对策</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>延迟（Latency）</td><td>机械臂过冲、震荡、抓空</td><td>端到端延迟预算 + 频率分层解耦</td></tr>
+                        <tr><td>实时性（Real-time）</td><td>控制环偶发卡顿导致失稳</td><td>PREEMPT_RT、SCHED_FIFO、抖动测量</td></tr>
+                        <tr><td>观测一致性（Observation Consistency）</td><td>“仿真能跑真机不行”</td><td>预处理 / 归一化 / 坐标系检查清单</td></tr>
+                        <tr><td>失效与恢复（Failure &amp; Recovery）</td><td>出错后继续硬执行，越错越狠</td><td>状态机 + 检测 + 恢复技能</td></tr>
+                        <tr><td>安全（Safety）</td><td>伤到人、撞坏设备</td><td>四级安全层 + ISO 10218 / TS 15066</td></tr>
+                    </tbody>
+                </table>
+                <p>本章的公式从延迟预算（式 13-1）排到成功率区间（式 13-14），所有数值算例都可以用一页 NumPy/SciPy 复算；标准条款只给量级，真正落地时以标准原文与有资质的安全评估为准。凡是说不出“判据 + 测量方法”的“安全”，在真机上都只是信念。</p>
+                <p>相关章节：策略本体见 <a href="6-reinforcement-learning.html">6 · 强化学习</a>、<a href="7-imitation-learning.html">7 · 模仿学习与扩散策略</a>、<a href="8-vla-models.html">8 · VLA 大模型</a>；通信与坐标系基础见 <a href="4-simulation-ros.html">4 · 仿真与 ROS 2</a>；干预数据回收呼应 <a href="11-data-teleoperation.html">11 · 数据与遥操作</a>。</p>
+            </div>
+        </section>
+
+        <!-- Slide: 前置知识 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学这一章之前：你需要什么</h2>
+                <div class="intro-block">
+                    <p>本章只依赖下面 6 项前置，全部在前面章节讲过；缺哪项就按表补 15 分钟。FMEA 的评分与 ISO/TS 15066 的限值本章会现场定义，不用提前背。</p>
+                </div>
+                <table>
+                    <thead><tr><th>前置知识</th><th>具体到哪一步</th><th>在哪补</th><th>本章哪里会用到</th></tr></thead>
+                    <tbody>
+                        <tr><td>状态空间与梯度</td><td>能写出 $\dot x=f(x)+g(x)u$，能对 $h(x)$ 求 $\nabla h$</td><td><a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a> / <a href="0-preliminary.html">0 · 预备知识</a></td><td>CBF 前置页、式 13-9</td></tr>
+                        <tr><td>一阶系统与指数衰减</td><td>能验证 $\dot h\ge-\alpha h$ 的解是 $h(t)\ge h(0)e^{-\alpha t}$</td><td><a href="0-preliminary.html">0 · 预备知识</a></td><td>式 13-8 的 CBF 条件</td></tr>
+                        <tr><td>采样、延迟与相位</td><td>能算 $2\pi fT$ 的相位滞后（弧度与度），能区分均值与 p99</td><td><a href="4-simulation-ros.html">4 · 仿真与 ROS 2</a>「ROS 2 的延迟预算」/ <a href="10-locomotion-control.html">10 · 移动与全身控制</a>「部署陷阱」</td><td>式 13-1–13-4</td></tr>
+                        <tr><td>二项分布与置信区间</td><td>能用 $z=1.96$ 算 $80/100$ 的近似半宽</td><td><a href="0-preliminary.html">0 · 预备知识</a>「置信区间与样本量」/ <a href="6-reinforcement-learning.html">6 · 强化学习</a>「评测协议」</td><td>式 13-14 的 Wilson 区间</td></tr>
+                        <tr><td>力、压强与单位</td><td>能把 $30\ \text{N/cm}^2\times10\ \text{cm}^2$ 换成 300 N</td><td><a href="2-embodiment-hardware.html">2 · 本体与硬件</a></td><td>式 13-11/13-12</td></tr>
+                        <tr><td>Linux 线程与队列</td><td>知道线程优先级、看门狗、队列满/空分别意味着什么</td><td><a href="4-simulation-ros.html">4 · 仿真与 ROS 2</a>「rclpy 实战」</td><td>代码页的异步推理、看门狗与队列</td></tr>
+                    </tbody>
+                </table>
+                <h3>热身自测（3 题，5 分钟；答不出就看对应章节）</h3>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>热身 1：延迟的相位</h3>
+                        <p>$f=2$ Hz、纯延迟 $T=50$ ms，相位滞后多少弧度、多少度？</p>
+                        <div class="answer-section"><p>$\varphi=2\pi fT=2\pi\times2\times0.05=0.628$ rad；换算成度 $0.628\times180/\pi=36^\circ$。式 13-2 用的就是这个换算：146 ms 在 3 Hz 处是 $157.7^\circ$，几乎吃光 180°。</p></div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 2：指数包络</h3>
+                        <p>$\dot h=-2h$，$h(0)=1$，求 $h(1)$；若约束是 $\dot h\ge-2h$，$h(1)$ 的下界是多少？</p>
+                        <div class="answer-section"><p>解为 $h(t)=h(0)e^{-2t}$，$h(1)=e^{-2}=0.135$。把等号换成不等号，解变成下界：$h(t)\ge h(0)e^{-2t}$，所以 $h(1)\ge0.135$。式 13-8 的证明只用一行 $\frac{d}{dt}(e^{\alpha t}h)\ge0$。</p></div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 3：区间的半宽</h3>
+                        <p>$n=100$、$\hat p=0.8$、$z=1.96$，用正态近似算 95% 区间的半宽。</p>
+                        <div class="answer-section"><p>$1.96\sqrt{\hat p(1-\hat p)/n}=1.96\sqrt{0.8\times0.2/100}=1.96\times0.04=0.0784$，即 $\pm7.8$ 个百分点。样本量翻 4 倍，半宽才减半——这是式 13-14 与第 19 页“n=20 不够”的算术基础。</p></div>
+                    </div>
+                </div>
+                <p class="warning"><strong>如果热身 3 题错 2 题以上</strong>：先回 <a href="0-preliminary.html">0 · 预备知识</a> 的「先修知识定量自测」与「置信区间与样本量」，再回 <a href="4-simulation-ros.html">4 · 仿真与 ROS 2</a> 的「ROS 2 的延迟预算」；否则本章的延迟预算与 Wilson 区间只会变成套公式。</p>
+            </div>
+        </section>
+
+        <!-- Slide 3: 端到端延迟预算 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>端到端延迟预算（Latency Budget）</h2>
+                <p>端到端延迟定义为<strong>相机曝光中心时刻到关节力矩真正生效</strong>的时间，而不是“推理函数跑了多久”。它由七段串联组成，每一段都有自己的抖动（jitter：同一环节耗时的周期间波动，只体现在 p99（99% 分位：99% 的周期不超过该值）与 max 上，均值看不出来），因此要同时记标称值 $T_i$ 与最坏正向偏差 $J_i$：</p>
+                <div class="eq-block"><span class="eq-label">式 13-1 · 端到端延迟分解</span>
+                    $$ T_{e2e}=\sum_{i=1}^{7}T_i,\qquad T_{e2e}^{wc}=\sum_{i=1}^{7}\left(T_i+J_i\right) $$
+                </div>
+                <p>最坏列假设七段<strong>同时</strong>取最大偏差，是保守上界；若各段抖动近似独立，可用卷积或蒙特卡洛得到更紧的 p99，但验收时保留这个上界更安全。</p>
+                <table>
+                    <thead>
+                        <tr><th>环节</th><th>典型 $T_i$</th><th>最坏 $T_i+J_i$</th><th>说明</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>相机曝光（Exposure）</td><td>10 ms（5–30）</td><td>30 ms</td><td>低光照下曝光被迫拉长，是视觉链路最常被忽略的一项；时间戳应取曝光中心而非读出结束</td></tr>
+                        <tr><td>传输（USB / GigE）</td><td>5 ms（2–10）</td><td>10 ms</td><td>USB 共享带宽、GigE 巨帧配置不当都会翻倍</td></tr>
+                        <tr><td>预处理（resize / normalize）</td><td>4 ms（1–5）</td><td>5 ms</td><td>必须与训练时逐比特一致（见观测一致性清单）</td></tr>
+                        <tr><td>神经网络推理</td><td>120 ms（VLA 100–500）</td><td>500 ms</td><td>整条链路的主导项；小策略为 5–20 ms</td></tr>
+                        <tr><td>后处理与 IK（逆运动学：把末端位姿换成关节角）</td><td>3 ms（1–5）</td><td>5 ms</td><td>迭代 IK 超时重试会引入额外抖动</td></tr>
+                        <tr><td>通信到控制器（DDS 发布订阅中间件 / EtherCAT 工业总线）</td><td>2 ms（1–5）</td><td>5 ms</td><td>跨进程队列积压比链路本身更危险</td></tr>
+                        <tr><td>伺服响应（Servo）</td><td>2 ms（1–10）</td><td>10 ms</td><td>驱动器内部位置环与死区补偿的执行滞后</td></tr>
+                        <tr><td><strong>合计</strong></td><td><strong>146 ms</strong></td><td><strong>565 ms</strong></td><td>轻量策略路径约 27 ms（图 13-1）</td></tr>
+                    </tbody>
+                </table>
+                <p>式 13-1 里的 $J_i$ 取<strong>最大正向偏差</strong>而不是标准差：p99 用于验收，max 用于最坏情况设计。延迟对闭环的作用是相位滞后，频率 $\omega$ 下为 $\omega T_{e2e}$ 弧度；把允许的相位裕度 PM（phase margin，增益穿越频率 $\omega_c$ 处相角距 $-180^\circ$ 的余量，此处以弧度计）全部花在延迟上，即令 $\omega_c\tau_{\max}=\mathrm{PM}$，就得到可容忍延迟的上界：</p>
+                <div class="eq-block"><span class="eq-label">式 13-2 · 延迟的相位滞后与上界</span>
+                    $$ \varphi(\omega)=-\omega T_{e2e},\qquad \tau_{\max}\approx\frac{\mathrm{PM}}{\omega_c} $$
+                </div>
+                <p>代入数字：146 ms 在 3 Hz 处已经是 $2\pi\times3\times0.146=2.75$ rad $=157.7^\circ$，几乎吃光 180°；若只留 45° 裕度，闭环带宽（闭环能跟踪的最高频率，此处即 $\omega_c/2\pi$）只能到 $0.785/(2\pi\times0.146)\approx0.86$ Hz。相比之下 27 ms 在 3 Hz 只滞后 29.2°，在 10 Hz 才到 97.2°。<strong>所以 VLA 必须放在伺服环外，用动作块（一次推理输出未来若干步动作）把 0.86 Hz 的决策变成 500 Hz 内环的参考</strong>，而不是把 146 ms 直接塞进反馈。</p>
+                <p class="warning">延迟 ≈ 相位滞后，也 ≈ 位置误差：末端 0.5 m/s、延迟 200 ms 意味着指令指向 10 cm 前的世界；1.5 m/s、25 ms 也已经是 3.75 cm。高速任务下这不是精度问题，是稳定性问题。更隐蔽的是<strong>抖动</strong>：同样的平均延迟，抖动大的链路会让控制器在每个周期面对不同的“时间机器”，按固定延迟整定的增益必然偏保守或失稳。</p>
+            </div>
+        </section>
+
+        <!-- Slide 4: 图表：端到端延迟预算 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>图表：端到端延迟预算</h2>
+                <figure class="concept-figure">
+                <img src="./images/13-latency-budget.svg" alt="两条延迟时间条：VLA 路径为曝光 10 毫秒、传输 5 毫秒、预处理 4 毫秒、7B 推理 120 毫秒、后处理与 IK 3 毫秒、通信 2 毫秒、伺服 2 毫秒，合计约 146 毫秒；快策略路径为曝光 10 毫秒、预处理 3 毫秒、小策略 8 毫秒、IK 2 毫秒、通信 2 毫秒、伺服 2 毫秒，合计约 27 毫秒。下方对照伺服 1 毫秒与策略 10 到 20 毫秒的控制周期，右侧列出相位滞后、抖动和观测时间戳错位三条结论。" loading="lazy">
+                <figcaption><span class="fig-tag">图 13-1</span>整条链路里，7B 推理一项就占 120 ms，是绝对的瓶颈；其余环节加起来只有 26 ms，却决定了控制环能不能稳住。按式 13-2，146 ms 在 3 Hz 处已产生 157.7° 相位滞后，只能把 VLA 放在伺服环外；27 ms 的快路径在 3 Hz 只滞后 29.2°，才具备进内环的资格。读图时注意两个易错点：延迟要从相机曝光中心时刻算起，抖动要看 p99 与 max 而不是均值。</figcaption>
+                </figure>
+                <p class="conclusion"><span class="highlight">慢路径必须用动作块与插值补齐：VLA 的 146 ms 约等于 4–5 个 30 Hz 策略周期。</span>先把每一段的 $T_i$ 与 $J_i$ 测出来（式 13-1），再决定哪些环节下沉到高频控制环；只报一个“平均延迟 150 ms”无法定位瓶颈，也无法做最坏情况设计。</p>
+            </div>
+        </section>
+
+        <!-- Slide 5: 实时性预算：周期、抖动与截止时间 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>实时性预算：周期、抖动与截止时间</h2>
+                <p>平均延迟是给汇报看的，p99 与最大延迟才是给控制器看的。控制环每个周期有一个硬截止时间 $T_s$，作业的<strong>最坏执行时间</strong>（worst-case execution time, WCET）加上调度抖动必须小于它（式 13-3 中 $U=T_{exec}/T_s$ 为执行时间占周期的比例，$\text{miss}$ 指该周期超时）；迟到的指令不会消失，而是以零阶保持（zero-order hold, ZOH）的方式晚一拍生效，等效于延迟增加一个周期。</p>
+                <div class="eq-block"><span class="eq-label">式 13-3 · 最坏执行时间与截止时间</span>
+                    $$ T_{wc}=T_{exec}+T_{jitter},\qquad U=\frac{T_{exec}}{T_s},\qquad \text{miss}\iff T_{wc}>T_s $$
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>层</th><th>$T_s$</th><th>$T_{exec}$</th><th>抖动</th><th>$T_{wc}$</th><th>裕度</th><th>$U$</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>内环 1 kHz</td><td>1.0 ms</td><td>0.6 ms</td><td>±0.3 ms</td><td>0.9 ms</td><td>0.1 ms（10%）</td><td>60%</td></tr>
+                        <tr><td>策略 30 Hz</td><td>33.3 ms</td><td>25 ms</td><td>±3 ms</td><td>28 ms</td><td>5.33 ms（16%）</td><td>75%</td></tr>
+                        <tr><td>反例：推理塞进 1 kHz</td><td>1.0 ms</td><td>25 ms</td><td>±3 ms</td><td>28 ms</td><td><strong>−27 ms</strong></td><td>2500%</td></tr>
+                    </tbody>
+                </table>
+                <p>这张表就是“1 kHz 控制 + 25 ms 推理 + ±3 ms 抖动”的完整答案：内环本身能过（0.9 ms &lt; 1 ms），策略层 30 Hz 也能过（28 ms &lt; 33.3 ms），但把推理放进 1 kHz 环就<strong>每拍都超时 27 ms</strong>，利用率 2500%。正确做法不是提高频率，而是把推理降到 30 Hz、用动作块和插值喂给 1 kHz 内环——频率分层是架构问题，不是性能问题。</p>
+                <p>即便平均延迟达标，偶尔超时也会致命。把超时视为随机事件，用尾部概率与平均无故障间隔（mean time between misses, MTBM，$f_s$ 为控制频率）衡量：</p>
+                <div class="eq-block"><span class="eq-label">式 13-4 · 超时概率与平均无故障间隔</span>
+                    $$ p_{\text{miss}}=P(T>T_s),\qquad \mathrm{MTBM}=\frac{1}{f_s\,p_{\text{miss}}} $$
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>延迟分布</th><th>均值</th><th>p99</th><th>30 Hz 下 $p_{\text{miss}}$</th><th>MTBM</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>高斯，$\mu=25$ ms，$\sigma=1$ ms</td><td>25 ms</td><td>27.3 ms</td><td>约 $10^{-16}$</td><td>实际上不会发生</td></tr>
+                        <tr><td>双峰：99% 为 25 ms，1% 为 40 ms</td><td>25.15 ms</td><td>40 ms</td><td>1%</td><td><strong>3.3 s</strong></td></tr>
+                    </tbody>
+                </table>
+                <p>第二行是真实系统最常见的样子：均值 25.15 ms，离 33.3 ms 的截止线还有 8 ms，报表上非常漂亮；但每 3.3 秒就有一次 40 ms 的超时，10 分钟累计约 180 次。一次超时让 ZOH 多保持约 6.7 ms，在 3 Hz 闭环带宽处相当于额外 $0.0067\times2\pi\times3=7.2^\circ$ 相位滞后；若相位裕度只有 30°，<strong>连续四次超时就足以把裕度吃光</strong>。同时，25 ms 前的状态在 1.5 m/s 下已经偏了 3.75 cm，策略看到的是“过去的世界”。所以验收必须写“p99 与最大值”，不能写“平均延迟达标”。</p>
+                <table>
+                    <thead>
+                        <tr><th>部署拓扑</th><th>端到端延迟</th><th>策略频率</th><th>断网可用</th><th>适用任务</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>A · 本地小策略</td><td>27 ms</td><td>30–50 Hz</td><td>是</td><td>抓取、装配、反应式操作</td></tr>
+                        <tr><td>B · 边缘 VLA + 动作块</td><td>146 ms</td><td>2–7 Hz 重规划，内环 500 Hz–1 kHz</td><td>是</td><td>长程操作、语言指令</td></tr>
+                        <tr><td>C · 云端 VLA</td><td>300–800 ms</td><td>0.5–2 Hz</td><td>否，必须有本地兜底</td><td>非实时任务、离线规划</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">实时性预算的单位是“每层一个截止时间”，不是“整机一个平均延迟”。</span>1 kHz 内环、30 Hz 策略、0.5–2 Hz VLA 三层各自满足式 13-3，再用动作块与插值衔接，才叫实时；任何一层把平均值当最大值，都会在某个偶发周期把整条链路拖垮。</p>
+            </div>
+        </section>
+
+        <!-- Slide 6: 频率分层与解耦 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>频率分层与解耦（Frequency Hierarchy）</h2>
+                <table>
+                    <thead>
+                        <tr><th>控制层</th><th>典型频率</th><th>运行位置</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>电流环（Current Loop）</td><td>8-20 kHz</td><td>驱动器固件</td></tr>
+                        <tr><td>力矩 / 位置环（Torque / Position Loop）</td><td>200-1000 Hz</td><td>驱动器或实时主机</td></tr>
+                        <tr><td>状态估计（State Estimation）</td><td>200-500 Hz</td><td>实时主机</td></tr>
+                        <tr><td>MPC（模型预测控制）/ 全身控制（WBC）</td><td>100-1000 Hz</td><td>实时主机</td></tr>
+                        <tr><td>RL 策略（小网络）</td><td>50-200 Hz</td><td>GPU / CPU</td></tr>
+                        <tr><td>VLA 大模型</td><td>2-20 Hz</td><td>GPU</td></tr>
+                    </tbody>
+                </table>
+                <pre><code class="language-text"> VLA (5Hz)          RL 策略 (50Hz)         WBC/MPC (500Hz)        伺服 (8kHz)
+┌──────────┐ 子目标 ┌────────────┐ 动作块 ┌─────────────┐ 力矩指令 ┌──────────┐
+│ 慢系统    │──────▶│ 中系统      │──────▶│ 快系统       │───────▶│ 电流环    │
+│ 语言/视觉 │       │ 插值/外推   │       │ 平滑+限位    │        │ 驱动器    │
+└──────────┘       └────────────┘       └─────────────┘        └──────────┘
+  每层只依赖上一层的输出，且用缓冲队列吸收上一层的频率抖动</code></pre>
+                <h3>解耦手段</h3>
+                <ul>
+                    <li><strong>动作块（Action Chunking）</strong>：策略一次输出未来 k 步动作（ACT 即 Action Chunking with Transformers，k≈100），执行端按高频消费，模型本身可以低频跑（第 <a href="7-imitation-learning.html">7 · 模仿学习与扩散策略</a> 章）。</li>
+                    <li><strong>插值 / 外推</strong>：两个慢动作之间用三次样条或线性插值补点；外推要设上限，超出时间窗即视为失效。</li>
+                    <li><strong>双缓冲队列（Double Buffering）</strong>：策略线程写 back buffer，控制线程读 front buffer，交换加锁时间 &lt; 1 μs。</li>
+                    <li><strong>异步线程与优先级</strong>：慢系统低优先级、快系统高优先级；慢系统超时不阻塞快系统。</li>
+                    <li><strong>“慢系统出子目标 + 快系统补间”</strong>：VLA 只发末端目标位姿序列，由 500 Hz 的控制器负责跟踪——这是当前 VLA 真机部署的主流架构。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 7: 实时系统与调度 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>实时系统与调度（Real-time &amp; Scheduling）</h2>
+                <table>
+                    <thead>
+                        <tr><th>手段</th><th>作用</th><th>要点</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>Linux PREEMPT_RT</td><td>把内核变为可抢占，压缩最坏调度延迟</td><td>普通内核 500 Hz 环的抖动可达数 ms 尾延迟；PREEMPT_RT 下通常压到 100 μs 量级</td></tr>
+                        <tr><td>CPU 隔离与亲和性</td><td>控制线程独占物理核</td><td>内核参数 <code>isolcpus=2,3 nohz_full=2,3</code>，线程用 <code>pthread_setaffinity_np</code> 绑核</td></tr>
+                        <tr><td>实时调度策略</td><td>保证控制线程优先被调度</td><td><code>SCHED_FIFO</code> 优先级 80+；注意 rtprio ulimit，避免死锁整机</td></tr>
+                        <tr><td>语言选择</td><td>消除 GC / GIL 抖动</td><td>Python 的 GIL（全局解释器锁：同一进程内同一时刻只让一个线程执行字节码）与垃圾回收会造成毫秒级不可预测停顿；<strong>&gt;200 Hz 的环用 C++，Python 只做低频逻辑与胶水</strong></td></tr>
+                        <tr><td>零拷贝与共享内存</td><td>去掉序列化开销</td><td>图像走共享内存 / DDS zero-copy loaned message，不要用 ROS topic 发原始大图</td></tr>
+                        <tr><td>抖动测量</td><td>量化验收</td><td>记录每个周期的唤醒延迟，看 p99/max 而不是均值；EtherCAT 用 DC 同步误差、DDS 用 latency 探针</td></tr>
+                    </tbody>
+                </table>
+                <p>把式 13-3 落到验收：1 kHz 环要求抖动 p99 ≤ 50 μs、max ≤ 200 μs；500 Hz 环对应 100 μs / 400 μs。达不到时先查三类根因：<strong>CPU 频率缩放与热降频</strong>（把 governor 设为 performance、监控温度）、<strong>优先级反转</strong>（控制线程等一把被低优先级线程持有的锁）、<strong>内存页错误与 GC</strong>（预热、mlockall、避免在环内分配）。抖动不是“平均延迟”能暴露的，必须逐周期记录唤醒时刻。</p>
+                <h3>测量控制环抖动（Python 示例，仅用于低频环体检）</h3>
+                <pre><code class="language-python">import time
+
+RATE_HZ = 500
+PERIOD = 1.0 / RATE_HZ
+jitters = []
+
+next_t = time.clock_gettime(time.CLOCK_MONOTONIC)   # 单调时钟：不受系统校时影响，只用于测间隔
+for i in range(5000):                      # 跑 10 秒
+    next_t += PERIOD
+    # ---- 这里放本周期的控制计算 ----
+    sleep_s = next_t - time.clock_gettime(time.CLOCK_MONOTONIC)
+    if sleep_s &gt; 0:
+        time.sleep(sleep_s)                # 生产代码换成 clock_nanosleep 绝对时间等待
+    actual = time.clock_gettime(time.CLOCK_MONOTONIC)
+    jitters.append((actual - next_t) * 1e3)  # ms，正数 = 迟到
+
+jitters.sort()
+n = len(jitters)
+print(f"mean={sum(jitters)/n:.3f}ms  p99={jitters[int(0.99*n)]:.3f}ms  "
+      f"max={jitters[-1]:.3f}ms")
+# 验收标准：p99 &lt; 周期 5%，max &lt; 周期 20%；达不到就上 PREEMPT_RT / 绑核 / C++</code></pre>
+            </div>
+        </section>
+
+        <!-- Slide 8: 推理加速对比 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>推理加速：让大模型塞进控制环</h2>
+                <table>
+                    <thead>
+                        <tr><th>手段</th><th>原理</th><th>典型收益</th><th>代价 / 风险</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>量化（int8 / int4）</td><td>AWQ、GPTQ、TensorRT-LLM 权重量化</td><td>显存降 2-4 倍，延迟降 30-50%</td><td>动作精度可能受损，须回测成功率</td></tr>
+                        <tr><td>编译优化</td><td><code>torch.compile</code> / ONNX Runtime / TensorRT</td><td>小策略常见 2-5 倍加速</td><td>算子覆盖不全、首次编译慢</td></tr>
+                        <tr><td>KV Cache 与批处理</td><td>图像前缀缓存复用；多机头合批</td><td>重复前缀场景大幅省算力</td><td>批处理引入等待，延迟换吞吐</td></tr>
+                        <tr><td>蒸馏成小策略</td><td>VLA 教师 → 小 transformer / MLP 学生</td><td>推理降到 5-20 ms，可上 50 Hz+</td><td>泛化能力随蒸馏缩水</td></tr>
+                        <tr><td>动作块缓存 + 低频重规划</td><td>一次推理输出 k 步，其间不重算</td><td>等效把 500 ms 模型跑成 20 Hz 控制</td><td>开环段内无法响应突发变化，需失效检测兜底</td></tr>
+                    </tbody>
+                </table>
+                <h3>3B / 7B 级 VLA 单帧推理延迟量级对照（bf16 基线，动作头输出，量级估计非精确基准）</h3>
+                <table>
+                    <thead>
+                        <tr><th>配置</th><th>RTX 4090（24GB）</th><th>Jetson AGX Orin（64GB）</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>3B bf16 原生</td><td>约 100-200 ms</td><td>约 500 ms-1 s</td></tr>
+                        <tr><td>3B int4（AWQ/TensorRT-LLM）</td><td>约 50-100 ms</td><td>约 200-400 ms</td></tr>
+                        <tr><td>7B bf16 原生</td><td>约 200-500 ms</td><td>通常超出实用范围</td></tr>
+                        <tr><td>7B int4</td><td>约 100-250 ms</td><td>约 500 ms-1 s，仅适合纯子目标模式</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">结论：Orin 级边缘算力上直接跑 7B VLA 闭环不现实，</span>主流做法是「边缘跑小策略 + 动作块，大模型低频出子目标（甚至放云端/工作站）」，见 <a href="8-vla-models.html">8 · VLA 大模型</a> 的双系统设计。</p>
+                <p>加速手段的收益要用式 13-3 复核：量化和编译降低的是 $T_{exec}$，但如果引入动态 shape、首次编译或显存换页，抖动 $T_{jitter}$ 反而变大，$T_{wc}$ 未必下降。验收时至少跑 1000 次冷/热混合推理，报告 p50、p99、max 三个数，并用<strong>成功率与轨迹误差</strong>回测精度，而不是只看单帧延迟。</p>
+            </div>
+        </section>
+
+        <!-- Slide 9: 观测一致性检查清单 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>观测一致性：“仿真能跑真机不行”的头号原因</h2>
+                <div class="intro-block">
+                    <p>策略是函数 π(o)，训练与部署时 o 的<strong>任何一个比特分布不同</strong>，都等价于给策略喂 OOD（out-of-distribution，训练分布外）输入。部署前先过一遍这张清单，能消掉一半以上的真机失败。</p>
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>#</th><th>检查项</th><th>典型翻车方式</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>1</td><td>图像 resize 插值方式</td><td>训练用 bilinear，部署用 nearest / 不同库（PIL vs OpenCV vs torchvision）结果不同</td></tr>
+                        <tr><td>2</td><td>BGR vs RGB 通道顺序</td><td>OpenCV 默认 BGR，训练数据是 RGB，通道悄悄反了</td></tr>
+                        <tr><td>3</td><td>归一化均值 / 方差</td><td>用了 ImageNet 统计量而训练时用的是数据集自身统计量</td></tr>
+                        <tr><td>4</td><td>相机内参与畸变校正</td><td>训练数据做过 undistort，真机图像没做（或相反）</td></tr>
+                        <tr><td>5</td><td>本体状态顺序与单位</td><td>关节序 [shoulder, elbow...] 与 URDF 序不一致；弧度 vs 角度混用</td></tr>
+                        <tr><td>6</td><td>归一化统计量来源</td><td><strong>必须用训练集那份 mean/std 文件</strong>，绝不能在部署机上现算</td></tr>
+                        <tr><td>7</td><td>时间对齐</td><td>图像与关节状态相差 50 ms，高速运动时相当于观测“半个动作前”的世界</td></tr>
+                        <tr><td>8</td><td>坐标系约定</td><td>base_link vs world vs 相机系；ROS 的 x 前 z 上 vs 视觉库的 z 前 y 下</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">调试技巧：把真机采集的一帧观测<strong>原样喂给仿真里训好的策略</strong>，对比两边输出的动作。动作不一致 → 预处理有 bug；动作一致但真机跑不了 → 问题在动力学/延迟，不在观测。时间错位也能量化：图像与关节状态差 50 ms，在 1.5 m/s 下就是 7.5 cm 的位置偏差，已经大于多数抓取任务的容差。</p>
+            </div>
+        </section>
+
+        <!-- Slide 10: 运行架构、状态机与分级降级 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>运行架构、状态机与分级降级</h2>
+                <pre><code class="language-text">                 ┌─────────────────────────────────────────────┐
+                 │        ESTOP（硬件急停，任意状态可进入）        │
+                 └──────────────────────┬──────────────────────┘
+                                        │ 复位 + 自检通过
+ ┌──────┐ 使能  ┌────────┐ 启动任务 ┌──────┐ 异常/超时 ┌──────────┐
+ │ IDLE │──────▶│ TELEOP │────────▶│ AUTO │─────────▶│ RECOVERY │
+ └──────┘       └────────┘         └──┬───┘          └────┬─────┘
+    ▲              ▲                  │ 暂停               │ 恢复成功→IDLE
+    │              │ 请求人类介入       ▼                   │ 恢复失败→ESTOP
+    │              └──────────────── PAUSE ◀───────────────┘
+    │
+ 看门狗 watchdog：AUTO 状态下心跳（200Hz）丢失 &gt; 20ms → 立即 PAUSE/ESTOP
+ 监控线程（独立进程/核）：只读状态 + 判失效，绝不与控制线程共享 GIL</code></pre>
+                <p>图中六个状态：IDLE 待机、TELEOP 遥操作示教、AUTO 自主执行、PAUSE 暂停、RECOVERY 恢复、ESTOP 急停（硬件回路，任意状态可进入）。状态机（state machine：把系统行为写成有限个状态 + 带条件的转移，任何时刻只处于一个状态）只规定“去哪个状态”，不规定“多快到达”。安全上真正要算的是<strong>检测延迟</strong>与<strong>停止距离</strong>：心跳周期 $T_{\text{hb}}$ 决定看门狗超时的下限（式 13-5 的 $T_{\text{wd}}\ge3T_{\text{hb}}$，留 2 拍余量，避免单次调度抖动误触发），$T_{\text{wd}}$、监控线程周期 $T_{\text{mon}}$、通信与执行延迟 $T_{\text{comm}}$ 三项相加，才是从故障发生到执行器开始减速的时间。</p>
+                <div class="eq-block"><span class="eq-label">式 13-5 · 检测延迟预算</span>
+                    $$ T_{\text{det}}=T_{\text{wd}}+T_{\text{mon}}+T_{\text{comm}},\qquad T_{\text{wd}}\ge 3T_{\text{hb}} $$
+                </div>
+                <p>取 200 Hz 心跳（$T_{\text{hb}}=5$ ms）、$T_{\text{wd}}=20$ ms、$T_{\text{mon}}=5$ ms、$T_{\text{comm}}=2$ ms，则 $T_{\text{det}}=27$ ms。这 27 ms 里机器人仍以原速度前进，之后才以 $a$ 减速：</p>
+                <div class="eq-block"><span class="eq-label">式 13-6 · 停止距离与停止时间</span>
+                    $$ d_{\text{stop}}=vT_{\text{det}}+\frac{v^2}{2a},\qquad t_{\text{stop}}=T_{\text{det}}+\frac{v}{a} $$
+                </div>
+                <p>代入 $v=1.5$ m/s、$a=8$ m/s²：$d_{\text{stop}}=1.5\times0.027+2.25/16=0.0405+0.1406=0.181$ m，$t_{\text{stop}}=0.027+0.1875=0.215$ s。若换硬件安全回路（$T_{\text{det}}\approx3$ ms），同样条件下停止距离降到 $0.0045+0.1406=0.145$ m；速度升到 2 m/s 则变成 $0.054+0.25=0.304$ m。在同样减速度下，制动项 $v^2/(2a)$ 随速度平方增长——这是所有安全距离计算里最不能省的一项。</p>
+                <table>
+                    <thead>
+                        <tr><th>级别</th><th>触发条件（示例）</th><th>动作</th><th>时间预算</th><th>恢复</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td><strong>L1 限速</strong></td><td>延迟 p99 &gt; 80% 预算；丢包 &gt; 1%；OOD 分数超阈值</td><td>速度降到 ≤0.3 m/s，收缩工作空间，保持任务</td><td>≤1 个控制周期（1 ms）</td><td>条件消失并稳定 5 s 后自动恢复</td></tr>
+                        <tr><td><strong>L2 软停</strong></td><td>心跳丢失 &gt;20 ms；跟踪误差 &gt;5° 连续 3 周期；接触力 &gt;80% 限值</td><td>以 8 m/s² 减速到 0，保持使能与抱闸，不切断动力</td><td>27 ms 检测 + 0.19 s 减速</td><td>人工确认 + 自检后回 IDLE</td></tr>
+                        <tr><td><strong>L3 急停</strong></td><td>接触力 &gt;100% 限值；安全滤波求不出可行控制量（CBF-QP 不可行，见后文安全滤波页）；急停按钮；人进入禁区</td><td>安全继电器断使能 + 抱闸（STO，safe torque off，安全转矩关断），切断驱动动力</td><td>&lt;10 ms（硬件回路）</td><td>复位 + 完整自检，需人工</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>为什么要分级而不是一有异常就急停：</strong>急停会掉件、失稳、损坏工件，甚至让机器人跌落到人身上；软停保留姿态与动力，适合“不确定但还可控”的情形。分级的原则是<strong>用最小代价的动作换取足够的安全</strong>：L1 争取恢复时间，L2 把动能安全耗散，L3 只在前面都不可信时切断能量。</p>
+                <ul>
+                    <li><strong>看门狗必须独立</strong>：同进程、同 GIL 的看门狗会被主循环的 bug 一起拖死；最好独立进程/核，关键系统用独立 MCU 或安全 PLC。</li>
+                    <li><strong>监控与控制分离</strong>：失效判定线程只读状态、只写降级请求，不参与任务逻辑，也不被任务逻辑阻塞。</li>
+                    <li><strong>避免共因失效</strong>：安全判定与策略不要共用同一个相机、同一路电源、同一个时间源；否则一次故障同时打掉“执行”和“监督”。</li>
+                    <li><strong>全程录制</strong>：<code>ros2 bag record -a</code> 从使能那一刻开始录，事故/失败必须能事后逐帧复现——没有日志的失败等于没发生。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 11: 失效检测与恢复 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>失效检测与恢复（Failure Detection &amp; Recovery）</h2>
+                <table>
+                    <thead>
+                        <tr><th>层级</th><th>检测信号</th><th>方法</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>观测漂移 / OOD</td><td>输入偏离训练分布</td><td>视觉编码器特征与训练集特征库的距离（kNN/Mahalanobis）；多相机投票</td></tr>
+                        <tr><td>策略不确定度</td><td>输出本身不可信</td><td>集成方差（ensemble disagreement）、扩散策略多采样轨迹的分散度</td></tr>
+                        <tr><td>动作异常</td><td>指令物理上不合理</td><td>力矩突变 &gt; 阈值、加速度超限、指令与当前状态跳变过大</td></tr>
+                        <tr><td>执行异常</td><td>跟踪失败</td><td>跟踪误差超限持续 N 个周期、夹爪电流异常（抓空/捏爆）</td></tr>
+                    </tbody>
+                </table>
+                <p>检测器设计是一对矛盾：阈值低 → 误报多、频繁打断任务；阈值高 → 漏报、真正失效时沉默。工程上用<strong>连续 N 个周期 + 多信号投票</strong>把工作点推向 ROC（受试者工作特征曲线：横轴误报率、纵轴检出率）左上角，并为每个检测器明确两个指标：检测延迟 $T_{\text{det}}$ 与误报率（false positive rate）。前者进入式 13-6 的停止距离，后者决定操作员是否愿意一直开着它；两者都要写进下一页 FMEA 的可探测度 $D$ 与频度 $O$ 评分。</p>
+                <h3>处置策略</h3>
+                <ul>
+                    <li>置信度低于阈值 → <strong>主动停下并请求人类介入</strong>（PAUSE + 提示），比硬着头皮执行便宜得多。</li>
+                    <li><strong>恢复技能三段式</strong>：松开（release，避免带着物体乱动）→ 回退到安全位姿（retreat，预编程的 home 位）→ 重新感知（re-perceive，从新观测重新规划）。</li>
+                    <li>人在环干预的数据是金子：干预片段 + 前后窗口回收进数据集，即 HG-DAgger 式在线聚合（人类门控：只学人接管的片段）（呼应 <a href="7-imitation-learning.html">7 · 模仿学习与扩散策略</a> 与 <a href="11-data-teleoperation.html">11 · 数据与遥操作</a>）。</li>
+                </ul>
+                <p class="conclusion"><span class="highlight">检测的目标不是“不出错”，而是“出错时知道自己出错了”。</span>一个会体面失败并回收数据的系统，迭代速度远快于一个沉默硬执行的系统。</p>
+            </div>
+        </section>
+
+        <!-- Slide 12: FMEA 定量风险排序 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>FMEA：把失效模式变成可排序的风险数</h2>
+                <p>失效模式与影响分析（failure mode and effects analysis, FMEA）是<strong>自下而上</strong>的风险工具：先枚举“怎么坏”，再评估后果、频度与可探测度。三个维度各取 1–10 分，乘积即风险优先数（risk priority number, RPN）：</p>
+                <div class="eq-block"><span class="eq-label">式 13-7 · 风险优先数</span>
+                    $$ \mathrm{RPN}=S\times O\times D,\qquad S,O,D\in\{1,2,\dots,10\} $$
+                </div>
+                <ul>
+                    <li><strong>$S$ 严重度（severity）</strong>：后果多严重，伤人/毁设备为 9–10；只影响任务完成为 2–3。严重度由后果决定，不随发生概率改变。</li>
+                    <li><strong>$O$ 频度（occurrence）</strong>：该失效原因发生的可能性，1 = 极少，10 = 几乎必然；用现场数据或故障注入估计，不拍脑袋。</li>
+                    <li><strong>$D$ 可探测度（detection）</strong>：失效发生后多容易被发现，1 = 上线前必被检出，10 = 完全无声；<strong>分数越高越危险</strong>，这是最容易被写反的一列。</li>
+                </ul>
+                <table>
+                    <thead>
+                        <tr><th>失效模式</th><th>后果</th><th>$S$</th><th>$O$</th><th>$D$</th><th>RPN</th><th>缓解措施与验证</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>碰撞检测漏报（阈值过高、模型偏差）</td><td>继续挤压，接触力超过人体部位阈值</td><td>8</td><td>4</td><td>5</td><td><strong>160</strong></td><td>力矩残差 + 关节电流双通道；按后文式 13-11/13-12（碰撞能量与压强页）做接触能量与压强测试；$D\to2$，残余 64</td></tr>
+                        <tr><td>视觉/状态时间戳错位 50 ms</td><td>抓空、撞桌、动作与观测脱节</td><td>7</td><td>5</td><td>4</td><td><strong>140</strong></td><td>硬件触发 / PTP 同步、时间戳校验、延迟补偿；$D\to2$，残余 70</td></tr>
+                        <tr><td>策略进程崩溃或推理超时</td><td>保持最后指令继续运动</td><td>9</td><td>4</td><td>3</td><td><strong>108</strong></td><td>独立看门狗 20 ms + 硬件 STO（safe torque off，安全转矩关断）；$D\to1$，残余 36</td></tr>
+                        <tr><td>DDS 队列积压 / 网络丢包</td><td>指令延迟 100 ms，闭环失稳</td><td>7</td><td>3</td><td>3</td><td><strong>63</strong></td><td>队列深度 = 1、deadline QoS、共享内存零拷贝；$D\to2$，残余 42</td></tr>
+                        <tr><td>编码器零位 / 标定错误</td><td>末端偏移 3–5 cm，碰撞或抓偏</td><td>8</td><td>2</td><td>2</td><td><strong>32</strong></td><td>多点标定校验、双编码器、上线前 TCP 验证；$D\to1$，残余 16</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>RPN 只是排序工具，不是概率。</strong>它有三个已知缺陷：① 维度序数相乘，$8\times4\times5$ 与 $10\times4\times4$ 都得 160，但风险形态完全不同；② 高分集中在 $S$ 的项可能被低 $D$ 掩盖，所以 $S\ge9$ 的条目应单独列“不可接受风险”清单，不参与 RPN 排名；③ 分数边界模糊，不同人打分差 2–3 分很常见。较新的 AIAG-VDA 方法用行动优先级（action priority）替代 RPN，但核心仍是“严重度优先、频度次之、探测度最后”。</p>
+                <p class="conclusion"><span class="highlight">FMEA 的产出不是一张表，而是一组故障注入实验：</span>每条缓解措施都要有对应的验证方法与残余风险数字（表中 $D\to2$ 必须由实测支持，不能假设）。第 14–15 页的 CBF 安全滤波、第 16 页的安全层分级与第 20 页的部署清单，本质上都是把 FMEA 里的高 RPN 项落到可执行的代码与验收标准上。</p>
+            </div>
+        </section>
+
+        <!-- Slide: CBF 最小知识 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>读懂 CBF 需要的最小知识</h2>
+                <div class="intro-block">
+                    <p>下一页的 CBF（control barrier function，控制屏障函数）QP（quadratic program，二次规划，形如式 13-9）只用四个符号：标量函数 $h$、安全集 $\mathcal{C}$、李导数 $L_fh/L_gh$、衰减率 $\alpha$。这一页各给一个定义和一个 1 维例子，不涉及 QP 求解。</p>
+                </div>
+                <h3>1. 把安全写成一个标量：$h(x)\ge0$</h3>
+                <p>$h:\mathbb{R}^n\to\mathbb{R}$ 是任意标量函数，安全集定义为 $\mathcal{C}=\{x:h(x)\ge0\}$。$h&gt;0$ 表示还有裕度，$h=0$ 是边界，$h&lt;0$ 表示已越界。1 维例子：$h(x)=x$，安全集就是 $x\ge0$。</p>
+                <h3>2. 李导数：控制如何进入 $\dot h$</h3>
+                <div class="eq-block"><span class="eq-label">前置 · 李导数与相对阶 1</span>
+                    $$ \begin{aligned}
+                    \dot h&=\nabla h^{\mathsf T}\dot x
+                    =\nabla h^{\mathsf T}\big(f(x)+g(x)u\big)\\
+                    &=L_fh+L_gh\,u,\qquad
+                    L_fh=\nabla h^{\mathsf T}f,\quad L_gh=\nabla h^{\mathsf T}g
+                    \end{aligned} $$
+                </div>
+                <p>$L_fh$ 是“没有控制时 $h$ 的变化率”，$L_gh$ 是“控制 $u$ 对 $h$ 的增益”。<strong>相对阶为 1</strong> 的定义就是 $L_gh\neq0$：$u$ 直接出现在 $\dot h$ 里，改 $u$ 能立刻改 $\dot h$。若 $L_gh=0$，$u$ 不在一阶导里，要对 $\dot h$ 再求一次导（相对阶 2）；下一页力矩控制的机械臂就是这种情形。</p>
+                <h3>3. CBF 约束：$\dot h\ge-\alpha h$ 的几何含义</h3>
+                <div class="eq-block"><span class="eq-label">前置 · 指数 CBF 条件</span>
+                    $$ \dot h(x)\ge-\alpha h(x),\quad \alpha>0
+                    \ \Longrightarrow\ h(x(t))\ge h(x(0))e^{-\alpha t} $$
+                </div>
+                <p>在边界 $h=0$ 处，约束要求 $\dot h\ge0$：只能停住或远离；在 $h&gt;0$ 处，允许 $h$ 下降，但下降速度不能超过 $\alpha h$。<strong>离边界越近，允许的下降速度越小</strong>——这就是“指数包络”的几何含义，也是下一页算例里“越贴边要求越大的减速”的来源。</p>
+                <h3>4. 1 维验证：$h=x$、$\dot x=u$</h3>
+                <div class="eq-block"><span class="eq-label">算例 · 1-D 积分器的 CBF 约束</span>
+                    $$ h=x,\qquad \dot x=u
+                    \ \Longrightarrow\ \dot h=u\ \ge\ -\alpha x $$
+                </div>
+                <table>
+                    <thead><tr><th>位置 $x$（m）</th><th>$\alpha=2\ \text{s}^{-1}$ 时允许的 $u$（m/s）</th><th>含义</th></tr></thead>
+                    <tbody>
+                        <tr><td>1.0</td><td>$u\ge-2.0$</td><td>还有 1 m 裕度，最多以 2 m/s 靠近边界</td></tr>
+                        <tr><td>0.1</td><td>$u\ge-0.2$</td><td>只剩 0.1 m，靠近速度必须降到 0.2 m/s 以下</td></tr>
+                        <tr><td>0</td><td>$u\ge0$</td><td>已在边界，只能停住或向右</td></tr>
+                        <tr><td>−0.1</td><td>$u\ge0.2$</td><td>已经越界，必须向右修正；CBF 的前提被破坏</td></tr>
+                    </tbody>
+                </table>
+                <p>把 $x=0.1$、$u=-1$ 代进去：$\dot h=-1&lt;-0.2$，约束被违反，安全滤波器必须把 $u$ 抬到 $-0.2$ 以上。若 $x=-0.1$，约束要求 $u\ge0.2$，但此时 $h&lt;0$，已经不在安全集内——<strong>CBF 只能保持安全，不能把越界状态救回来</strong>。</p>
+                <p class="warning"><strong>这一页只建立符号</strong>：QP 的目标函数、闭式解与 $\alpha$ 的取舍都在下一页。$\alpha$ 不是越大越好：正常运行时大 $\alpha$ 更宽松，但贴近边界时要求更大的控制量，容易撞上执行器上限导致 QP 不可行。</p>
+            </div>
+        </section>
+
+        <!-- Slide 13: 安全滤波 CBF -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>安全滤波：控制屏障函数与最小干预 QP</h2>
+                <p>安全滤波（safety filter）放在策略与执行器之间：策略照常输出标称控制 $u_{\text{nom}}$，滤波器只在<strong>即将违反安全约束</strong>时做最小修改。控制屏障函数（control barrier function, CBF）把“安全”写成一个标量函数 $h(x)$ 的非负约束：安全集 $\mathcal{C}=\{x:h(x)\ge0\}$，$h>0$ 表示有余量，$h=0$ 是边界（$h$、$L_fh$、$L_gh$、$\alpha$ 的逐个定义与 1 维算例见上一页）。</p>
+                <div class="eq-block"><span class="eq-label">式 13-8 · 指数 CBF 条件</span>
+                    $$ \dot h(x)\ge-\alpha h(x)\ \Longrightarrow\ h(x(t))\ge h(x(0))e^{-\alpha t}\ge0 $$
+                </div>
+                <p>证明只需一行：$\frac{d}{dt}(e^{\alpha t}h)=e^{\alpha t}(\dot h+\alpha h)\ge0$，所以 $e^{\alpha t}h(t)$ 单调不减，$h(t)\ge h(0)e^{-\alpha t}$。直观含义是<strong>允许 $h$ 衰减，但衰减速度不能超过指数包络</strong>；$\alpha$ 就是这条包络的衰减率，决定“多快接近边界才算危险”——$\alpha$ 越小，允许的接近越慢、越保守。对控制仿射系统 $\dot x=f(x)+g(x)u$，$\dot h=L_fh+L_gh\,u$，代入就得到关于 $u$ 的线性约束，于是安全滤波是一个小规模二次规划（quadratic program, QP）：</p>
+                <div class="eq-block"><span class="eq-label">式 13-9 · 最小干预 CBF-QP</span>
+                    $$ \min_{u}\ \tfrac12\|u-u_{\text{nom}}\|^2 $$
+                    $$ \text{s.t.}\quad L_fh+L_gh\,u+\alpha h\ge0,\quad u_{\min}\le u\le u_{\max} $$
+                </div>
+                <p>只有 CBF 约束起作用时，QP 有闭式解：$u^\star=u_{\text{nom}}+\lambda^\star(L_gh)^{\mathsf T}$，$\lambda^\star=\max\{0,-(L_fh+L_gh\,u_{\text{nom}}+\alpha h)/\|L_gh\|^2\}$。也就是说，滤波器<strong>只沿着改变 $h$ 的方向修改控制</strong>，垂直方向一律不动——这就是“最小干预”的几何含义。机械臂上若 $u$ 取关节速度，$h(q)$ 对时间的导数就是 $J_h(q)\dot q$，$J_h=\partial h/\partial q$；若底层是力矩控制，$h$ 的相对阶为 2，需要对 $\psi=\dot h+\alpha_1h$ 再约束一次 $\dot\psi+\alpha_2\psi\ge0$，代入 $\ddot q=M^{-1}(\tau-C\dot q-g)$（$M$ 质量矩阵、$C\dot q$ 科氏/离心项、$g$ 重力项）后仍是 $\tau$ 的线性不等式 $A_h\tau\ge b_h$。</p>
+                <h3>1-D 数值算例：0.5 m、2 m/s、$\alpha=2$</h3>
+                <p>设机器人沿直线接近障碍，剩余距离 $h=0.5$ m（把安全边界取在接触点），接近速度 $v=2$ m/s，故 $\dot h=-v=-2$ m/s，取 $\alpha=2$ s⁻¹；令 $u$ 为沿接近方向的加速度（正 = 继续加速撞向障碍），则 $\ddot h=-u$。这里控制量是加速度、相对阶为 2，因此 QP 的约束行取 $\dot h+\alpha h$ 的导数（速度级形式见式 13-9，目标函数不变）。先检查式 13-8：</p>
+                <div class="eq-block"><span class="eq-label">式 13-10 · 1-D 触发判断与加速度上界</span>
+                    $$ h=0.5,\ \dot h=-2,\ \alpha=2\ \Rightarrow\ \dot h+\alpha h=-1\lt0 $$
+                    $$ u\le\alpha\dot h=-4\ \mathrm{m/s^2},\qquad \frac{v^2}{2|u|}=\frac{4}{8}=0.5\ \mathrm{m} $$
+                </div>
+                <p>$\dot h+\alpha h=-2+1=-1\lt0$，说明指数裕度<strong>已经耗尽</strong>，滤波器必须立即介入。对 $\dot h+\alpha h\ge0$ 再求导一次（$\dot h=-2$、$\ddot h=-u$，故 $\frac{d}{dt}(\dot h+\alpha h)=-u+2\times(-2)=-u-4$）得 $-u-4\ge0$，即 $u\le-4$ m/s²：<strong>至少以 4 m/s² 减速</strong>。标称 $u_{\text{nom}}=0$ 不满足约束，QP 把它投影到边界 $u^\star=-4$ m/s²。合理性检查：以 4 m/s² 从 2 m/s 刹停，距离恰好是 $v^2/(2a)=4/8=0.5$ m，刚好在障碍表面停住，<strong>零剩余裕度</strong>；若 $\alpha=3$，要求 $u\le-6$ m/s²，停止距离 0.333 m，留下 0.167 m 裕度；若执行器最大只能给 3 m/s²，QP 不可行，必须升级到转向/急停，而不是硬解。</p>
+                <p class="warning">两个常见误解：① <strong>“CBF 触发 = 安全”</strong>——上面例子里约束触发时裕度已经为负，CBF 只保证约束值不再继续下降（本例恰好回到 0），并不保证还有正裕度；真正的安全要靠更早的预警、更大的初始安全距离或更快的执行器。② <strong>“$\alpha$ 越大越好”</strong>——$\alpha$ 决定允许的接近速度：正常运行时 $\alpha$ 大更宽松，但已经贴近边界、需要紧急修正时，$\alpha$ 大反而要求更大的控制量（本例 $\alpha=3$ 要 6 m/s²，而 $\alpha=2$ 只要 4 m/s²），容易撞上 $u_{\min}/u_{\max}$ 导致 QP 不可行；$\alpha$ 应按执行器能力与感知延迟来选，不是越大越好。工程上给 QP 加松弛变量 $\delta$：约束改为 $\dot h+\alpha h+\delta\ge0$，目标加 $\rho\delta^2$；$\delta>0$ 就是“不可行”的显式信号，直接触发 L2 软停。CBF 的保证还依赖模型与状态估计准确，传感器延迟、未建模障碍、执行器饱和都会破坏它，所以它只能作为控制器级的一层（安全层分级页的②），不能替代硬件急停。</p>
+            </div>
+        </section>
+
+        <!-- Slide 14: 安全层分级 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>安全层分级：纵深防御（Defense in Depth）</h2>
+                <pre><code class="language-text">外 ┌───────────────────────────────────────────────────────┐
+层 │ ④ 流程级：低速试运行、两人操作（一人执急停）、吊装保护      │
+   │ ┌───────────────────────────────────────────────────┐ │
+   │ │ ③ 系统级：安全继电器、硬件急停回路、安全围栏/激光扫描仪 │ │
+   │ │ ┌───────────────────────────────────────────────┐ │ │
+   │ │ │ ② 控制器级：关节限位、力矩上限、速度限制、碰撞检测 │ │ │
+   │ │ │ ┌───────────────────────────────────────────┐ │ │ │
+   │ │ │ │ ① 模型内约束：动作限幅(clip)、平滑滤波、动作块│ │ │ │
+   │ │ │ └───────────────────────────────────────────┘ │ │ │
+   │ │ └───────────────────────────────────────────────┘ │ │
+   │ └───────────────────────────────────────────────────┘ │
+   └───────────────────────────────────────────────────────┘
+原则：内层失效时外层必须兜底；③④ 不依赖任何软件正确性</code></pre>
+                <table>
+                    <thead>
+                        <tr><th>层级</th><th>典型手段</th><th>响应时间量级</th><th>失效后果由谁兜底</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>① 模型内约束</td><td>输出动作 clip 到训练分布范围、一阶低通滤波、限制相邻指令跳变</td><td>1 个控制周期（1–10 ms）</td><td>② 控制器级</td></tr>
+                        <tr><td>② 控制器级</td><td>关节软/硬限位、力矩与速度上限、CBF 安全滤波（式 13-9）、基于动力学模型的碰撞检测（广义动量残差：实测动量变化与模型预测之差，非零即判有外力）</td><td>1–27 ms（含检测）</td><td>③ 系统级</td></tr>
+                        <tr><td>③ 系统级</td><td>安全继电器、独立急停回路（断使能而非发指令）、围栏光幕/激光扫描仪降速区</td><td>&lt;10 ms（硬件回路）</td><td>④ 流程级</td></tr>
+                        <tr><td>④ 流程级</td><td>新策略先 10% 速度试运行、双人操作、危险构型吊装、区域清场</td><td>分钟级（人的反应）</td><td>—（最后防线）</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>纵深防御的关键不是“层数多”，而是“失效域独立”。</strong>同一个相机、同一块 CPU、同一路电源上的两次检查，只能算一层；真正的外层必须有独立的传感与执行路径。软件 CBF（式 13-9）再漂亮也属于②，因为它依赖模型、状态估计与操作系统调度；急停回路必须独立于软件，直接断使能。</p>
+                <p class="warning">认证视角：安全功能通常按 ISO 13849-1 评性能等级（performance level, PL），急停、安全门等典型目标是 PL d / Category 3（类别 3：任一单点故障不会丧失安全功能，且尽量在下次请求时被检出）；软件限幅与策略内约束<strong>不能单独作为安全功能（把风险降到可接受的一组“传感—判定—执行”功能）</strong>，除非经过相应认证。别把“Python 里 clip 了一下”写成“已实现安全限制”。</p>
+            </div>
+        </section>
+
+        <!-- Slide 15: 碰撞能量与力/功率限值 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>碰撞能量、力与功率：限值的物理量级</h2>
+                <p>标准最终约束的是<strong>接触力与压强</strong>，但机器人带进接触点的是<strong>动能</strong>。速度是最便宜的安全旋钮：$E_k\propto v^2$，速度减半，能量只剩四分之一；而力取决于减速距离与接触刚度，不像能量那样直观。先把三个量级算清楚：动能、功率、压强。</p>
+                <div class="eq-block"><span class="eq-label">式 13-11 · 碰撞动能与接触功率</span>
+                    $$ E_k=\tfrac12 m v^2,\qquad P=Fv $$
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>质量 $m$ ↓ / 速度 $v$ →</th><th>0.5 m/s</th><th>1.0 m/s</th><th>2.0 m/s</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>5 kg（小型臂/末端工具）</td><td>0.63 J</td><td>2.5 J</td><td>10 J</td></tr>
+                        <tr><td>10 kg（协作臂连杆等效）</td><td>1.25 J</td><td>5 J</td><td><strong>20 J</strong></td></tr>
+                        <tr><td>20 kg（重型臂/负载）</td><td>2.5 J</td><td>10 J</td><td>40 J</td></tr>
+                        <tr><td>50 kg（移动底盘/大负载）</td><td>6.25 J</td><td>25 J</td><td>100 J</td></tr>
+                    </tbody>
+                </table>
+                <p>量级直觉：1 kg 从 1 m 高落下约 9.8 J；<strong>10 kg 臂以 2 m/s 运动就是 20 J，相当于 2 kg 重物从 1 m 高砸下</strong>。50 kg 底盘以 1 m/s 撞人是 25 J，已经远超“轻碰”的范畴。功率则说明持续挤压的危险：100 N 的力以 1 m/s 推进就是 100 W，足以在短时间内造成组织损伤；PFL（power and force limiting，功率与力限制，第 18 页展开）限制力，但速度决定功率，两者必须一起限。</p>
+                <p>力限值本身还取决于接触面积。标准按身体部位给出<strong>力与压强双阈值</strong>，原因就是同样的力落在指尖和落在前臂上，压强差几十倍：</p>
+                <div class="eq-block"><span class="eq-label">式 13-12 · 压强与允许接触力</span>
+                    $$ p=\frac{F}{A},\qquad F_{\text{lim}}=p_{\text{lim}}A $$
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>接触面积（量级）</th><th>$p_{\text{lim}}=30$ N/cm² 时的允许力</th><th>典型接触</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>1 cm²</td><td>30 N</td><td>指尖、工具尖端、夹爪棱边</td></tr>
+                        <tr><td>10 cm²</td><td>300 N</td><td>手掌、小面积前臂</td></tr>
+                        <tr><td>50 cm²</td><td>1500 N</td><td>大面积背部/躯干（此时力阈值通常先触发）</td></tr>
+                    </tbody>
+                </table>
+                <p>速度与间隔监控（speed and separation monitoring, SSM）把上述量级变成一个可执行的距离：机器人检测到人后，必须在人到达之前走完“反应 + 制动”距离，再留一段位置裕度 $S_0$：</p>
+                <div class="eq-block"><span class="eq-label">式 13-13 · SSM 保护距离（量级式）</span>
+                    $$ S=v_{\text{rel}}\left(T_r+T_s\right)+S_0 $$
+                </div>
+                <p>取相对速度 $v_{\text{rel}}=1.5$ m/s、系统反应与制动时间 $T_r+T_s=0.3$ s、位置裕度 $S_0=0.1$ m，得到 $S=1.5\times0.3+0.1=0.55$ m（此处的 $S$ 是保护距离，与 FMEA 的严重度 $S$ 无关）；若反应链因网络/调度退化到 0.6 s，同一速度下 $S$ 变成 1.0 m，工作空间直接少掉近一半。这也是为什么<strong>延迟预算与安全距离是同一件事</strong>：式 13-6 的停止距离是把式 13-13 里的 $v_{\text{rel}}(T_r+T_s)$ 一项拆成“反应段 $vT_{\text{det}}$ + 制动段 $v^2/(2a)$”后的精确版，量级式 13-13 则用平均速度把制动过程压进 $T_s$。</p>
+                <p class="warning">三个容易低估的因素：① <strong>等效质量</strong>不等于整机质量，末端等效质量约为 $(J_hM^{-1}J_h^{\mathsf T})^{-1}$（$J_h=\partial h/\partial q$ 为安全函数对关节角的雅可比，$M$ 为关节空间质量矩阵），可能小一个量级，但安全评估要按最坏构型取大值；② <strong>接触刚度与夹持</strong>会把能量集中到很小的面积上，压强比总力更危险；③ <strong>标准限值按身体部位与准静态/瞬态区分</strong>，头部、面部远严于手臂，瞬态限值通常约为准静态的 2 倍（量级）。做真机安全验证时，必须按最坏部位、最坏接触几何测量，而不是只测手臂。</p>
+            </div>
+        </section>
+
+        <!-- Slide 16: 功能安全与标准 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>功能安全与标准（Functional Safety Standards）</h2>
+                <p>功能安全（functional safety）：把“不发生不可接受风险”做成可验证的安全功能（传感—判定—执行各环节都有完整性要求），而不是依赖操作者小心。标准的作用不是“给一个安全数字”，而是规定<strong>风险评估的方法、安全功能的完整性、以及验证的测量方式</strong>。下表只列与部署最相关的四类，数值均为量级/典型值，精确条款与限值以标准原文为准：</p>
+                <table>
+                    <thead>
+                        <tr><th>标准</th><th>适用范围</th><th>关键要求</th><th>典型量级</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>ISO 10218-1/2</td><td>工业机器人及集成系统</td><td>安全停机、示教模式、协作操作要求；集成商做风险评估</td><td>急停等安全功能常按 PL d / Category 3 设计；人工示教减速模式典型 ≤250 mm/s</td></tr>
+                        <tr><td>ISO/TS 15066</td><td>协作机器人（cobot）</td><td>PFL 的人体部位力/压强阈值；与 ISO 10218 定义的四种协作模式配合使用</td><td>准静态接触力约 10² N 量级（头/脸更严，约 10¹–10² N）；压强约 10–10² N/cm²；瞬态限值约为准静态的 2 倍</td></tr>
+                        <tr><td>ISO 13482</td><td>个人护理机器人</td><td>移动/助身/助残机器人的安全要求，非工业场景</td><td>按使用场景做危害分析，强调人与机器共处而非围栏隔离</td></tr>
+                        <tr><td>IEC 61508 / ISO 13849</td><td>电气/电子安全系统通用</td><td>SIL / PL 等级与功能安全生命周期：危害分析 → 设计 → 验证 → 运维</td><td>SIL（安全完整性等级）1–4；PL a–e；安全功能需独立于任务软件并留验证记录</td></tr>
+                    </tbody>
+                </table>
+                <h3>协作操作的四种模式（ISO 10218 / ISO/TS 15066）</h3>
+                <ul>
+                    <li><strong>安全级监控停止（Safety-rated Monitored Stop）</strong>：人进入工作区，机器人保持使能但停止运动；停止时间与保持力矩必须落在风险评估允许的范围内。</li>
+                    <li><strong>手动引导（Hand Guiding）</strong>：人直接拖动示教，速度与力受限于安全参数；典型示教速度在 250 mm/s 量级，必须有三位使能开关（松开/中间/按下三态，仅中间态允许运动）与独立急停。</li>
+                    <li><strong>速度与间隔监控（SSM, Speed and Separation Monitoring）</strong>：根据人的实时位置动态计算最小安全距离与允许速度，距离用式 13-13 算；人的检测延迟与机器人制动延迟都要计入。</li>
+                    <li><strong>功率与力限制（PFL, Power and Force Limiting）</strong>：接触不可避免时，保证接触力/压强低于人体部位阈值——标准按身体部位（头、脸、手、臂…）给出准静态与瞬态限值，头部区域的阈值远严于手臂。验证要测<strong>力与压强</strong>，不是测电机电流。</li>
+                </ul>
+                <p class="warning">标准在学术论文里几乎从不出现，但<strong>产业化必须过这一关</strong>：没有风险评估与 PFL 验证的“人机协作 demo”，在工厂里连开机许可都拿不到。做真机研究的同学至少应知道三件事：你的系统对应哪种协作模式、接触力/压强上限是多少、由哪一层保证（CBF 属于②，急停属于③）。标准版本会更新，条款号与精确数值必须查现行原文，并由有资质的安全评估机构确认；课件里的数字只用于建立量级直觉。</p>
+            </div>
+        </section>
+
+        <!-- Slide 17: sim2real 差距量化 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>sim2real 差距的量化：成功率区间与误差分解</h2>
+                <p>“仿真 95%、真机 80%”本身不是结论，除非同时给出<strong>试验次数与置信区间</strong>。成功率是二项分布的比例（$\hat p=k/n$：$n$ 次试验成功 $k$ 次），小样本下正态近似会给出荒谬的区间（甚至越过 0 或 1），应使用 Wilson 得分区间：中心 $\tilde p$ 向 0.5 收缩，半宽里的方差仍用未收缩的 $\hat p(1-\hat p)/n$，再加 $z^2/(4n^2)$ 修正。</p>
+                <div class="eq-block"><span class="eq-label">式 13-14 · Wilson 得分区间</span>
+                    $$ \begin{aligned}
+                    \tilde p&=\frac{\hat p+z^2/(2n)}{1+z^2/n},\\
+                    \mathrm{CI}_{1-\gamma}&=\tilde p\pm
+                    \frac{z_{1-\gamma/2}\sqrt{\frac{\hat p(1-\hat p)}{n}+\frac{z^2}{4n^2}}}{1+z^2/n}
+                    \end{aligned} $$
+                </div>
+                <p>取 95% 置信水平（$\gamma=0.05$，$z_{1-\gamma/2}=z_{0.975}=1.96$）。仿真 190/200：中心 $\tilde p=(0.95+3.8416/400)/(1+3.8416/200)=0.9415$，半宽 $1.96\sqrt{0.95\times0.05/200+3.8416/160000}/(1+3.8416/200)=0.0311$，区间 $[0.910,0.973]$。真机 80/100：中心 $(0.80+3.8416/200)/(1+3.8416/100)=0.7889$，半宽 $1.96\sqrt{0.80\times0.20/100+3.8416/40000}/(1+3.8416/100)=0.0777$，区间 $[0.711,0.867]$。两个区间<strong>不重叠</strong>（0.867 &lt; 0.910），差距 15 个百分点在 5% 水平上显著；若只报点估计，读者无法判断这是真差距还是 100 次试验的随机波动。</p>
+                <table>
+                    <thead>
+                        <tr><th>指标</th><th>仿真</th><th>真机</th><th>差距</th><th>验收判据</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>任务成功率</td><td>190/200 = 95.0%</td><td>80/100 = 80.0%</td><td>−15.0 pp（百分点）</td><td>Wilson 95% 区间不重叠</td></tr>
+                        <tr><td>末端位置 RMSE</td><td>8 mm</td><td>22 mm</td><td>2.75×</td><td>≤15 mm</td></tr>
+                        <tr><td>接触力均值偏差</td><td>+2 N</td><td>+7 N</td><td>+5 N</td><td>≤3 N</td></tr>
+                        <tr><td>峰值接触力</td><td>45 N</td><td>68 N</td><td>+23 N</td><td>≤40 N（课程整机峰值力硬上限，不分部位，逐次 rollout 判定；标准按部位/面积的限值见式 13-12，两者不可换算）</td></tr>
+                        <tr><td>端到端延迟 p99</td><td>12 ms</td><td>41 ms</td><td>+29 ms</td><td>≤33 ms（30 Hz）</td></tr>
+                    </tbody>
+                </table>
+                <p>三个指标要一起看（表中数值为一组教学示例）：成功率回答“能不能完成任务”，轨迹跟踪误差 $e_{\text{trk}}=\sqrt{\frac1N\sum_k\|p_k-p_k^{d}\|^2}$ 回答“完成得像不像”，接触力偏差 $\Delta F=\frac1N\sum_k(F_k-F_k^{\text{sim}})$ 回答“接触是否过猛”。只看成功率会把“碰巧推过去”也算成功；只看跟踪误差会忽略接触瞬间的峰值力。延迟 p99 则是解释项：真机 41 ms 比仿真 12 ms 多 29 ms，足以让 3 Hz 闭环多滞后 31°。<strong>这里必须说清口径</strong>：本表的 40 N 是课程自定的整机峰值接触力上限（不分部位、取最保守值，逐次 rollout 判定），不是 ISO/TS 15066 按部位与接触面积给出的限值（式 13-12 在 10 cm² 上是 300 N）；两套口径服务不同目的，不能互相折算，课程验收只看 40 N。注意表内仿真峰值 45 N 已经超过 40 N 的课程上限——它说明这条策略连仿真验收都没过，不能拿“真机只差 23 N”当借口。</p>
+                <p><strong>样本量决定分辨率。</strong>18/20 = 90%，代入式 13-14：中心 $(0.9+3.8416/40)/(1+3.8416/20)=0.8356$，半宽 $1.96\sqrt{0.9\times0.1/20+3.8416/1600}/(1+3.8416/20)=0.1366$，Wilson 区间是 $[0.699,0.972]$，宽 27 个百分点，根本区分不了 80% 与 95%；要检测 5 个百分点的差异（80% 功效、双侧 5%），每组约需 $2(1.96+0.84)^2\times0.875\times0.125/0.05^2\approx690$ 次（$0.875=(\hat p_1+\hat p_2)/2$ 为两组比例的平均，0.84 是 80% 功效对应的 $z$）；检测 10 个百分点约 172 次/组。这就是为什么“真机跑 20 次，成功 18 次”不能作为部署证据。</p>
+                <p class="warning">Wilson 区间假设试验独立同分布，而真机试验往往按<strong>会话、物体、操作员</strong>成簇，同一 session 内的失败高度相关，真实不确定性比区间更宽。严谨做法是按 session 做分层或 bootstrap（有放回重采样，用来估计不依赖分布假设的区间），并预先注册成功判据（是否允许重试、部分成功怎么算）。否则换一个操作员、换一批物体，区间立刻失效——这不是统计细节，是部署结论能否复现的前提。</p>
+            </div>
+        </section>
+
+        <!-- Slide 18: 上线前部署清单 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>上线前部署清单：10 项验收</h2>
+                <p>清单的价值在于<strong>每项都有判据、测量方法与责任人</strong>；没有测量的“已检查”等于没做。下面 10 项按“从快到慢、从软件到硬件”排列，全部通过才允许从 10% 速度开始试运行；任何一项失败，退回上一档速度并保留现场数据。</p>
+                <table>
+                    <thead>
+                        <tr><th>#</th><th>验收项</th><th>判据（示例）</th><th>测量方法</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>1</td><td>端到端延迟</td><td>p99 ≤33 ms（30 Hz 策略层）；max ≤ 预算</td><td>在曝光、推理、力矩输出打时间戳，跑 1000 个周期，冷/热各一半</td></tr>
+                        <tr><td>2</td><td>控制环抖动</td><td>1 kHz 环 p99 ≤50 μs，max ≤200 μs</td><td>记录每周期唤醒时刻（CLOCK_MONOTONIC），连续 10 分钟</td></tr>
+                        <tr><td>3</td><td>看门狗与心跳</td><td>心跳丢失后 20 ms 内进入 L2 软停</td><td>杀策略进程、拔网线各 10 次，示波器测使能/抱闸信号</td></tr>
+                        <tr><td>4</td><td>关节/力矩/速度限幅</td><td>越界指令被截断，且不触发硬限位</td><td>注入 ±20% 超限指令，检查日志中的 clip 记录与关节实际轨迹</td></tr>
+                        <tr><td>5</td><td>急停回路</td><td>独立断使能 &lt;10 ms，不依赖主控软件</td><td>按急停，示波器测 STO 与抱闸；同时 kill 主控进程复测</td></tr>
+                        <tr><td>6</td><td>观测一致性</td><td>同一帧离线回放的动作差 &lt;1e-3</td><td>真机录一帧，喂给仿真策略；逐元素比对输出动作</td></tr>
+                        <tr><td>7</td><td>碰撞检测</td><td>10 N 轻碰在 50 ms 内触发 L2</td><td>力传感器/弹簧棒在末端、前臂各试 10 次，记录触发延迟与峰值力</td></tr>
+                        <tr><td>8</td><td>任务成功率</td><td>n ≥100，Wilson 95% 下限 ≥目标（如 75%）</td><td>固定物体/位姿测试集，预先注册成功判据，按式 13-14 计算</td></tr>
+                        <tr><td>9</td><td>故障注入</td><td>任一点故障 ≤1 s 内到安全状态</td><td>杀进程、拔相机、断网、写满磁盘、拔电源各一次，记录状态机轨迹</td></tr>
+                        <tr><td>10</td><td>日志与回放</td><td>100% 覆盖运行时段，能复现失败</td><td><code>ros2 bag record -a</code>，离线回放同一段数据，对比失败时刻</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>网络安全与数据合规是这 10 项的环境前提，不是第 11 项：</strong>SSH/VPN 最小权限、禁用默认口令，ROS_DOMAIN 与 Jupyter 等调试端口不得暴露公网；权重与采集数据加密存储、访问审计；相机画面可能拍到人脸/工件，落盘与外发前脱敏；<strong>断网时策略必须仍能安全停止</strong>，任何依赖云端的链路都要有本地小策略或直接 PAUSE 的降级路径。</p>
+                <p class="conclusion"><span class="highlight">上线签字 = 10 项判据 + 测量原始数据 + 代码/模型/配置版本号。</span>现场调试仍遵循“先单关节再笛卡尔、先 10% 速度再逐步提速、异常先降速再查日志、用 bag 复现而不是重跑真机”。清单不是形式：它把本章的延迟、抖动、CBF、能量、FMEA、置信区间全部变成可复核的证据。</p>
+            </div>
+        </section>
+
+        <!-- Slide 19: 代码示例 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>代码示例：带安全限位、看门狗与异步推理的执行循环</h2>
+                <pre><code class="language-python">import queue, threading, time
+import numpy as np
+
+# ---- 安全参数（来自控制器规格，不是拍脑袋） ----
+JOINT_LIMITS = np.array([np.deg2rad(170), np.deg2rad(100), np.deg2rad(170)])
+MAX_STEP_RAD = np.deg2rad(0.05)      # 0.05°/周期 × 200 Hz = 10°/s 的速度上限
+WATCHDOG_TIMEOUT = 0.02              # 20 ms 无心跳 → 软停
+CTRL_HZ, POLICY_HZ = 200, 30
+# queue.Queue(maxsize=2)：线程安全 FIFO 队列，最多存 2 个元素；满时 put 阻塞、put_nowait 抛 Full
+# 不设 maxsize（无限队列）时，推理慢于消费会吃光内存：这里配合“丢旧块”策略
+chunks = queue.Queue(maxsize=2)
+
+class SafetyMonitor(threading.Thread):
+    """独立监控线程：只负责把系统降级到安全状态，不执行任务逻辑。"""
+    def __init__(self, robot):
+        super().__init__(daemon=True)
+        self.robot, self.estopped = robot, threading.Event()   # Event：线程间安全的布尔标志（set/is_set）
+        self.last_heartbeat = time.monotonic()
+
+    def run(self):
+        while not self.estopped.is_set():
+            if time.monotonic() - self.last_heartbeat &gt; WATCHDOG_TIMEOUT:
+                self.trigger("watchdog timeout")
+            time.sleep(0.005)
+
+    def trigger(self, reason):
+        if not self.estopped.is_set():
+            self.estopped.set()
+            print(f"[SAFETY] {reason} -&gt; soft stop")
+            self.robot.enter_safe_pose()   # 受控停止；硬件急停另有独立回路
+
+def inference_worker(robot, policy, chunks, monitor):
+    """低频推理线程：只写队列，绝不阻塞 200 Hz 控制环。"""
+    while not monitor.estopped.is_set():
+        try:
+            chunk = list(policy.infer_chunk(robot.get_obs()))   # 25 ms 级
+        except Exception as e:
+            monitor.trigger(f"inference failed: {e}")
+            return
+        try:
+            chunks.put_nowait(chunk)          # 只保留最新块
+        except queue.Full:
+            _ = chunks.get_nowait()           # 丢掉旧块，绝不排队
+            chunks.put_nowait(chunk)
+
+def policy_loop(robot, chunks, monitor):
+    period, next_t = 1.0 / CTRL_HZ, time.monotonic()
+    buffer, starve = [], 0
+    while not monitor.estopped.is_set():
+        monitor.last_heartbeat = time.monotonic()
+        q = robot.read_joint_states()
+        if not buffer:
+            try:
+                buffer = list(chunks.get_nowait())
+                starve = 0
+            except queue.Empty:
+                starve += 1
+                if starve &gt;= 3:               # 连续 3 拍无新动作块 → 降级
+                    monitor.trigger("action buffer starved")
+                    break
+        target = np.clip(buffer.pop(0), -JOINT_LIMITS, JOINT_LIMITS) if buffer else q
+        step = np.clip(target - q, -MAX_STEP_RAD, MAX_STEP_RAD)   # 速度/跳变限制
+        robot.send_position(q + step)
+        next_t += period
+        time.sleep(max(0.0, next_t - time.monotonic()))
+# 生产代码：clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME) 绝对时间等待；
+# CBF-QP、力矩限幅与碰撞检测应插在 send_position 之前的 ② 控制器级。</code></pre>
+                <p>这段代码对应本章的三条硬约束：① <strong>推理不在控制环里</strong>——25 ms 的推理放进 200 Hz 环必然每拍超时，异步线程 + 只保留最新块才是正确架构；② <strong>缓冲饥饿要显式降级</strong>——连续 3 拍没有新动作块就软停，而不是拿旧动作无限外推；③ <strong>单周期增量就是速度限制</strong>——0.05°/周期在 200 Hz 下是 10°/s，换成 1 kHz 时同样的物理速度只需 0.01°/周期，参数必须随控制频率换算，不能照抄。</p>
+                <p class="warning">真机第一次运行永远<strong>低速 + 手在急停上</strong>；不要用真机 debug 训练代码（先在 bag 回放里跑）；任何“看起来安全”的演示都要问一句：<strong>失效时会怎样？</strong>——答不上来就不算安全。代码示例只演示结构，不构成安全认证；真正的安全功能要靠独立回路与经过验证的安全 PLC/继电器。</p>
+            </div>
+        </section>
+
+        <!-- Slide: 自检清单 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>把端到端延迟拆成 7 段，并算出最坏上界 565 ms</td><td>式 13-1 + 延迟表</td><td>重读「端到端延迟预算」页的 $T_i+J_i$ 列</td></tr>
+                        <tr><td>☐</td><td>算出 146 ms 在 3 Hz 的相位滞后 $157.7^\circ$，并判断 VLA 该放在哪一层</td><td>式 13-2</td><td>用 $\varphi=2\pi fT$ 手算一遍</td></tr>
+                        <tr><td>☐</td><td>算出 1 kHz 环的 $T_{wc}=0.9$ ms 与 60% 利用率，并解释为什么 25 ms 推理不能塞进 1 kHz</td><td>式 13-3 表</td><td>重读“1 kHz 环每拍超时 27 ms”一段</td></tr>
+                        <tr><td>☐</td><td>解释 p99 40 ms 为什么在 30 Hz 下致命，并算出 MTBM $=3.3$ s</td><td>式 13-4</td><td>重读双峰延迟分布表</td></tr>
+                        <tr><td>☐</td><td>列出观测一致性检查清单中的至少 4 项，并说出各自的翻车方式</td><td>页「观测一致性」8 项表</td><td>重读该页 1–8 项</td></tr>
+                        <tr><td>☐</td><td>用式 13-6 算出 $v=1.5$ m/s、$a=8$ m/s² 的停止距离 $0.181$ m</td><td>式 13-6</td><td>重读 $d_{\text{stop}}=vT_{\text{det}}+v^2/(2a)$ 的代入</td></tr>
+                        <tr><td>☐</td><td>写出 RPN 三个维度，并解释 $D$ 为什么越高越危险</td><td>式 13-7 + FMEA 表</td><td>重读 $S/O/D$ 三条定义</td></tr>
+                        <tr><td>☐</td><td>写出 CBF 条件、李导数 $L_fh/L_gh$，并验证 1 维例子 $u\ge-\alpha x$</td><td>CBF 前置页、式 13-8/13-9</td><td>重读 1-D 算例表</td></tr>
+                        <tr><td>☐</td><td>解释 $\alpha$ 变大为什么可能让 QP 不可行，并说出松弛变量 $\delta$ 的作用</td><td>式 13-10 + warning</td><td>重读 $\alpha=2$ 与 $\alpha=3$ 的对比</td></tr>
+                        <tr><td>☐</td><td>算出 10 kg、2 m/s 的动能 $20$ J，并说明为什么还要限压强</td><td>式 13-11/13-12</td><td>重读能量表与 $p=F/A$ 表</td></tr>
+                        <tr><td>☐</td><td>算出 80/100 与 190/200 的 Wilson 区间，并判断是否重叠</td><td>式 13-14</td><td>重读 $[0.711,0.867]$ 与 $[0.910,0.973]$ 的代入</td></tr>
+                        <tr><td>☐</td><td>说出 10 项上线清单里至少 6 项及其判据</td><td>页「上线前部署清单」</td><td>按“延迟→抖动→看门狗→急停”顺序复述</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 5 道题；做错 2 道以上，回到清单中对应的那一行重读。</p>
+            </div>
+        </section>
+
+        <!-- Slide 20: 自测与总结 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测与本章小结</h2>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：1 kHz 控制、推理 25 ms、抖动 ±3 ms，能闭环吗？算出 $T_{wc}$ 与正确架构。</h3>
+                        <div class="answer-section">
+                            <p>不能。$T_{wc}=25+3=28$ ms，而 $T_s=1$ ms，每拍超时 27 ms，$U=2500\%$。正确架构是三层：1 kHz 内环（$T_{wc}=0.9$ ms，裕度 0.1 ms）、30 Hz 策略（$T_s=33.3$ ms，裕度 5.33 ms）、2–7 Hz VLA 重规划；用动作块和插值把慢层输出接到快层。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：CBF 的 $\alpha$ 越大越安全吗？用 0.5 m / 2 m/s 的例子说明代价。</h3>
+                        <div class="answer-section">
+                            <p>不是。$\alpha$ 越大，$h$ 允许衰减得越快（正常运行时更宽松），但贴近边界时要按这条指数包络把 $h$ 拉回来，要求的控制量越大（局部更严）。1-D 例子中 $\alpha=2$ 要求至少 4 m/s² 减速，$\alpha=3$ 要求 6 m/s²，前者刚好在 0.5 m 内停住、后者留下 0.167 m 裕度；若执行器上限只有 3 m/s²，QP 直接不可行。工程上给 QP 加松弛 $\delta$，$\delta&gt;0$ 就触发 L2 软停，而不是硬解。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3：平均延迟 25 ms、p99 40 ms、控制 30 Hz，为什么可能致命？给出 MTBM。</h3>
+                        <div class="answer-section">
+                            <p>均值 25.15 ms 远低于 33.3 ms，但 1% 的 40 ms 尾部使 $p_{\text{miss}}=1\%$，MTBM $=1/(30\times0.01)=3.3$ s；一次超时让 ZOH 多保持 6.7 ms，在 3 Hz 处多 7.2° 相位，连续四次就吃光 30° 裕度；25 ms 前的状态在 1.5 m/s 下偏 3.75 cm。平均值掩盖了尾部，尾部决定稳定性。</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 4：仿真 190/200、真机 80/100，如何判断差距显著？为什么 $n=20$ 不够？</h3>
+                        <div class="answer-section">
+                            <p>① 用 Wilson 区间：仿真 $[0.910,0.973]$，真机 $[0.711,0.867]$，不重叠，15 个百分点显著。② $n=20$ 时 18/20 的区间是 $[0.699,0.972]$，宽 27 个百分点，区分不了 80% 与 95%。③ 检测 5 个百分点约需 690 次/组，10 个百分点约 172 次/组（80% 功效、双侧 5%）。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5：真机成功率 40%、仿真 90%，端到端延迟 p99 210 ms；相机用 OpenCV 读图，训练数据是 PIL 读的 RGB。按本章清单给出排查顺序，并说明先改哪一项。</h3>
+                        <div class="answer-section">
+                            <p>① <strong>先查观测一致性</strong>：OpenCV 默认 BGR、PIL 是 RGB，通道很可能反了；再逐项比对 resize 插值、归一化统计量、时间戳对齐。验证方法：把真机一帧原样喂给仿真策略，动作差应 $&lt;10^{-3}$。这是最便宜、可离线复现的一项，先改。<br>
+                            ② <strong>再测端到端延迟</strong>：210 ms 远超 30 Hz 的 33.3 ms 预算，按式 13-1 分解；若把 VLA 塞进了内环，改成“30 Hz 策略 + 动作块 + 1 kHz 内环”。<br>
+                            ③ <strong>最后查动力学</strong>（摩擦、负载、接触刚度）与安全层；不要先重训模型——前两项没排除前，重训只会把同一个 bug 学得更牢。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="conclusion"><span class="highlight">本章的 14 个公式可以压成一句话：部署是把“能力”翻译成“可测量的约束”。</span>式 13-1–13-2 管延迟与相位，13-3–13-6 管周期、抖动、超时与停止距离，13-7 管风险排序，13-8–13-10 管安全滤波，13-11–13-13 管能量、力/压强与安全距离，13-14 管成功率置信区间。把这 14 个式子变成检查清单、日志字段与验收判据，真机系统才能从“能演示”进化到“能运行”。下一章 <a href="14-project.html">14 · 综合实践项目</a> 将要求你把本章的工程规范落进结课项目。</p>
+            </div>
+        </section>
+
+        <!-- UI Elements -->
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

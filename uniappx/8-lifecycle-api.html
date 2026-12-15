@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>生命周期与常用 API · uni-app x 跨平台 App 开发</title>
+    <link rel="icon" href="./icons/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="./css/theme.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <span class="eyebrow">CHAPTER 08 · LIFECYCLE &amp; API</span>
+            <h1>生命周期与常用 API</h1>
+            <p>App / 页面 / 组件三层生命周期 · 交互反馈 · 本地存储 · 系统信息</p>
+            <strong>在正确的时间做正确的事</strong>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>三层生命周期，各管一段</h2>
+                <div class="grid-3">
+                    <div class="card accent">
+                        <h4>应用</h4>
+                        <p><code>App.uvue</code> 中监听。负责启动初始化、前后台切换、全局错误兜底。</p>
+                    </div>
+                    <div class="card">
+                        <h4>页面</h4>
+                        <p><code>.uvue</code> 页面中监听。负责取参数、发请求、刷新、滚动加载、返回拦截。</p>
+                    </div>
+                    <div class="card green">
+                        <h4>组件</h4>
+                        <p>沿用 Vue 的 <code>onMounted</code> / <code>onUnmounted</code> 等，负责组件级副作用。</p>
+                    </div>
+                </div>
+                <p class="conclusion">页面本身也是组件，所以页面既能用页面生命周期，也能用 Vue 组件生命周期；但<strong>应用生命周期只能在 App.uvue 中监听</strong>。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>App.uvue：应用级生命周期</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  onLaunch((options : OnLaunchOptions) =&gt; {
+    console.log('应用启动，入口页：', options.path)
+    // 初始化日志、读取登录态、拉取远程配置
+  })
+
+  onShow((options : OnShowOptions) =&gt; {
+    console.log('回到前台：', options.path)
+  })
+
+  onHide(() =&gt; {
+    console.log('进入后台，暂停计时器/动画')
+  })
+
+  onError((error : any) =&gt; {
+    console.log('全局错误：', error)
+  })
+&lt;/script&gt;</code></pre>
+                <ul>
+                    <li><code>onLaunch</code> 全局只触发一次；<code>onShow</code> 每次启动或从后台回前台都会触发。</li>
+                    <li>HBuilderX 5.0 起 <code>App.uvue</code> 支持组合式写法，新项目统一用 <code>&lt;script setup&gt;</code>。</li>
+                    <li><code>onError</code> 只能兜住同步错误，异步逻辑里的异常仍需自己在 <code>try/catch</code> 中处理。</li>
+                </ul>
+                <p class="warning">App.uvue 不是页面，没有 <code>&lt;template&gt;</code>，不能写视图元素。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>页面生命周期速查</h2>
+                <table>
+                    <thead><tr><th>组合式写法</th><th>触发时机</th><th>典型用途</th></tr></thead>
+                    <tbody>
+                        <tr><td><code>onLoad</code></td><td>页面加载，一次</td><td>取 URL 参数、发起首屏请求</td></tr>
+                        <tr><td><code>onPageShow</code></td><td>页面显示 / 回前台</td><td>刷新未读消息、恢复轮询</td></tr>
+                        <tr><td><code>onReady</code></td><td>首次渲染完成，一次</td><td>操作 DOM、测量尺寸、播放动画</td></tr>
+                        <tr><td><code>onPageHide</code></td><td>页面隐藏</td><td>暂停定时器、保存草稿</td></tr>
+                        <tr><td><code>onUnload</code></td><td>页面卸载</td><td>取消请求、释放监听</td></tr>
+                        <tr><td><code>onReachBottom</code></td><td>滚动触底</td><td>分页加载下一页</td></tr>
+                        <tr><td><code>onPullDownRefresh</code></td><td>下拉刷新</td><td>重新拉取首屏数据</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">组合式下显示/隐藏叫 <code>onPageShow</code> / <code>onPageHide</code>，不是 <code>onShow</code> / <code>onHide</code>；后者是应用生命周期。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>onLoad：只做“拿参数 + 起请求”</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  const postId = ref('')
+  const detail = ref&lt;Post | null&gt;(null)
+
+  onLoad((options : OnLoadOptions) =&gt; {
+    postId.value = options['post_id'] ?? ''
+    loadDetail()
+  })
+
+  onReady(() =&gt; {
+    // 此时视图已渲染，可以 getElementById / 测量节点
+  })
+
+  const loadDetail = async () =&gt; {
+    // 请求详情并赋值给 detail
+  }
+&lt;/script&gt;</code></pre>
+                <ul>
+                    <li><code>onLoad</code> 阶段 DOM 还没渲染完，<strong>不要在这里同步取节点</strong>。</li>
+                    <li>URL 参数统一按字符串处理，数字要显式转换：<code>parseInt(options['id'] ?? '0')</code>。</li>
+                    <li>首屏请求放 <code>onLoad</code>，异步返回后自然触发界面更新。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>页面跳转时，生命周期怎么走</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>navigateTo 打开 B</h4>
+                        <div class="steps">
+                            <div>A：<code>onPageHide</code></div>
+                            <div>B：<code>onLoad</code></div>
+                            <div>B：<code>onPageShow</code></div>
+                            <div>B：<code>onReady</code></div>
+                        </div>
+                    </div>
+                    <div class="card accent">
+                        <h4>navigateBack 回到 A</h4>
+                        <div class="steps">
+                            <div>B：<code>onUnload</code></div>
+                            <div>A：<code>onPageShow</code></div>
+                            <div class="comment">A 不会重新 onLoad，状态仍在</div>
+                        </div>
+                    </div>
+                </div>
+                <p class="callout">因此“从详情页返回后列表要刷新”，应写在 A 的 <code>onPageShow</code>，而不是 <code>onLoad</code>。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂页面生命周期</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/page-lifecycle.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/page-lifecycle.svg" alt="A 页面打开 B 页面、再返回、最后关闭时，两个页面生命周期钩子的执行顺序"></a>
+                    <figcaption>A 打开 B、返回、关闭时，两个页面的钩子顺序</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>按从左到右的顺序看 A 页面的钩子。</li><li>跳转 B 后 A 先隐藏；返回时 A 再次显示，B 销毁。</li></ul></div>
+                
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>下拉刷新与触底加载</h2>
+                <pre><code class="language-json">// pages.json —— 页面级开启
+{
+  "path": "pages/feed/feed",
+  "style": {
+    "enablePullDownRefresh": true,
+    "onReachBottomDistance": 80
+  }
+}</code></pre>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  const list = ref&lt;Post[]&gt;([])
+  const page = ref(1)
+  const finished = ref(false)
+
+  onPullDownRefresh(() =&gt; {
+    page.value = 1
+    finished.value = false
+    loadPage(true)
+  })
+
+  onReachBottom(() =&gt; {
+    if (finished.value) return
+    page.value++
+    loadPage(false)
+  })
+
+  const loadPage = async (reset : boolean) =&gt; {
+    // 请求第 page 页；reset 为 true 时替换列表
+    uni.stopPullDownRefresh()
+  }
+&lt;/script&gt;</code></pre>
+                <p class="warning">App 的 VDOM 模式页面默认不可滚动，滚动相关生命周期可能不触发；蒸汽模式已与 Web 拉齐。老项目升级时重点检查这一点。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>滚动、返回与 Tab 点击</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  const showTop = ref(false)
+
+  onPageScroll((e : OnPageScrollOptions) =&gt; {
+    showTop.value = e.scrollTop &gt; 300
+  })
+
+  onBackPress((options : OnBackPressOptions) : boolean | null =&gt; {
+    // 返回 true 表示阻止默认返回，由业务自己处理
+    if (hasUnsaved.value) {
+      uni.showToast({ title: '请先保存草稿', icon: 'none' })
+      return true
+    }
+    return null
+  })
+
+  onTabItemTap((options : OnTabItemTapOption) =&gt; {
+    // 再次点击当前 tab：回到顶部或刷新
+    console.log(options.index, options.pagePath)
+  })
+&lt;/script&gt;</code></pre>
+                <p class="warning"><code>onBackPress</code> 不能写成 <code>async</code>，否则无法阻止默认返回；iOS 侧滑返回不会触发它。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>组件生命周期：副作用要成对出现</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>挂载与卸载</h4>
+                        <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  let timer = 0
+
+  onMounted(() =&gt; {
+    timer = setInterval(() =&gt; {
+      // 轮询进度
+    }, 1000)
+  })
+
+  onUnmounted(() =&gt; {
+    clearInterval(timer)
+  })
+&lt;/script&gt;</code></pre>
+                    </div>
+                    <div class="card accent">
+                        <h4>页面不是组件？</h4>
+                        <p>页面同样支持 <code>onMounted</code> / <code>onUnmounted</code>，但页面级“显示/隐藏”要用 <code>onPageShow</code> / <code>onPageHide</code>。</p>
+                        <p>定时器、事件监听、动画：<strong>在哪里申请，就在哪里释放</strong>。</p>
+                    </div>
+                </div>
+                <p class="conclusion">判断用哪个：只关心“组件挂载”用 Vue 生命周期；关心“页面被切走又回来”用页面生命周期。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>交互反馈四件套</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  const save = () =&gt; {
+    uni.showLoading({ title: '保存中' })
+    // 模拟请求
+    setTimeout(() =&gt; {
+      uni.hideLoading()
+      uni.showToast({ title: '保存成功', icon: 'success' })
+    }, 600)
+  }
+
+  const confirmDelete = () =&gt; {
+    uni.showModal({
+      title: '删除确认',
+      content: '删除后不可恢复，确定继续？',
+      success: (res) =&gt; {
+        if (res.confirm) doDelete()
+      }
+    })
+  }
+
+  const pickAction = () =&gt; {
+    uni.showActionSheet({
+      itemList: ['拍照', '从相册选择', '取消'],
+      success: (res) =&gt; {
+        console.log('选择了第', res.tapIndex, '项')
+      }
+    })
+  }
+&lt;/script&gt;</code></pre>
+                <p class="callout"><code>showLoading</code> 必须配 <code>hideLoading</code>；请求异常时也要在 <code>finally</code> 中关闭，否则界面会一直转圈。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>登录、支付、分享、推送与广告怎么接</h2>
+                <table>
+                    <thead><tr><th>能力</th><th>入口</th><th>典型流程</th></tr></thead>
+                    <tbody>
+                        <tr><td>登录</td><td><code>uni.login</code></td><td>拿 code → 服务端换 session → 存 token</td></tr>
+                        <tr><td>支付</td><td><code>uni.requestPayment</code></td><td>服务端下单 → 客户端唤起 → 服务端验签</td></tr>
+                        <tr><td>分享</td><td><code>uni.share</code> / <code>shareWithSystem</code></td><td>配置平台 SDK → 分享 → 回调</td></tr>
+                        <tr><td>推送</td><td><code>uni.getPushClientId</code></td><td>拿 clientId → 绑定用户 → 监听消息</td></tr>
+                        <tr><td>广告</td><td><code>uni.createRewardedVideoAd</code></td><td>创建广告位 → load → show → 发奖励</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">这些能力依赖商户号、平台账号、签名和后台配置；密钥只能放服务端，不能写进客户端。</p>
+                <p class="callout">课程主线先做“能登录、能下单”的流程；真实接入时以对应平台文档和资质要求为准。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本地存储：同步与异步</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>同步：简单、少量</h4>
+                        <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  uni.setStorageSync('token', 'abc123')
+
+  const token = uni.getStorageSync('token')
+  if (token != null &amp;&amp; token != '') {
+    // 已登录
+  }
+
+  uni.removeStorageSync('token')
+  uni.clearStorageSync()
+&lt;/script&gt;</code></pre>
+                    </div>
+                    <div class="card accent">
+                        <h4>异步：大数据、可等待</h4>
+                        <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  uni.setStorage({
+    key: 'profile',
+    data: JSON.stringify(profile),
+    success: () =&gt; {
+      console.log('写入完成')
+    }
+  })
+
+  uni.getStorage({
+    key: 'profile',
+    success: (res) =&gt; {
+      const raw = res.data as string
+    }
+  })
+&lt;/script&gt;</code></pre>
+                    </div>
+                </div>
+                <p class="warning">存储只适合少量、非敏感数据。令牌、用户信息要评估安全风险；大量结构化数据应使用数据库或文件。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>系统信息、网络与剪贴板</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  const sys = uni.getSystemInfoSync()
+  console.log(sys.deviceModel, sys.osName, sys.osVersion)
+  console.log(sys.windowWidth, sys.windowHeight, sys.statusBarHeight)
+
+  uni.getNetworkType({
+    success: (res) =&gt; {
+      console.log('当前网络：', res.networkType) // wifi / 4g / none ...
+    }
+  })
+
+  uni.onNetworkStatusChange((res) =&gt; {
+    if (!res.isConnected) {
+      uni.showToast({ title: '网络已断开', icon: 'none' })
+    }
+  })
+
+  uni.setClipboardData({ data: 'https://doc.dcloud.net.cn/uni-app-x/' })
+&lt;/script&gt;</code></pre>
+                <p class="callout">布局适配优先用 <code>rpx</code> 与安全区变量；系统信息只用来做少数平台差异处理，不要把所有尺寸都写死成像素。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>页面栈与 UniPage</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  import { getCurrentInstance } from 'vue'
+
+  const pages = getCurrentPages()
+  console.log('当前页面栈深度：', pages.length)
+
+  const current = pages[pages.length - 1]
+  console.log('当前页面路径：', current.route)
+
+  // 精确获取“当前页面”的元素，避免 uni.getElementById 找到栈顶其他页面
+  const page = getCurrentInstance()?.proxy?.$page
+  const el = page?.getElementById('title')
+&lt;/script&gt;</code></pre>
+                <ul>
+                    <li><code>getCurrentPages()</code> 返回页面栈数组，元素是 <code>UniPage</code> 实例。</li>
+                    <li><code>uni.getElementById()</code> 默认从<strong>栈顶页面</strong>找，定时器或跨页面异步回调里容易找错。</li>
+                    <li>页面内操作元素，优先使用 <code>$page.getElementById()</code> 或模板 <code>ref</code>。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>异步 API：回调与 Promise</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>回调风格（全平台可用）</h4>
+                        <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  uni.request({
+    url: 'https://api.example.com/feed',
+    success: (res) =&gt; {
+      console.log(res.statusCode, res.data)
+    },
+    fail: (err) =&gt; {
+      console.log('请求失败', err)
+    }
+  })
+&lt;/script&gt;</code></pre>
+                    </div>
+                    <div class="card accent">
+                        <h4>自行封装 Promise</h4>
+                        <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  const getFeed = () : Promise&lt;UTSJSONObject&gt; =&gt; {
+    return new Promise((resolve, reject) =&gt; {
+      uni.request({
+        url: 'https://api.example.com/feed',
+        success: (res) =&gt; resolve(res.data as UTSJSONObject),
+        fail: (err) =&gt; reject(new Error(err.errMsg))
+      })
+    })
+  }
+
+  const data = await getFeed()
+&lt;/script&gt;</code></pre>
+                    </div>
+                </div>
+                <p class="warning"><code>uni.request</code> 在 App 的 Android / iOS 上<strong>不支持 Promise</strong>，返回值是 <code>RequestTask</code>；需要 <code>await</code> 时按上面的方式自行封装。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>实战：一个页面的四态</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  type PageState = 'loading' | 'empty' | 'error' | 'ready'
+  const state = ref&lt;PageState&gt;('loading')
+  const list = ref&lt;Post[]&gt;([])
+
+  onLoad(() =&gt; { load() })
+
+  const load = async () =&gt; {
+    state.value = 'loading'
+    try {
+      const data = await fetchFeed()
+      list.value = data
+      state.value = data.length == 0 ? 'empty' : 'ready'
+    } catch (e) {
+      state.value = 'error'
+    }
+  }
+&lt;/script&gt;
+
+&lt;template&gt;
+  &lt;view v-if="state == 'loading'"&gt;加载中…&lt;/view&gt;
+  &lt;view v-else-if="state == 'empty'"&gt;暂无内容&lt;/view&gt;
+  &lt;view v-else-if="state == 'error'" @click="load"&gt;加载失败，点击重试&lt;/view&gt;
+  &lt;view v-else&gt;渲染列表&lt;/view&gt;
+&lt;/template&gt;</code></pre>
+                <p class="conclusion">状态用<strong>有限枚举</strong>表达，而不是 <code>loading</code>、<code>error</code>、<code>list.length</code> 三个布尔量互相打架。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂四种界面状态</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/four-states.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/four-states.svg" alt="加载中、空、错误、正常内容四种页面状态及对应的判断条件"></a>
+                    <figcaption>加载中、空、错误、正常内容</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>四个面板分别对应 loading、空列表、错误、正常内容。</li><li>先判断状态，再决定渲染哪一块；空态和错误态不是一回事。</li></ul></div>
+                <p class="callout">先判断状态，再渲染；空态和错误态要给不同的下一步。</p>
+            </div>
+        </section>
+
+
+
+                <section class="slide">
+            <div class="slide-content">
+                <h2>完整案例：页面生命周期日志</h2>
+                <p class="callout"><strong>目标</strong> 从首页进入详情、返回、关闭，观察 onLoad / onPageShow / onReady / onPageHide / onUnload 的顺序。</p>
+                <pre class="workshop"><code class="language-typescript">// pages/detail/detail.uvue
+let activityId = ''
+let timer = 0
+
+const refreshStatus = () =&gt; {
+  console.log('刷新详情状态')
+}
+
+onLoad((options : OnLoadOptions) =&gt; {
+  activityId = options['id'] ?? ''
+  console.log('onLoad', activityId)
+})
+
+onPageShow(() =&gt; {
+  console.log('onPageShow')
+  // 每次回到页面都刷新收藏与报名状态
+  refreshStatus()
+})
+
+onReady(() =&gt; {
+  console.log('onReady')
+  timer = setInterval(() =&gt; {
+    console.log('轮询中')
+  }, 5000)
+})
+
+onPageHide(() =&gt; {
+  console.log('onPageHide')
+})
+
+onUnload(() =&gt; {
+  console.log('onUnload')
+  clearInterval(timer)
+})</code></pre>
+                <p class="warning"><strong>验收</strong> 进入详情依次看到 onLoad、onPageShow、onReady；返回时 onPageHide；再次进入时只重复 onPageShow；关闭详情触发 onUnload。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>常见报错与修复</h2>
+                <table>
+                    <thead><tr><th>现象 / 报错</th><th>原因</th><th>修复</th></tr></thead>
+                    <tbody><tr><td><code>onLoad 每次返回都执行</code></td><td>把刷新逻辑写进了 onLoad</td><td>刷新放 onPageShow</td></tr><tr><td><code>onShow 不刷新数据</code></td><td>页面生命周期名写错</td><td>页面用 onPageShow</td></tr><tr><td><code>onError 抓不到异步错误</code></td><td>onError 只捕获同步错误</td><td>Promise 内部自行 try/catch</td></tr><tr><td><code>页面关闭后定时器还在跑</code></td><td>onUnload 没清理</td><td>clearInterval / 取消请求</td></tr><tr><td><code>返回键完全失灵</code></td><td>onBackPress 无条件 return true</td><td>只在需要确认时拦截</td></tr></tbody>
+                </table>
+                <p class="callout">先看第一条错误和它指向的文件，不要从最后一行开始猜。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测：生命周期</h2>
+                <div class="qa"><details><summary>1. 页面生命周期顺序？</summary><p>onLoad → onPageShow → onReady → onPageHide → onPageShow → onUnload。</p></details><details><summary>2. 什么逻辑放 onLoad，什么放 onPageShow？</summary><p>只初始化一次的参数与请求放 onLoad；每次回到页面都要刷新的状态放 onPageShow。</p></details><details><summary>3. 页面销毁时要清理什么？</summary><p>定时器、未完成请求、事件监听、原生对象和大图资源。</p></details></div>
+                <p class="warning">先自己回答，再展开对照。答不出来的，回到对应小节重看一遍。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>常见坑与检查表</h2>
+                <table>
+                    <thead><tr><th>现象</th><th>原因</th><th>修正</th></tr></thead>
+                    <tbody>
+                        <tr><td>返回列表不刷新</td><td>刷新写在 onLoad</td><td>改到 <code>onPageShow</code></td></tr>
+                        <tr><td>onLoad 拿不到节点</td><td>DOM 尚未渲染</td><td>移到 <code>onReady</code></td></tr>
+                        <tr><td>定时器泄漏</td><td>只创建不清理</td><td><code>onUnmounted</code> / <code>onPageHide</code> 中释放</td></tr>
+                        <tr><td>Loading 不消失</td><td>异常分支漏 hide</td><td><code>finally</code> 统一关闭</td></tr>
+                        <tr><td>返回拦截失效</td><td>onBackPress 写成 async</td><td>保持同步并 <code>return true</code></td></tr>
+                        <tr><td>滚动加载不触发</td><td>页面不可滚动 / 根节点非 scroll-view</td><td>检查页面模式与滚动容器</td></tr>
+                    </tbody>
+                </table>
+                <p class="callout">练习：给第 5 章的资讯列表加入下拉刷新、触底分页、空态与错误重试，并确保离开页面时取消未完成请求。</p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="uni-app x 跨平台 App 开发教程"></script>
+</body>
+</html>

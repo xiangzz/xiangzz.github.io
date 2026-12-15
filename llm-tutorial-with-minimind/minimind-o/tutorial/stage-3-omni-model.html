@@ -7,6 +7,7 @@
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎙️</text></svg>">
     <link rel="stylesheet" href="./references/style.css">
     <link rel="stylesheet" href="../../../prism/prism.css">
+    <link rel="stylesheet" href="../../minimind/tutorial/vendor/katex/katex.min.css">
 </head>
 <body>
     <main id="presentation">
@@ -375,6 +376,60 @@ for i, layer in enumerate(self.thinker.layers):
                 <p>声音有 8 层码本，Talker 怎么同时预测 8 个输出？</p>
             </div>
         </section>
+
+
+
+
+        <!-- ======== notes-part: part_o_omni 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>从 MiniMind-O 到 Qwen2.5-Omni：Thinker-Talker 架构对照</h3>
+                <h4>两路融合的统一数学写法</h4>
+                <p>对应本节代码中的可学习缩放两路融合（<code>text_scale=3.0, audio_scale=1.0</code>）：</p>
+                <p>$$\begin{aligned}
+                    \mathbf{h}_{\text{talker}}^{(t)}&=s_{\text{text}}\cdot\operatorname{embed\_proj}\big(\mathbf{h}_{\text{bridge}}^{(t)}\big)\\
+                    &\quad+s_{\text{audio}}\cdot\operatorname{codec\_proj}\big(\mathbf{e}_{\text{audio}}^{(t)}\big)
+                    \end{aligned}$$</p>
+                    <table>
+                        <thead><tr><th>组件对比</th><th>MiniMind-O（教学版）</th><th>Qwen2.5-Omni（工业级参考）</th></tr></thead>
+                        <tbody>
+                            <tr><td><strong>理解主干</strong></td><td>Thinker（MiniMind LLM + Bridge）</td><td>Thinker（多模态 Transformer + <code>embeds_to_talker</code>）</td></tr>
+                            <tr><td><strong>语音生成</strong></td><td>Talker 预测 8 层 RVQ 离散音频码本</td><td>双轨自回归 Talker（接收 Thinker 隐状态 + 文本嵌入）</td></tr>
+                            <tr><td><strong>流式波形解码</strong></td><td>音频码本直接还原声学特征</td><td>滑动窗口 DiT 声学解码器，限制感受野以降低首包延迟</td></tr>
+                        </tbody>
+                    </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>全模态位置编码：Qwen2.5-Omni 的 TMRoPE</h3>
+                <h4>问题：文本是一维的、图像是二维的、音视频流是时间对齐的</h4>
+                <p>如果全模态混排只用一维下标 $0,1,2,\dots$，模型无法区分“空间相邻”和“时间同步”。TMRoPE（Time-aligned Multimodal RoPE）把每个 token 的位置扩成三维坐标 $(t,h,w)$，把注意力头维度按三段分配旋转角度：</p>
+                <p>$$\mathcal{R}_{t,h,w}=\operatorname{diag}\!\big(R(t\,\theta_t),\ R(h\,\theta_h),\ R(w\,\theta_w)\big)$$</p>
+                <table>
+                    <thead><tr><th>输入模态</th><th>三维位置坐标 $(t,h,w)$ 编码方式</th><th>效果</th></tr></thead>
+                    <tbody>
+                        <tr><td>纯文本</td><td>$t=h=w=p$（三轴取同一 1D 位置）</td><td>严格退化为标准 1D-RoPE，兼容纯文本基座</td></tr>
+                        <tr><td>静态图像</td><td>$t$ 固定为出现时刻，$(h,w)$ 取 Patch 网格坐标</td><td>保留完整二维空间相对距离</td></tr>
+                        <tr><td>交错音视频流</td><td>音频帧与视频帧按真实时间戳共享同一 $t$ 坐标轴</td><td>实现音画在时间轴上的自然对齐与流式分块</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>多码本语音自回归的联合概率分解</h3>
+                <h4>为什么 8 层音频码本需要交错延迟（Staggered Delay）</h4>
+                <p>音频每帧被 RVQ 编码为 $K=8$ 层码本（底层主导语义与韵律，高层补充声学细节）。在 <code>model_omni.py</code> 中，统一时钟 <code>audio_step = step - 1</code> 驱动第 $k$ 层在满足 <code>audio_step &gt;= k</code> 时才采样、之前用 <code>audio_pad_token</code> 占位。也就是说，解码第 $t$ 步实际预测的是阶梯对齐的 $c_{t-k,\,k}$：</p>
+                <p>$$\mathcal{L}_{\mathrm{audio}}=-\sum_{t}\sum_{k=0}^{K-1}\mathbb{I}(\text{audio\_step}_t\ge k)\,\log P_\theta\!\big(c_{t-k,\,k}\mid \mathbf{h}_{\text{talker}}^{(t)}\big)$$</p>
+                <div class="intro-block">
+                    <p><strong>核心权衡</strong>：每个时间步只需 1 次前向即可并行输出 $K=8$ 个码本预测（比逐层串行快约 $8\times$），同时高层 $k$ 在预测时可以通过上一步回传的 <code>audio_embeddings</code> 看到低层更早帧的结果。</p>
+                </div>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_o_omni 结束 ======== -->
 
         <section class="slide">
             <div class="slide-content">
@@ -941,6 +996,26 @@ if text_finished and all(audio_stop_pos[i] is not None for i in range(8)): break
 
     <script src="../../../prism/prism.js"></script>
     <script src="../../../prism/prism-autoloader.min.js"></script>
+    <script src="../../minimind/tutorial/vendor/katex/katex.min.js"></script>
+    <script src="../../minimind/tutorial/vendor/katex/auto-render.min.js"></script>
+    <script>
+        // 公式渲染：$$…$$ 块级，$…$ 与 \(…\) 行内；跳过代码块
+        document.addEventListener('DOMContentLoaded', function () {
+            if (typeof renderMathInElement !== 'function') return;
+            renderMathInElement(document.body, {
+                delimiters: [
+                    { left: '$$', right: '$$', display: true },
+                    { left: '\\[', right: '\\]', display: true },
+                    { left: '$', right: '$', display: false },
+                    { left: '\\(', right: '\\)', display: false }
+                ],
+                throwOnError: false,
+                errorColor: '#C2410C',
+                strict: false,
+                ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option']
+            });
+        });
+    </script>
     <script src="./references/slide-nav.js"></script>
     <script src="./references/slide-toc.js"></script>
     <script src="../../../shared/ai-chat/js/chat-with-ai.js" data-subject="MiniMind-O 全模态大模型教程"></script>

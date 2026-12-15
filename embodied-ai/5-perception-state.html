@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>感知与状态估计</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <!-- Slide 1: Title -->
+        <section class="slide title-slide active">
+            <h1>感知与状态估计</h1>
+            <p>具身智能（Embodied AI）</p>
+            <strong>感知不是为了"看懂世界"，而是为了产出控制可用的观测</strong>
+        </section>
+
+        <!-- Slide 2: 本章定位 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章定位：从传感器到观测向量</h2>
+                <figure class="concept-figure">
+                <img src="./images/5-perception-pipeline.svg" alt="横向五段感知流水线：RGB-D 采集、检测与分割、6D 位姿估计、点云配准与坐标变换、观测向量；顶部标注 5 到 55 毫秒的累计延迟，每段卡片列出输入输出、典型频率和红色失效模式框。" loading="lazy">
+                <figcaption>
+                <span class="fig-tag">图 5-1</span>
+                五列按数据流顺序排开：采集 → 检测分割 → 6D 位姿 → 配准/坐标变换 → 观测向量，每列底部用红框标出该段的典型失效。顶部的累计延迟说明「感知 50 ms」不是单点数字，而是逐段相加的预算；任何一段的失效都不会报错，只会以偏差或空洞的形式传给策略。对应本章结论：感知的终点不是看懂，而是产出策略能直接吃的张量，排查要沿这条链从上游往下游走。
+                </figcaption>
+                </figure>
+                <div class="intro-block">
+                    <p>策略网络 $\pi(a\mid o)$ 只认<strong>观测空间（observation space）</strong>里那个张量 $o_t$。感知系统的全部工作，就是把原始传感数据变成<strong>低维、稳定、与控制频率对齐</strong>的 $o_t$。以 640×480、30 Hz 的 RGB-D（彩色图 + 对齐的深度图）为例，RGB 流是 $640\times480\times3\times30\approx27.6$ MB/s，深度流（16 位）再 18.4 MB/s；而 12 个关节、1 kHz 的本体状态只有约 0.1 MB/s——<strong>视觉占了 99% 以上的带宽，也占了绝大部分延迟</strong>。</p>
+                    <p>感知层的任何缺陷（标定漂移、时间不同步、位姿误差）都会原封不动地进入策略输入，且策略无法分辨"世界变了"还是"传感器坏了"。</p>
+                </div>
+                <pre><code class="language-text">相机/IMU/激光/编码器
+        │  ① 标定(内参=焦距/主点，外参=相机相对基座的位姿) ② 时间同步(硬触发/PTP)
+        ▼
+  原始数据流 ──▶ 视觉骨干/检测/位姿估计 ──▶ 状态估计(滤波/因子图)
+        │                                        │
+        ▼                                        ▼
+  物体级状态(位姿+属性)  +  本体状态(关节/IMU)  ─▶  观测 o_t ─▶ 策略 π(a|o)
+                                                   ▲
+                                        ③ 延迟补偿：o_t 要预测到控制时刻</code></pre>
+                <p>本章覆盖四条线：<strong>观测空间选型 → 视觉/深度/点云/场景表示 → 滤波与 SLAM → 人体与触觉感知</strong>，最后给出感知失败的分层排查方法。</p>
+            </div>
+        </section>
+
+        <!-- Slide: 前置知识 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学这一章之前：你需要什么</h2>
+                <div class="intro-block">
+                    <p>本章是“数据 → 观测”的工程章，数学只用到下面 4 项。每一项都写成能动手做的动作；做不出来就先补，否则式 5-9 之后的滤波推导会变成背公式。</p>
+                </div>
+                <table>
+                    <thead><tr><th>前置知识</th><th>具体到能做什么</th><th>在哪补</th><th>本章哪里会用到</th></tr></thead>
+                    <tbody>
+                        <tr>
+                            <td>概率与贝叶斯</td>
+                            <td>能写 $p(x\mid z)\propto p(z\mid x)p(x)$，并用“先验 × 似然 → 归一化”算一个二值例子；知道高斯分布由均值与方差完全确定</td>
+                            <td><a href="0-preliminary.html">0 · 预备知识</a>「前置知识与自测清单」把概率列为建议补充；若完全没学过，先看任意概率教材的“条件概率与贝叶斯公式”一节（20 分钟）——本章只用这一个公式</td>
+                            <td>式 5-9、5-10 的卡尔曼滤波（KF）；式 5-11 的扩展卡尔曼滤波（EKF）</td>
+                        </tr>
+                        <tr>
+                            <td>线性代数：矩阵乘法、协方差、矩阵求逆</td>
+                            <td>能手算 $2\times2$ 矩阵乘法与逆；能说出协方差矩阵的对角线与非对角线各是什么意思；能检查 $HPH^{\mathsf T}+R$ 的维度是否匹配</td>
+                            <td><a href="0-preliminary.html">0 · 预备知识</a>「前置知识与自测清单」；<a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a> 式 3-9 的 $JJ^{\mathsf T}$ 是同一类运算</td>
+                            <td>式 5-9、5-10 的 $P^-$、$K$、$S$</td>
+                        </tr>
+                        <tr>
+                            <td>微积分：一阶泰勒展开与偏导</td>
+                            <td>能在 $x_0$ 处写 $f(x_0+\delta)\approx f(x_0)+f'(x_0)\delta$，并估算 $\delta=0.1$ 时的误差量级</td>
+                            <td><a href="0-preliminary.html">0 · 预备知识</a>「先修知识定量自测」；本章式 5-11 会现场用一次</td>
+                            <td>EKF 对 $f,h$ 的线性化；式 5-11</td>
+                        </tr>
+                        <tr>
+                            <td>刚体变换：旋转矩阵与坐标系</td>
+                            <td>能读懂 ${}^{a}T_{b}$ 的方向，能把相机系下的点用外参转到基座系；知道旋转矩阵不能直接相减</td>
+                            <td><a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a>「齐次变换 SE(3) 与坐标系链」；式 3-2、3-3</td>
+                            <td>针孔模型与点云反投影（式 5-2）；外参标定与坐标变换排查</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>本章不要求</strong>：概率图模型的严格推导、SLAM 后端的稀疏矩阵实现。因子图只需要知道“把所有约束写成一个最小二乘、用现成库求解”，「状态估计：贝叶斯滤波到因子图」一页会给出一句话定义。</p>
+                <h3>热身自测（3 题，5 分钟；答不出就看对应章节）</h3>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>热身 1：一次贝叶斯更新</h3>
+                        <p>物体在桌上的先验概率 $P(A)=0.1$。传感器在物体存在时报警的概率 $P(z\mid A)=0.9$，不在时误报 $P(z\mid\neg A)=0.2$。看到报警后 $P(A\mid z)$ 是多少？</p>
+                        <div class="answer-section">
+                            <p>① 联合概率：$P(z,A)=0.9\times0.1=0.09$；$P(z,\neg A)=0.2\times0.9=0.18$。</p>
+                            <p>② 全概率：$P(z)=0.09+0.18=0.27$。</p>
+                            <p>③ 后验：$P(A\mid z)=0.09/0.27=1/3\approx0.333$。一次报警只把 10% 抬到 33%，因为误报率 20% 相对先验并不低——这就是“传感器准不等于结论准”，也是第 17 页卡尔曼滤波（KF）用 $P^-$ 与 $R$ 的比值决定信任度的原因。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 2：按方差加权平均</h3>
+                        <p>两个独立估计：先验 $\hat x^-=1$、方差 $P^-=2$；观测 $z=3$、方差 $R=0.5$。最优权重（增益）$K=P^-/(P^-+R)$，融合结果 $\hat x=\hat x^-+K(z-\hat x^-)$。求 $K$、$\hat x$ 与融合后的方差 $P=(1-K)P^-$。</p>
+                        <div class="answer-section">
+                            <p>① $K=2/(2+0.5)=0.8$：方差小的观测权重更大，这次观测占 80%、先验占 20%。</p>
+                            <p>② 偏差 $z-\hat x^-=3-1=2$；$\hat x=1+0.8\times2=2.6$。</p>
+                            <p>③ $P=(1-K)P^-=0.2\times2=0.4$，标准差从 $\sqrt2=1.41$ 降到 $\sqrt{0.4}=0.632$。</p>
+                            <p>④ 这正是卡尔曼滤波更新步的一维标量版（式 5-10）：$K$ 不是调出来的，是 $P^-$ 与 $R$ 的比值算出来的。本章只是把它推广到矩阵，并加上“预测”一步。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 3：一阶泰勒展开</h3>
+                        <p>在 $x_0=0$ 处用一阶泰勒近似 $f(x)=\cos x$，估计 $\cos(0.1)$，并与真值 $0.995004$ 比较绝对误差。</p>
+                        <div class="answer-section">
+                            <p>① $f(0)=1$，$f'(x)=-\sin x$，$f'(0)=0$，所以一阶泰勒近似是 $f(x)\approx1$，即 $\cos(0.1)\approx1$。</p>
+                            <p>② 这个估计与真值 $0.995004$ 相差 $5.0\times10^{-3}$，误差正好由被丢掉的一阶以上项贡献。</p>
+                            <p>③ 保留二阶项会准得多：$\cos x\approx1-x^2/2=1-0.005=0.995$，与真值只差 $4.2\times10^{-6}$。</p>
+                            <p>④ 结论：一阶近似的误差是 $O(x^2)$。EKF（扩展卡尔曼滤波）只保留一阶项，所以非线性强或初值远时误差会明显；这也是“线性化误差导致过度自信”的算术根源。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning"><strong>如果热身 3 题错 2 题以上</strong>：先回 <a href="0-preliminary.html">0 · 预备知识</a> 的「先修知识定量自测」补矩阵与概率，再回 <a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a> 的「齐次变换 SE(3) 与坐标系链」确认 ${}^{a}T_{b}$ 的方向；否则「感知失败的分层排查方法论」里“坐标变换”一行会看不懂。</p>
+            </div>
+        </section>
+
+        <!-- Slide 3: 观测空间选型 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>观测空间选型对比</h2>
+                <table>
+                    <thead>
+                        <tr><th>观测类型</th><th>信息量</th><th>典型频率</th><th>算力</th><th>跨场景泛化</th><th>易被 sim-to-real 破坏</th><th>典型用法</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>原始像素 RGB</td><td>最高</td><td>10-30 Hz</td><td>很高</td><td>好（配预训练骨干）</td><td><strong>是</strong>（光照/材质/渲染差异）</td><td>VLA、端到端操作（<a href="8-vla-models.html">8 · VLA 模型</a>）</td></tr>
+                        <tr><td>深度图</td><td>高</td><td>30-90 Hz</td><td>中</td><td>中（传感器噪声难仿真）</td><td>是（仿真深度太"干净"）</td><td>抓取点检测、避障</td></tr>
+                        <tr><td>点云</td><td>高</td><td>10-30 Hz</td><td>高</td><td>中</td><td>部分（噪声/缺失模型）</td><td>AnyGrasp 类抓取、配准</td></tr>
+                        <tr><td>BEV 占据栅格（鸟瞰图视角的二维占据网格）</td><td>中</td><td>5-20 Hz</td><td>中</td><td>好（几何抽象）</td><td>否（只要上游可靠）</td><td>移动导航代价图</td></tr>
+                        <tr><td>物体级状态（位姿+属性）</td><td>低但语义强</td><td>10-30 Hz</td><td>中（前端重）</td><td><strong>最好</strong></td><td><strong>否</strong>（仿真里位姿免费且精确）</td><td>RL 操作任务、经典管线</td></tr>
+                        <tr><td>关节本体状态（$q,\ \dot q,\ \tau$）</td><td>低</td><td>500-1000 Hz</td><td>忽略</td><td>极好</td><td>否</td><td>所有 locomotion 策略的必备输入（<a href="6-reinforcement-learning.html">6 · 强化学习</a>）</td></tr>
+                    </tbody>
+                </table>
+                <p>维度账同样重要：$640\times480\times3$ 的 RGB 是 92 万维，$10^4$ 点的点云是 3 万维，物体级状态（位姿 7 维 + 尺寸 3 维 + 类别）只有 10 维量级，而 12 自由度本体状态是 36 维。策略网络的第一层参数量与输入维度成正比，推理延迟也随输入增长；这就是“能用抽象观测就用抽象观测”的算力原因，而不仅是泛化原因。</p>
+                <p class="conclusion"><span class="highlight">观测越抽象，sim-to-real 越容易，但对感知前端要求越高；观测越原始，端到端越彻底，但泛化负担全压在数据上。</span>四足 locomotion 几乎只用本体状态 + IMU；开放环境操作则趋向像素级输入 + 冻结大骨干。</p>
+            </div>
+        </section>
+
+        <!-- Slide 4: 视觉骨干与基础模型 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>视觉骨干与基础模型：冻结特征是主流</h2>
+                <table>
+                    <thead>
+                        <tr><th>代际</th><th>代表</th><th>训练目标</th><th>机器人侧特点</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>CNN</td><td>ResNet-18/50</td><td>ImageNet 监督分类</td><td>轻量、实时；语义弱，对视角变化敏感</td></tr>
+                        <tr><td>ViT</td><td>ViT-B/L、SigLIP</td><td>图像-文本对比学习</td><td>可被语言条件化，是 VLA 的视觉塔主流</td></tr>
+                        <tr><td>自监督</td><td>DINOv2</td><td>自蒸馏，无需标注</td><td>特征含强几何/对应关系信息，适合点跟踪与位姿</td></tr>
+                        <tr><td>机器人预训练</td><td>VC-1（R3M 后继）</td><td>Ego4D 第一视角视频 MAE（掩码自编码，挖掉部分图像再重建）</td><td>在操作基准上冻结即用，微调收益小</td></tr>
+                    </tbody>
+                </table>
+                <h3>为什么策略普遍用<strong>冻结</strong>的预训练特征</h3>
+                <ul>
+                    <li><strong>数据量悬殊</strong>：机器人数据 10<sup>4</sup>-10<sup>6</sup> 帧 vs 预训练 10<sup>9</sup> 帧，微调骨干极易过拟合到采集工位。</li>
+                    <li><strong>算力</strong>：冻结后可离线缓存特征，策略训练只跑小 head（接在骨干后的小预测头）；在线推理 30 Hz 下省一半 GPU。</li>
+                    <li><strong>稳定性</strong>：端到端微调视觉会让观测分布随策略更新而漂移，训练发散的主因之一。</li>
+                </ul>
+                <p>参数量与延迟的量级：ResNet-18 约 1170 万参数，ViT-B/16 约 8600 万，DINOv2 ViT-S 约 2200 万；640×480 单帧在 RTX 4090 上分别是 2–5 ms、8–15 ms、5–10 ms（半精度，含预处理）。冻结骨干后，$10^5$ 帧 × 768 维 × float16 的特征缓存约 154 MB，可以整块放进显存，策略训练只跑一个小 head——这是“冻结”在工程上真正的吸引力。</p>
+                <h3>开放词汇感知在管线中的用法</h3>
+                <ul>
+                    <li><strong>Grounding DINO / OWLv2</strong>：文本 prompt → 开放词汇 2D 框，把语言指令接地到物体；</li>
+                    <li><strong>SAM / SAM2</strong>：框 → 高质量掩码（SAM2 支持视频级跟踪），供点云裁剪、抓取区域限定；</li>
+                    <li>典型链路：指令 → 开放词汇检测 → 掩码内点云 → 6D 位姿 → 抓取规划（<a href="9-manipulation.html">9 · 操作与抓取</a>）。</li>
+                </ul>
+                <p class="warning"><strong>数据集上的 mAP（平均精度均值，检测任务的通用指标）高 ≠ 你的工位上能用。</strong>光照、背景、镜头畸变、运动模糊都会造成域偏移；上线前必须在目标场景实测，而不是引用公开基准数字。</p>
+            </div>
+        </section>
+
+        <!-- Slide 5: 6D 位姿估计 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>6D 位姿估计：从类别级到实例级</h2>
+                <p>这里的“6D 位姿”指 3 维平移 $t$ + 3 维旋转 $R$ 共 6 个自由度，与第 3 章用于网络回归的“6D 旋转表示”（6 个数编码一个旋转）不是一回事；旋转本身仍可用第 3 章的矩阵、四元数或 6D 表示。</p>
+                <table>
+                    <thead>
+                        <tr><th>范式</th><th>输入</th><th>代表方法</th><th>特点</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>类别内实例位姿（category-instance）</td><td>RGB-D + CAD 模型</td><td>BundleSDF（2023）</td><td>需要精确 CAD；跟踪式，精度高（ADD-S &lt; 1cm 级；该指标定义见下方“评测指标”与第 18 页）</td></tr>
+                        <tr><td>零样本实例位姿</td><td>RGB-D，无 CAD 或粗糙 CAD</td><td>MegaPose（2022）、<strong>FoundationPose</strong>（2024）</td><td>FoundationPose 支持"1 张参考图或 1 个模型"两种模式，无需每类训练，是 2024 后事实基线</td></tr>
+                        <tr><td>类别级位姿（category-level）</td><td>RGB-D，同类未见实例</td><td>NOCS 坐标图系列</td><td>估计同类共享的归一化坐标，尺寸/形状有类内方差</td></tr>
+                    </tbody>
+                </table>
+                <h3>评测指标</h3>
+                <ul>
+                    <li><strong>ADD</strong>：模型顶点平均距离 &lt; 0.1&times;直径记为正确；对称物体用 <strong>ADD-S</strong>（最近点距离）。</li>
+                    <li><strong>旋转误差（°）/ 平移误差（cm）</strong>：分轴报告；LINEMOD、YCB-Video、BOP 是标准基准。BOP 的 AR 指标综合 ADD(-S)、VSD、MSSD、MSPD 四项，引用结果时必须写清阈值与是否用真值分割。</li>
+                </ul>
+                <h3>为什么 5 mm / 5° 就足以让抓取失败</h3>
+                <ul>
+                    <li><strong>杠杆放大</strong>：夹爪中心到指尖 10 cm，5° 旋转误差 → 指尖横向偏移 100&times;sin5° ≈ <strong>8.7 mm</strong>，超过许多抓点的容差窗；20 cm 长的物体上同一角度误差变成 17.5 mm。</li>
+                    <li><strong>力封闭破坏</strong>：平行夹爪要求两指同时落在摩擦锥内，单侧 3 mm 偏差就会滑脱或把物体弹飞。</li>
+                    <li><strong>插入类任务</strong>：轴孔装配间隙常只有 0.1-0.5 mm，位姿误差必须靠力控/顺应补偿（<a href="9-manipulation.html">9 · 操作与抓取</a>）。</li>
+                </ul>
+                <p>位姿精度的验收指标（ADD、ADD-S、旋转误差角）与 FoundationPose 的输入输出、精度量级，见本章后文“位姿估计的验收”一页；相机投影与点云反投影见“针孔模型”一页。</p>
+            </div>
+        </section>
+
+        <!-- Slide 6: 深度与三维获取 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>深度传感技术对比</h2>
+                <table>
+                    <thead>
+                        <tr><th>技术</th><th>代表</th><th>量程</th><th>精度</th><th>户外</th><th>帧率</th><th>典型失效场景</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>结构光</td><td>早期 Kinect、iPhone FaceID</td><td>0.2-4 m</td><td>亚 mm-2 mm（近距最佳）</td><td>差（红外被阳光淹没）</td><td>30-60 Hz</td><td>强阳光、反光、黑色吸光</td></tr>
+                        <tr><td>iToF（间接飞行时间）</td><td>Azure Kinect、Femto 系列</td><td>0.3-5 m</td><td>2-10 mm</td><td>差-中</td><td>5-30 Hz</td><td>多路径干扰（角落虚影）、运动模糊、反光</td></tr>
+                        <tr><td>dToF（直接飞行时间/激光阵列）</td><td>手机 LiDAR、单点 ToF</td><td>0.3-40+ m</td><td>cm 级</td><td>中</td><td>视方案</td><td>分辨率低、透明物体穿透</td></tr>
+                        <tr><td>双目立体</td><td>RealSense（被动模式）、ZED</td><td>0.3-20 m</td><td>随距离平方退化</td><td><strong>好</strong>（被动光）</td><td>30-90 Hz</td><td>无纹理墙面、弱光、近距离盲区</td></tr>
+                        <tr><td>激光雷达（机械/固态）</td><td>Velodyne、Livox</td><td>40-200 m</td><td>1-3 cm</td><td><strong>好</strong></td><td>10-30 Hz</td><td>雨雾散射、玻璃穿透、稀疏点云</td></tr>
+                    </tbody>
+                </table>
+                <ul>
+                    <li><strong>系统性失效四类物体</strong>：镜面/高反光（深度乱跳）、透明（穿透后测到背景）、黑色吸光（回波不足直接空洞）、近距离盲区（&lt; 0.2 m 无数据）。</li>
+                    <li>主动式（结构光/iToF）在户外阳光下 SNR（信噪比）骤降；被动双目则怕弱光与无纹理。<strong>没有全能传感器，只有组合</strong>。</li>
+                    <li>深度噪声模型：ToF 噪声近似常数 $\sigma$；双目视差（同一物体在左右图中的水平位移 $d$）误差固定时深度误差随 $Z^2$ 增长：$\sigma_Z=Z^2\sigma_d/(fb)$。取 $f=380$ px、基线 $b=5$ cm、视差误差 0.1 px，1 m 处误差 5.3 mm，3 m 处 47 mm——深度图远端的点不能当等精度使用。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 7: 点云处理管线 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>点云处理管线与配准</h2>
+                <h3>标准管线</h3>
+                <ul>
+                    <li><strong>体素下采样（voxel downsample）</strong>：1-5 mm 体素内取质心，把 10<sup>6</sup> 点降到 10<sup>4</sup> 点；</li>
+                    <li><strong>法向估计</strong>：局部 PCA（主成分分析：对邻域点协方差做特征分解）的最小特征向量，供配准与曲率滤波；</li>
+                    <li><strong>FPS（最远点采样）</strong>：均匀覆盖地取固定 N 点，是 PointNet/PointNet++ 的标准前端；</li>
+                    <li><strong>配准</strong>：ICP（点到点/点到面，需好初值）→ GICP（广义 ICP，平面约束更鲁棒）→ Super4PCS/FGR（全局，无需初值）→ 学习式（DCP、Predator 等配准网络，处理低重叠）。</li>
+                </ul>
+                <p>算量参考：640×480 深度图 30.7 万点，3 mm 体素下典型降到 1–3 万点，体素哈希的构建是 $O(N)$；法向估计对每个点取 30 个邻居做 $3\times3$ 协方差特征分解，约 $3\times10^4$ 次小矩阵运算，单帧 5–15 ms；FGR 全局配准迭代 64 次、ICP 精配 30–50 次，单帧 10–30 ms。整条“深度图 → 位姿”的预算通常是 30–60 ms，与检测分割同一量级。</p>
+                <pre><code class="language-python">import open3d as o3d
+import numpy as np
+
+# 1) 深度图 -&gt; 点云（反投影需要内参 intrinsic：fx/fy 为像素焦距、cx/cy 为主点，定义见“针孔模型”一页）
+depth = o3d.io.read_image("depth_0001.png")          # 16bit, 单位 mm
+intrinsic = o3d.camera.PinholeCameraIntrinsic(
+    640, 480, fx=500.0, fy=500.0, cx=320.0, cy=240.0)
+pcd = o3d.geometry.PointCloud.create_from_depth_image(
+    depth, intrinsic, depth_scale=1000.0, depth_trunc=1.5)   # 截断 1.5 m
+
+# 2) 裁剪工作区 + 下采样 + 法向
+pcd = pcd.crop(o3d.geometry.AxisAlignedBoundingBox(       # 只留桌面区域
+        min_bound=(-0.4, -0.3, 0.0), max_bound=(0.4, 0.3, 0.3)))
+pcd = pcd.voxel_down_sample(voxel_size=0.003)              # 3 mm 体素
+pcd.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=0.01, max_nn=30))
+
+# 3) 与 CAD 模型配准：FGR 全局粗配 -&gt; 点到面 ICP 精配
+cad = o3d.io.read_point_cloud("object.ply")
+result = o3d.pipelines.registration.registration_fgr_based_on_feature_matching(
+    cad, pcd, 0.02, o3d.pipelines.registration.FGROption(max_iteration=64))
+    # 0.02 = 特征计算的体素尺寸（m）；64 = 最大迭代次数
+result = o3d.pipelines.registration.registration_icp(       # fitness &gt; 0.6 才可信
+    cad, pcd, 0.005, result.transformation,
+    o3d.pipelines.registration.TransformationEstimationPointToPlane())
+print(f"fitness={result.fitness:.3f} RMSE={result.inlier_rmse*1000:.2f} mm")</code></pre>
+            </div>
+        </section>
+
+        <!-- Slide 8: 场景表示 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>场景表示：从占据栅格到 3D Gaussian Splatting</h2>
+                <table>
+                    <thead>
+                        <tr><th>表示</th><th>数据结构</th><th>优点</th><th>局限</th><th>机器人用途</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>占据栅格 / 代价图</td><td>2D/3D 网格 + 占据概率</td><td>查询 O(1)，更新可增量</td><td>分辨率与内存立方增长</td><td>导航避障、RL 的 BEV 观测</td></tr>
+                        <tr><td>TSDF 体素</td><td>截断符号距离场</td><td>多帧融合去噪，直接出网格</td><td>内存大，薄结构易丢</td><td>在线重建（KinectFusion 系）</td></tr>
+                        <tr><td>网格 Mesh</td><td>顶点+三角面</td><td>仿真引擎直接支持碰撞</td><td>拓扑修改难，噪声敏感</td><td>仿真资产、抓取规划</td></tr>
+                        <tr><td>NeRF（隐式神经辐射场）</td><td>MLP：(x,y,z,方向)→(颜色,密度)</td><td>照片级新视角</td><td>训练分钟-小时级，渲染慢，难编辑</td><td>离线数据增广、仿真域随机化底图</td></tr>
+                        <tr><td><strong>3D Gaussian Splatting</strong></td><td>显式高斯基元 + 可微光栅化</td><td><strong>实时渲染（100+ FPS）</strong>，质量与 NeRF 相当</td><td>内存高，动态物体需扩展（4DGS）</td><td>实时仿真环境重建、闭环数据增广</td></tr>
+                    </tbody>
+                </table>
+                <ul>
+                    <li>2024-2026 趋势：3DGS 因实时性正在取代 NeRF 成为机器人侧重建首选；GS-SLAM 类工作把 splatting 直接嵌进 SLAM 后端。显存账要提前算：100 万–500 万个高斯基元、每个约 59 个 float32 属性，就是 236 MB–1.2 GB；1080p 渲染可到 100+ FPS，但显存占用是 NeRF 的 2–5 倍。</li>
+                    <li>神经场景表示的最大价值不是"好看"，而是<strong>批量生成带真实感的训练视角</strong>，缩小渲染与真实图像的域差——这与<a href="12-world-models.html">12 · 世界模型</a>的"造数据"路线直接衔接。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 9: 状态估计基础 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>状态估计：贝叶斯滤波到因子图</h2>
+                <p>目标：从带噪观测 $z_{1:t}$ 与运动模型中估计后验 $p(x_t\mid z_{1:t})$。贝叶斯滤波是母框架，预测-更新两步递归；其余方法都是它的不同近似。</p>
+                <table>
+                    <thead>
+                        <tr><th>方法</th><th>核心假设/机制</th><th>适用场景</th><th>计算量</th><th>一致性</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>卡尔曼滤波 KF</td><td>线性高斯，闭式解</td><td>线性误差动力学（如 IMU 误差状态）</td><td>O(n<sup>3</sup>)，n&lt;30 时微秒级</td><td>最优（假设成立时）</td></tr>
+                        <tr><td>EKF</td><td>一阶泰勒线性化</td><td>轻度非线性：VIO、腿式状态估计的事实标准</td><td>低，需手推雅可比</td><td><strong>线性化误差</strong>：强非线性/大初值误差时发散、过度自信</td></tr>
+                        <tr><td>UKF</td><td>2n+1 个 sigma 点采样（在均值与协方差方向取确定性样本，再过非线性函数），二阶精度</td><td>强非线性、难推雅可比</td><td>中（约为 EKF 的 5-10 倍）</td><td>比 EKF 好，仍假设单峰高斯</td></tr>
+                        <tr><td>粒子滤波 PF</td><td>蒙特卡洛采样近似任意后验</td><td><strong>多模态</strong>：全局定位（ kidnapped robot）、重定位</td><td>粒子数随维度指数增长（<strong>维度灾难</strong>）</td><td>粒子退化/贫化需重采样</td></tr>
+                        <tr><td>因子图 + 批量优化</td><td>所有变量联合 MAP（最大后验估计），稀疏求解（Ceres、GTSAM）</td><td>SLAM 后端、多传感器紧耦合、回环</td><td>高但稀疏结构可扩展</td><td>可加鲁棒核（Huber）抗外点，全局最优</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">前端实时递推用 EKF/UKF，后端精度与回环用因子图，全局定位用 PF——三者是分工不是竞争。</span>现代 SLAM（如 ORB-SLAM3）就是"跟踪线程 EKF 式递推 + 局部 BA（bundle adjustment，光束法平差：同时优化多帧位姿与地图点）+ 回环位姿图"的组合。</p>
+            </div>
+        </section>
+
+        <!-- Slide 10: VO / VIO / SLAM -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>视觉/视觉惯性里程计与 SLAM</h2>
+                <p>三个缩写先讲清：<strong>VO</strong>（visual odometry，视觉里程计）只用相机逐帧估计自身运动；<strong>VIO</strong> 再加 IMU 做视觉惯性里程计；<strong>SLAM</strong>（同时定位与建图）在里程计之外还建地图并做回环校正。</p>
+                <table>
+                    <thead>
+                        <tr><th>系统</th><th>类型</th><th>前端</th><th>后端</th><th>特点</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>VINS-Mono / VINS-Fusion</td><td>VIO（单目+IMU / 双目+IMU）</td><td>光流特征跟踪</td><td>滑窗优化 + 回环</td><td>紧耦合、在线外参标定，无人机标配</td></tr>
+                        <tr><td>ORB-SLAM3</td><td>VIO + 多地图</td><td>ORB 特征</td><td>局部 BA + 位姿图</td><td>单目/双目/RGB-D/惯性全支持，Atlas 多地图抗跟踪丢失</td></tr>
+                        <tr><td>DROID-SLAM</td><td>学习式 VO</td><td>GRU 迭代稠密光流束调</td><td>全局 BA</td><td>精度高、鲁棒，但需 GPU、非实时</td></tr>
+                        <tr><td>DPVO</td><td>学习式 VO（DROID 精简）</td><td>稀疏 patch 光流</td><td>局部 BA</td><td>实时（&gt;60 FPS），精度接近 DROID-SLAM</td></tr>
+                    </tbody>
+                </table>
+                <h3>IMU 预积分（pre-integration）</h3>
+                <ul>
+                    <li>问题：优化位姿时若改变 $t_i$ 时刻状态，两帧间所有 IMU 测量都要重新积分。200 Hz、100 ms 的帧间隔就是 20 个样本，100 次迭代重算 2000 次，延迟随迭代次数线性增长。</li>
+                    <li>解法：把帧间 IMU 测量积成<strong>相对运动约束</strong> $\Delta R,\Delta v,\Delta p$，其对初始状态的依赖用一阶雅可比修正——状态更新时<strong>无需重新积分原始 IMU 数据</strong>。</li>
+                    <li>收益：滑窗优化里 IMU 因子可复用，是 VINS/ORB-SLAM3 实时性的关键。</li>
+                </ul>
+                <h3>评测与漂移</h3>
+                <ul>
+                    <li><strong>ATE</strong>（绝对轨迹误差，对齐后 RMSE）衡量全局精度；<strong>RPE</strong>（相对位姿误差）衡量局部里程计质量；标准数据集 TUM RGB-D（室内）、KITTI（车载）、EuRoC（无人机 VIO）。</li>
+                    <li>纯里程计漂移不可消除（单目尺度漂移尤其明显）；<strong>回环检测</strong>（DBoW2 词袋或学习式 NetVLAD）+ 位姿图优化把累积误差拉回，SLAM = VO + 回环 + 全局一致性。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 11: 本体与外感知融合 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本体感知与外感知融合</h2>
+                <table>
+                    <thead>
+                        <tr><th>通道</th><th>来源</th><th>频率</th><th>噪声特性</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td rowspan="3">本体感知（proprioception）</td><td>关节编码器 q, q̇</td><td>500-1000 Hz</td><td>低噪、无漂移，但只知"指令 vs 反馈"</td></tr>
+                        <tr><td>IMU（加速度+陀螺）</td><td>200-1000 Hz</td><td>高频好，积分发散（陀螺漂移 &deg;/h 级）</td></tr>
+                        <tr><td>腿部里程计（足端接触+运动学）</td><td>500 Hz</td><td>接触期无滑移假设下提供绝对速度</td></tr>
+                        <tr><td>外感知（exteroception）</td><td>视觉 / 激光 / UWB（超宽带无线电测距）</td><td>10-30 Hz</td><td>无漂移但延迟大、可被遮挡</td></tr>
+                    </tbody>
+                </table>
+                <h3>典型架构：ETH 腿式机器人状态估计</h3>
+                <pre><code class="language-text">IMU(200Hz+) ─┐
+             ├─▶ 误差状态 EKF ─▶ 基座位姿/速度(500Hz) ─▶ 控制器
+足端接触+正运动学 ─┘        ▲
+                    接触检测决定"腿部里程计"因子是否启用
+                    （摆动腿不打滑假设不成立时降权/关闭）
+                    “误差状态 EKF”：滤波器估计的是误差量而非绝对量，
+                    线性化点始终接近零，第 17 页展开</code></pre>
+                <ul>
+                    <li>融合逻辑：IMU 提供高频短期动态，足端接触提供低频无漂移的速度观测，EKF 互补两者——本质是"<strong>高频积分 + 低频纠偏</strong>"。</li>
+                    <li>外感知（如视觉高程图，即地形高度栅格）以低频修正地形与全局位姿，通常走独立通道而非塞进同一个 EKF。</li>
+                </ul>
+                <h3>延迟补偿：状态前向预测</h3>
+                <ul>
+                    <li>感知链路总延迟 30-100 ms；直接消费"30 ms 前的状态"会让高速运动控制失稳。</li>
+                    <li>做法：用动力学模型把估计状态<strong>外推到控制时刻</strong>：$\hat x_{t+\tau}=\hat x_t+f(\hat x_t,u_{t:t+\tau})\,\tau$（$f$ 为动力学方程，即第 3 章式 3-12；这一步就是一阶展开取 $\tau$ 项）。外推 30 ms 的位置误差约为 $0.5\,a\tau^2$：加速度 $2\ \text{m/s}^2$ 时只有 0.9 mm；而姿态若完全不做外推，角速度 2 rad/s 时的偏差是 $\omega\tau=3.4^\circ$（不同量，不能拿 $0.5a\tau^2$ 算转角）。</li>
+                    <li>RL 部署的对应手段：训练时给观测注入随机延迟（见<a href="6-reinforcement-learning.html">6 · 强化学习与运动技能</a>的域随机化）。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 12: 人体感知与触觉 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>人体感知与触觉感知</h2>
+                <h3>人体感知：人机协作的前提</h3>
+                <ul>
+                    <li><strong>人体姿态估计</strong>：2D 关键点（OpenPose 系）→ 3D/参数化人体模型（SMPL/SMPL-X），多相机或单目提升（如 4D-Humans）。</li>
+                    <li><strong>手物交互 HOI</strong>：估计手-物相对位姿与接触点（ContactPose、HOI 数据集），是"机器人接递物体"任务的感知基础。</li>
+                    <li><strong>意图与轨迹预测</strong>：人体骨架/手部轨迹的社会力或 Transformer 预测，未来 1-3 s 位置用于提前避让。</li>
+                    <li><strong>安全距离监控</strong>：由人体分割 + 深度反投影实时算人机最小距离，触发降速/停止——对应 <a href="13-deployment-safety.html">13 · 部署与安全</a> 中 ISO/TS 15066 的速度与间隔监控（SSM）。</li>
+                </ul>
+                <h3>触觉感知：接触丰富操作的唯一直接证据</h3>
+                <ul>
+                    <li><strong>视触觉传感器原理</strong>（GelSight / DIGIT）：透明弹性膜 + 内嵌微型相机 + 多方向 LED <strong>光度立体</strong>（按不同光照方向拍多张、反推表面法向）；接触使膜形变，图像变化反推出表面几何与受力。典型规格 320×240、25–60 fps，表面细节约 0.1 mm/像素，法向力分辨率 0.1 N 量级。</li>
+                    <li><strong>能测什么</strong>：接触几何（mm 级表面细节）、滑动（纹理流场）、法向/剪切力分布；分辨率远超阵列式压阻触觉。</li>
+                    <li><strong>触觉表征学习</strong>：对比学习对齐触觉-视觉-本体（如 Sparsh 自监督触觉基础模型），下游做滑动检测、材质分类。</li>
+                    <li><strong>为什么不可替代</strong>：插入、拧盖、拔线等任务中视觉被遮挡、力矩传感只知合力；触觉给出接触面局部信息，是接触丰富操作闭环的关键（<a href="9-manipulation.html">9 · 操作与抓取</a>）。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 13: 感知失败归因 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>感知失败的分层排查方法论</h2>
+                <p class="warning"><strong>标定与时间同步没做好，后面所有努力都白费。</strong>外参差 2° 在 1 m 处就是 3.5 cm 的物体位置误差；相机与 IMU 差 20 ms，在 1 m/s 运动下就是 2 cm 的系统性偏移——这类误差不会报错，只会让下游"莫名"变差。</p>
+                <table>
+                    <thead>
+                        <tr><th>层</th><th>检查项</th><th>快速验证手段</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>① 标定</td><td>内参、相机-基座/手眼外参是否重标过</td><td>把 CAD 模型按估计位姿投影回图像，看轮廓是否贴合</td></tr>
+                        <tr><td>② 时间同步</td><td>各传感器时间戳基准、消息延迟</td><td>挥手测试：图像与关节数据的时间差；<code>ros2 topic delay</code>（打印消息年龄）</td></tr>
+                        <tr><td>③ 图像质量</td><td>曝光、白平衡、模糊、深度空洞率</td><td>存原始帧人工看；统计 depth==0 像素占比</td></tr>
+                        <tr><td>④ 检测</td><td>目标是否被检出、框/掩码是否稳定</td><td>叠加可视化，逐帧看闪烁与漂移</td></tr>
+                        <tr><td>⑤ 位姿</td><td>fitness/RMSE、跟踪是否丢失</td><td>静止物体位姿方差应 &lt; 1 mm；动一动看是否跳变</td></tr>
+                        <tr><td>⑥ 坐标变换</td><td>TCP/基座/相机帧链条、左右手系</td><td>把同一物体在两个帧下打印坐标，手算验证</td></tr>
+                        <tr><td>⑦ 策略输入格式</td><td>归一化、通道序、裁剪尺寸与训练一致</td><td>下面这段"输入可视化"代码</td></tr>
+                    </tbody>
+                </table>
+                <pre><code class="language-python"># 调试铁律：不要相信"应该没问题"，把策略实际收到的张量画出来
+obs = build_observation()                      # 与在线推理完全同一份代码路径
+img = obs["image"]                             # 假设 (3, H, W), float
+img = img.transpose(1, 2, 0)                   # CHW -&gt; HWC，通道序错这里就现形
+img = img * np.array(IMG_STD) + np.array(IMG_MEAN)   # 反归一化；忘了归一化则显示为噪声
+save_image("debug_policy_input.png", img)
+np.save("debug_obs.npy", obs)                  # 存盘后可离线 diff 训练集样本的统计量
+assert obs["state"].shape == EXPECTED_STATE_DIM, "本体状态维度不对"</code></pre>
+                <p>核心思想：<strong>用训练时同款可视化函数渲染部署时的观测</strong>，两张图并排看 10 秒钟，胜过盲调一小时。</p>
+            </div>
+        </section>
+
+        <!-- Slide 14: 针孔相机模型与点云反投影 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>针孔模型：一个像素如何变成三维点</h2>
+                <p>所有 RGB-D 感知的第一行代码都是投影与反投影。相机内参把“归一化成像平面上的点”映射到像素，反投影再用深度把像素抬回三维。以 RealSense D435i 的深度流（640×480，$f_x\approx f_y\approx380$ px，$c_x=320,\ c_y=240$）为例。</p>
+                <div class="eq-block"><span class="eq-label">式 5-1 · 针孔投影与内参矩阵</span>
+                    $$ \begin{bmatrix}u\\v\\1\end{bmatrix}=\frac{1}{Z}\begin{bmatrix}f_x&0&c_x\\0&f_y&c_y\\0&0&1\end{bmatrix}\begin{bmatrix}X\\Y\\Z\end{bmatrix} $$
+                </div>
+                <p>矩阵 $K$ 就是内参，$f_x=f/\text{pixel\_size}$ 把焦距换算成像素单位；$c_x,c_y$ 是主点，通常接近图像中心但不严格等于 $(W/2,H/2)$。一般相机还有倾斜项 $s$ 与畸变 $(k_1,k_2,p_1,p_2)$，深度相机出厂已校正，RGB 相机则必须先 <code>undistort</code> 再谈几何。</p>
+                <p>反投影就是式 5-1 的逆：把式 5-1 两边乘 $Z$，前两行分别解出 $X,Y$（第三行给出 $Z=Z$，恒成立）：</p>
+                <div class="eq-block"><span class="eq-label">式 5-2 · 深度反投影</span>
+                    $$ X=\frac{u-c_x}{f_x}Z,\qquad Y=\frac{v-c_y}{f_y}Z,\qquad Z=Z $$
+                </div>
+                <p><strong>数值算例</strong>：像素 $(u,v)=(400,300)$，深度 $Z=0.8$ m，内参 $f_x=f_y=380$、$c_x=320$、$c_y=240$。代入得</p>
+                <div class="eq-block"><span class="eq-label">式 5-3 · 单点反投影的数值结果</span>
+                    $$ X=\frac{400-320}{380}\times0.8=0.168\ \text{m},\qquad Y=\frac{300-240}{380}\times0.8=0.126\ \text{m} $$
+                </div>
+                <p>校验：把 $(0.168,0.126,0.8)$ 代回投影式，$u=380\times0.168/0.8+320=400$、$v=380\times0.126/0.8+240=300$，闭合。该点在相机前方 0.8 m、偏右 16.8 cm、偏上 12.6 cm；若相机光轴水平安装，这对应约 $12^\circ$ 的右偏与 $9^\circ$ 的仰角。</p>
+                <table>
+                    <thead><tr><th>深度 $Z$</th><th>1 像素对应的横向尺寸</th><th>5 cm 物体占的像素</th><th>双目视差（$b=5$ cm）</th><th>视差噪声 0.1 px 对应的 $\sigma_Z$</th></tr></thead>
+                    <tbody>
+                        <tr><td>0.5 m</td><td>1.32 mm</td><td>38 px</td><td>38 px</td><td>1.3 mm</td></tr>
+                        <tr><td>1.0 m</td><td>2.63 mm</td><td>19 px</td><td>19 px</td><td>5.3 mm</td></tr>
+                        <tr><td>2.0 m</td><td>5.26 mm</td><td>9.5 px</td><td>9.5 px</td><td>21 mm</td></tr>
+                        <tr><td>3.0 m</td><td>7.89 mm</td><td>6.3 px</td><td>6.3 px</td><td>47 mm</td></tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">式 5-4 · 双目深度误差随距离平方增长</span>
+                    $$ \sigma_Z=\frac{Z^2}{f\,b}\sigma_d,\qquad n_{\text{px}}=\frac{f\,L}{Z} $$
+                </div>
+                <p>式 5-4 的两式可直接推：令 $d=fb/Z$ 为视差（$b$ 为左右相机基线，$f$ 为像素焦距），则 $\mathrm dZ/\mathrm dd=-Z^{2}/(fb)$，取绝对值即 $\sigma_Z=Z^{2}\sigma_d/(fb)$；$n_{\text{px}}=fL/Z$ 由式 5-1 的 $u-c_x\approx fX/Z$ 直接读出（$L$ 为物体实际尺寸）。它们解释了传感器选型的硬约束：<strong>深度误差随 $Z^2$ 增长</strong>，3 m 处 0.1 px 的视差误差就是 47 mm；而检测器通常要求目标至少 32 px，$f=380$、物体 5 cm 时最远只能到 $380\times0.05/32\approx0.59$ m。若换 1080p RGB（$f\approx1380$），同样 32 px 的限制放宽到 2.16 m。<strong>同一个物体、同一个检测器，换相机就能决定任务可不可做</strong>。</p>
+                <p>点云的存储与带宽也要算：640×480 深度图有 307,200 个像素，反投影成 float32 的 $(x,y,z)$ 是 3.69 MB/帧；30 Hz 连续输出就是 111 MB/s，若再叠加 RGB 与法向，带宽翻倍。这就是机器人管线普遍先做体素下采样（1–5 mm）再送网络的原因，见本章点云管线一页。</p>
+                <p class="warning"><strong>内参与外参的常见错误</strong>：① 把深度图的 $f_x$ 用到 RGB 上（分辨率不同，$f_x$ 差 2–4 倍）；② 忘记深度单位（RealSense 默认毫米，Open3D 需要 <code>depth_scale=1000</code>）；③ 反投影得到的是<strong>相机系</strong>坐标，送进策略前必须用外参转到基座系，否则“物体在右边”会变成“物体在上边”。</p>
+            </div>
+        </section>
+
+        <!-- Slide 15: IMU 预积分 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>IMU 预积分：把 200 Hz 的积分变成可复用因子</h2>
+                <p>IMU 的输出是角速度与比力，位姿要靠积分得到。直接在优化里积分有个致命问题：一旦优化器改变了 $t_i$ 时刻的状态，$t_i$ 到 $t_j$ 之间的所有 IMU 样本都要重新积分。预积分把这段积分写成<strong>只依赖 IMU 测量与零偏</strong>的相对量，状态更新时用一阶雅可比修正即可。</p>
+                <div class="eq-block"><span class="eq-label">式 5-5 · IMU 连续运动学</span>
+                    $$ \dot R=R[\omega]_\times,\qquad \dot v=R a+g,\qquad \dot p=v $$
+                </div>
+                <p>其中 $\omega=\omega_m-b_g-n_g$、$a=a_m-b_a-n_a$（$\omega_m,a_m$ 是陀螺/加速度计的读数，$b$ 为零偏 bias，$n$ 为白噪声）。以一阶离散写出累乘/累加（工程实现常用中值法，精度更高、形式多一项），从 $i$ 到 $j$ 得到预积分量 $\gamma,\beta,\alpha$（VINS 记号）：</p>
+                <div class="eq-block"><span class="eq-label">式 5-6 · 离散预积分</span>
+                    $$ \gamma_{k+1}=\gamma_k\operatorname{Exp}\big((\omega_k-b_g)\Delta t\big),\qquad \beta_{k+1}=\beta_k+\gamma_k(a_k-b_a)\Delta t $$
+                    $$ \alpha_{k+1}=\alpha_k+\beta_k\Delta t+\tfrac12\gamma_k(a_k-b_a)\Delta t^2 $$
+                </div>
+                <p>$\operatorname{Exp}$ 就是第 3 章式 3-1 的旋转矩阵指数（旋转向量 → 旋转矩阵），$\operatorname{Log}$ 是它的逆（旋转矩阵 → 旋转向量）。优化时的残差把预积分量与两端状态对齐（$R_i,p_i,v_i$ 为 $i$ 时刻状态，$\Delta t_{ij}$ 为帧间时长）：</p>
+                <div class="eq-block"><span class="eq-label">式 5-7 · 预积分残差</span>
+                    $$ r_{\Delta R}=\operatorname{Log}\big(\gamma_{ij}^{\mathsf T}R_i^{\mathsf T}R_j\big),\qquad r_{\Delta v}=R_i^{\mathsf T}(v_j-v_i-g\Delta t_{ij})-\beta_{ij} $$
+                    $$ r_{\Delta p}=R_i^{\mathsf T}\big(p_j-p_i-v_i\Delta t_{ij}-\tfrac12g\Delta t_{ij}^2\big)-\alpha_{ij} $$
+                </div>
+                <p>零偏在优化中会变，但一般不重新积分，而是用预存的雅可比做一阶修正：</p>
+                <div class="eq-block"><span class="eq-label">式 5-8 · 零偏的一阶修正</span>
+                    $$ \alpha_{ij}\approx\bar\alpha_{ij}+J^{\alpha}_{b_a}\delta b_a+J^{\alpha}_{b_g}\delta b_g,\qquad \beta_{ij}\approx\bar\beta_{ij}+J^{\beta}_{b_a}\delta b_a $$
+                </div>
+                <p><strong>数值量级</strong>：IMU 200 Hz、关键帧间隔 0.1 s，一个因子含 20 个样本。消费级陀螺零偏 10 °/h 即 $4.85\times10^{-5}$ rad/s，单个 0.1 s 区间只贡献 $4.85\times10^{-6}$ rad（0.00028°），但连续积分 1 分钟就是 0.17°；加速度零偏 $0.01\ \text{m/s}^2$ 在 0.1 s 内只造成 0.05 mm 位置误差，自由积分 10 s 却漂 0.5 m。<strong>预积分解决的是计算复用，不解决零偏漂移</strong>——零偏必须作为状态估计出来。</p>
+                <table>
+                    <thead><tr><th>IMU 等级</th><th>陀螺零偏稳定性</th><th>噪声密度</th><th>自由积分 1 分钟的角度漂移</th><th>典型器件</th></tr></thead>
+                    <tbody>
+                        <tr><td>消费级</td><td>10–50 °/h</td><td>0.005 °/s/√Hz</td><td>0.17–0.83°</td><td>MPU-6050、BMI088</td></tr>
+                        <tr><td>工业级</td><td>2 °/h</td><td>0.008 °/s/√Hz</td><td>0.033°</td><td>ADIS16465</td></tr>
+                        <tr><td>战术级</td><td>0.1 °/h</td><td>0.001 °/s/√Hz</td><td>0.0017°</td><td>高级 MEMS</td></tr>
+                        <tr><td>导航级</td><td>0.001–0.01 °/h</td><td>—</td><td>可忽略</td><td>光纤/激光陀螺</td></tr>
+                    </tbody>
+                </table>
+                <p>复杂度账：预积分每个样本做一次 $15\times15$ 协方差传播（约 $3.4\times10^3$ 次浮点运算），20 个样本约 $7\times10^4$ 次，远小于一次视觉重投影误差的计算；而如果没有预积分，滑窗优化每轮要重算 10 个关键帧之间的全部 IMU 样本，代价随迭代次数线性增长。VINS-Mono 的滑窗为 10 帧、优化一轮 20–50 ms，预积分是它能实时的主要原因之一。</p>
+            </div>
+        </section>
+
+        <!-- Slide 16: 卡尔曼滤波数值算例 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>卡尔曼滤波：一个 1D 算例把五个方程跑一遍</h2>
+                <p>KF 是贝叶斯滤波在线性高斯假设下的闭式解：预测步把不确定性“推着走”，更新步用观测“砍一刀”，砍多少由增益 $K$ 决定。推导只有一步：$p(x\mid z)\propto p(z\mid x)p(x)$（第 3 页热身 1 的贝叶斯公式）里先验与似然都取高斯，乘积仍是高斯，对指数配方就得到式 5-9、5-10。先写一般形式，五个符号都是已知矩阵：$F$ 状态转移、$B$ 控制矩阵、$Q$ 过程噪声协方差、$H$ 观测矩阵、$R$ 观测噪声协方差。</p>
+                <div class="eq-block"><span class="eq-label">式 5-9 · 预测步</span>
+                    $$ \hat x_k^-=F\hat x_{k-1}+Bu_k,\qquad P_k^-=FP_{k-1}F^{\mathsf T}+Q $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 5-10 · 更新步</span>
+                    $$ K_k=P_k^-H^{\mathsf T}\big(HP_k^-H^{\mathsf T}+R\big)^{-1},\qquad \hat x_k=\hat x_k^-+K_k\big(z_k-H\hat x_k^-\big) $$
+                    $$ P_k=(I-K_kH)P_k^- $$
+                </div>
+                <p><strong>数值算例</strong>：一维位置估计，先验 $\hat x_0=0$、$P_0=1\ \text{m}^2$；控制量 $u_1=1$ m、过程噪声 $Q=0.1\ \text{m}^2$；观测 $z_1=2.9$ m、观测噪声 $R=0.5\ \text{m}^2$，$H=1$，标量情形下状态转移 $F=1$、控制矩阵 $B=1$（“匀速 + 一步走 1 m”）。逐步代入：</p>
+                <table>
+                    <thead><tr><th>步骤</th><th>公式</th><th>代入</th><th>结果</th></tr></thead>
+                    <tbody>
+                        <tr><td>预测均值</td><td>$\hat x^-=F\hat x_0+Bu$</td><td>$1\times0+1\times1$</td><td>$1.000$ m</td></tr>
+                        <tr><td>预测协方差</td><td>$P^-=FP_0F^{\mathsf T}+Q$</td><td>$1+0.1$</td><td>$1.100\ \text{m}^2$</td></tr>
+                        <tr><td>新息</td><td>$\nu=z-H\hat x^-$</td><td>$2.9-1$</td><td>$1.900$ m</td></tr>
+                        <tr><td>新息协方差</td><td>$S=HP^-H^{\mathsf T}+R$</td><td>$1.1+0.5$</td><td>$1.600\ \text{m}^2$</td></tr>
+                        <tr><td>卡尔曼增益</td><td>$K=P^-/S$</td><td>$1.1/1.6$</td><td>$0.6875$</td></tr>
+                        <tr><td>后验均值</td><td>$\hat x=\hat x^-+K\nu$</td><td>$1+0.6875\times1.9$</td><td>$2.306$ m</td></tr>
+                        <tr><td>后验协方差</td><td>$P=(1-K)P^-$</td><td>$0.3125\times1.1$</td><td>$0.344\ \text{m}^2$</td></tr>
+                    </tbody>
+                </table>
+                <p>读法：$K=0.6875$ 表示“这次观测占 69%、先验占 31%”；后验标准差从 $\sqrt{1.1}=1.05$ m 降到 $\sqrt{0.344}=0.586$ m，方差减少 68.75%。一致性自检用新息平方归一化 $\mathrm{NIS}=\nu^2/S=1.9^2/1.6=2.26$，小于 $\chi^2_1$ 的 95% 阈值 3.84，说明这次观测与预测不矛盾。</p>
+                <p>把 $R$ 改成 $0.1$（更信任传感器）：$K=1.1/1.2=0.917$，$\hat x=2.742$ m，$P=0.092\ \text{m}^2$，后验收敛到观测附近。反过来 $R=10$：$K=0.099$，$\hat x=1.188$ m，$P=0.991$，几乎不动。<strong>增益不是调出来的，是 $P^-$ 与 $R$ 的比值算出来的</strong>；调参真正要调的是 $Q$ 与 $R$ 的物理量纲。</p>
+                <div class="eq-block"><span class="eq-label">式 5-11 · EKF 的线性化</span>
+                    $$ F_k=\left.\frac{\partial f}{\partial x}\right|_{\hat x_{k-1}},\qquad H_k=\left.\frac{\partial h}{\partial x}\right|_{\hat x_k^-} $$
+                </div>
+                <p>这里 $x_k=f(x_{k-1},u_k)+w_k$ 是运动模型、$z_k=h(x_k)+v_k$ 是观测模型（$w,v$ 仍取零均值高斯）；式 5-11 就是把式 5-9、5-10 里的常矩阵 $F,H$ 换成这两个雅可比，其余公式不动。非线性系统（VIO、腿式状态估计）用 EKF：把 $f,h$ 在当前估计处一阶展开，其余公式不变。代价是线性化误差——初值误差大或非线性强时，滤波器会<strong>过度自信</strong>（$P$ 变小但真实误差没变小），最终发散。工程对策：① 用误差状态（error-state）参数化，让线性化点接近零；② 对 $P$ 做 5–20% 的膨胀；③ 监控 NIS/NEES（后者是归一化估计误差平方，衡量真实误差与 $P$ 是否一致），连续超阈值就重置或降权；④ 强非线性场景改用 UKF 或迭代 EKF（IEKF，2–5 次重线性化）。</p>
+                <p class="warning"><strong>三个高频错误</strong>：把 $Q$ 设成 0（滤波器相信模型，观测被完全忽略，实际会慢慢漂走）；把角度直接当状态相减（$-179^\circ$ 与 $+179^\circ$ 的差是 $358^\circ$ 而不是 $2^\circ$，必须用旋转向量或四元数）；忘记观测与状态的时间对齐（用 30 ms 前的观测更新当前状态，等于人为引入延迟，见时间同步一页）。</p>
+            </div>
+        </section>
+
+        <!-- Slide 17: 位姿误差指标与 FoundationPose -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>位姿估计的验收：ADD、旋转角与 FoundationPose 的量级</h2>
+                <p>“位姿很准”不是指标。物体位姿的误差要同时看旋转与平移，还要处理对称物体——一个杯子转 180° 外观几乎一样，逐点对应误差会爆炸，但抓取完全不受影响。</p>
+                <div class="eq-block"><span class="eq-label">式 5-12 · ADD 与 ADD-S</span>
+                    $$ \mathrm{ADD}=\frac{1}{m}\sum_{x\in\mathcal M}\big\|(Rx+t)-(\hat Rx+\hat t)\big\|_2 $$
+                    $$ \mathrm{ADD}\text{-}\mathrm{S}=\frac{1}{m}\sum_{x\in\mathcal M}\min_{y\in\mathcal M}\big\|(Rx+t)-(\hat Ry+\hat t)\big\|_2 $$
+                </div>
+                <p>$\mathcal M$ 是模型表面采样点（通常 1–5 万个），$R,t$ 为真值，$\hat R,\hat t$ 为估计。ADD 对非对称物体敏感，ADD-S 取最近点、对对称物体宽容。BOP 基准的判定阈值是物体直径的 10%：直径 8 cm 的杯子阈值 8 mm，20 cm 的盒子阈值 20 mm。</p>
+                <div class="eq-block"><span class="eq-label">式 5-13 · 旋转误差角</span>
+                    $$ \theta=\arccos\!\left(\frac{\operatorname{tr}(R^{\mathsf T}\hat R)-1}{2}\right)\in[0,\pi] $$
+                </div>
+                <p>来历一行：两个旋转的相对旋转是 $R^{\mathsf T}\hat R$，其迹与转角满足 $\operatorname{tr}(R^{\mathsf T}\hat R)=1+2\cos\theta$（把第 3 章式 3-1 的闭式取迹：$\operatorname{tr}I=3$、$\operatorname{tr}[\hat u]=0$、$\operatorname{tr}[\hat u]^{2}=-2$），反解就是式 5-13。旋转误差角只取 $[0,\pi]$，因为 $R$ 与 $\hat R$ 的差异是一个旋转，其转角唯一；实现时先做 SVD 投影到 $SO(3)$，避免数值误差让 $\arccos$ 的输入越界。平移误差直接取 $\|t-\hat t\|_2$，但要注明是物体原点还是质心——两者可能差几厘米。</p>
+                <table>
+                    <thead><tr><th>物体尺度</th><th>ADD 阈值（0.1 倍直径）</th><th>5° 误差在 10 cm 杠杆上的末端偏移</th><th>5° 误差在 20 cm 杠杆上的偏移</th></tr></thead>
+                    <tbody>
+                        <tr><td>8 cm（杯子）</td><td>8 mm</td><td>8.7 mm</td><td>17.5 mm</td></tr>
+                        <tr><td>20 cm（盒子）</td><td>20 mm</td><td>8.7 mm</td><td>17.5 mm</td></tr>
+                        <tr><td>40 cm（箱子）</td><td>40 mm</td><td>8.7 mm</td><td>17.5 mm</td></tr>
+                    </tbody>
+                </table>
+                <p>表里最关键的一列是“杠杆放大”：<strong>5° 姿态误差在 10 cm 夹爪上就是 8.7 mm 的指尖偏移</strong>，已经接近许多抓点的容差窗；20 cm 长物体上是 17.5 mm。对插孔任务，间隙只有 0.1–0.5 mm，5 mm/5° 的位姿精度远远不够，必须靠力控与柔顺补偿，而不是继续堆感知精度。</p>
+                <h3>FoundationPose（CVPR 2024）：零样本位姿的输入输出</h3>
+                <ul>
+                    <li><strong>输入</strong>：RGB-D 图像、内参 $K$、物体掩码或框、以及“CAD 模型”或“16–64 张参考图”二选一；<strong>输出</strong>：6D 位姿 $(R,t)$，可选连续跟踪模式。</li>
+                    <li><strong>机制</strong>：神经对象建模 + 姿态假设采样 + render-and-compare（把模型按假设位姿渲染出来与真实图像比对）迭代精化；不需要为每个物体单独训练，新物体给模型或参考图即可。</li>
+                    <li><strong>精度量级</strong>：BOP 类物体上 ADD(-S) 中位误差 5–10 mm、旋转 3–5°，单帧 20–50 ms（RTX 3090 量级）；透明、无纹理、强对称物体是主要失败模式。</li>
+                </ul>
+                <table>
+                    <thead><tr><th>方法（年份）</th><th>输入</th><th>每帧耗时量级</th><th>精度量级</th><th>备注</th></tr></thead>
+                    <tbody>
+                        <tr><td><strong>FoundationPose（2024）</strong></td><td>RGB-D + CAD/参考图</td><td>20–50 ms</td><td>5–10 mm / 3–5°</td><td>零样本、无需训练；依赖分割质量</td></tr>
+                        <tr><td>MegaPose（2022）</td><td>RGB-D + 粗 CAD</td><td>100–300 ms</td><td>10–20 mm</td><td>渲染比对，速度慢但泛化好</td></tr>
+                        <tr><td>BundleSDF（2023）</td><td>RGB-D 序列 + CAD</td><td>30–50 ms（跟踪）</td><td>2–5 mm</td><td>需在线重建，适合静态场景</td></tr>
+                        <tr><td>FGR + ICP（经典）</td><td>点云 + CAD</td><td>10–30 ms</td><td>3–8 mm</td><td>依赖初值与重叠率</td></tr>
+                        <tr><td>NOCS（2019）</td><td>RGB</td><td>30–50 ms</td><td>20–50 mm</td><td>类别级，跨实例</td></tr>
+                    </tbody>
+                </table>
+                <p>表内数字是公开基准与论文报告的数量级，硬件、物体与遮挡比例不同会差 3–5 倍，<strong>不能直接横向排名</strong>。选型时先问三个问题：有没有 CAD？物体是否对称/透明？需要单帧还是跟踪？答案决定用零样本大模型、在线重建还是经典配准。</p>
+            </div>
+        </section>
+
+        <!-- Slide 18: 时间同步与延迟预算 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>时间同步与延迟预算：20 ms 值多少毫米</h2>
+                <p>多传感器融合的第一性原理不是“算法多先进”，而是“两个数是不是同一时刻的”。相机、IMU、编码器各有自己的时钟与延迟；时间戳错了，融合就是在拟合一个不存在的世界。</p>
+                <div class="eq-block"><span class="eq-label">式 5-14 · 时间戳与链路延迟</span>
+                    $$ \tilde t=t_{\text{exp}}+\tfrac12T_{\text{exp}}+\delta_{\text{read}}+\delta_{\text{net}}+\delta_{\text{drv}},\qquad e=v\,(t_{\text{policy}}-\tilde t) $$
+                </div>
+                <p>曝光时间戳应取<strong>曝光中点</strong>，而不是驱动收到帧的时刻；卷帘快门还要按行加偏移。式 5-14 里 $\tilde t$ 是这一帧真正对应的时刻，$\delta_{\text{read}},\delta_{\text{net}},\delta_{\text{drv}}$ 分别是读出、网络传输、驱动处理三段延迟，第二式则说明“时间差 $=$ 位移”。把典型链路拆开（60 fps、本机 DDS、桌面级 GPU）：</p>
+                <table>
+                    <thead><tr><th>环节</th><th>典型延迟</th><th>抖动</th><th>可控手段</th></tr></thead>
+                    <tbody>
+                        <tr><td>曝光</td><td>16.7 ms（60 fps）</td><td>—</td><td>提高帧率、缩短曝光</td></tr>
+                        <tr><td>读出 + USB 3</td><td>3–8 ms</td><td>1 ms</td><td>降低分辨率、用 GigE/CoaXPress</td></tr>
+                        <tr><td>驱动 + 硬件时间戳</td><td>1–2 ms</td><td>0.5 ms</td><td>相机内置 PTP/触发</td></tr>
+                        <tr><td>DDS（本机共享内存）</td><td>0.1–0.5 ms</td><td>0.1 ms</td><td>零拷贝、iceoryx</td></tr>
+                        <tr><td>预处理 + 检测分割</td><td>10–32 ms</td><td>5 ms</td><td>TensorRT、半精度、降分辨率</td></tr>
+                        <tr><td>6D 位姿</td><td>5–20 ms</td><td>5 ms</td><td>跟踪模式代替单帧检测</td></tr>
+                        <tr><td>策略推理</td><td>2–20 ms</td><td>2 ms</td><td>小模型、动作块</td></tr>
+                        <tr><td>指令 DDS + 伺服</td><td>5–25 ms</td><td>3 ms</td><td>实时线程、驱动器直连</td></tr>
+                    </tbody>
+                </table>
+                <p>60 fps、本机 DDS 的链路合计约 $16.7+5+1.5+0.3+20+10+10+10\approx73.5$ ms；即使把检测与位姿压到 5 ms，仍在 40 ms 以上。按式 5-14，1 m/s 运动下 40 ms 就是 <strong>40 mm</strong>，2 rad/s 的手腕转动就是 4.6°——这两个量级足以让抓取从“对准”变成“撞上”。</p>
+                <table>
+                    <thead><tr><th>同步方式</th><th>典型偏差</th><th>1 m/s 下的等效位移</th><th>适用</th></tr></thead>
+                    <tbody>
+                        <tr><td>硬件触发（共享触发线）</td><td>&lt; 10 µs</td><td>&lt; 0.01 mm</td><td>多相机、相机-IMU 紧耦合</td></tr>
+                        <tr><td>PTP 硬件时间戳</td><td>&lt; 1 µs</td><td>&lt; 1 µm</td><td>分布式传感器、工业部署</td></tr>
+                        <tr><td>PTP 软件时间戳</td><td>10–100 µs</td><td>0.01–0.1 mm</td><td>普通网卡，可接受</td></tr>
+                        <tr><td>NTP</td><td>1–10 ms</td><td>1–10 mm</td><td>日志对齐，不做融合</td></tr>
+                        <tr><td>ROS 2 ApproximateTime</td><td>5–30 ms</td><td>5–30 mm</td><td>兜底，不能当同步方案</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>硬件的 1 µs 与软件的 1 ms 差三个数量级</strong>，在 1 m/s 下就是 1 µm 与 1 mm。能用硬件触发/PTP 就不要用消息到达时间；不能布线时，至少给每个消息打上驱动层的时间戳，并在融合前做时钟偏移估计（把偏移作为状态量加进滤波器，或离线用互相关标定）。</p>
+                <p class="warning"><strong>诊断顺序</strong>：<code>ros2 topic hz</code> 看实际频率（是否掉帧）；<code>ros2 topic delay</code> 看消息年龄（不含曝光，实际延迟还要加半曝光）；<code>ros2 topic info -v</code> 看 QoS；<code>pmc -u</code> / <code>phc2sys</code>（linuxptp 工具：前者查主从偏差，后者把系统时钟同步到网卡硬件时钟）查 PTP 偏差；tf2 默认缓存 10 s，时间戳超出缓存会直接抛 extrapolation 错误。最后做一个“挥手测试”：让末端以已知速度运动，比较图像中标记与编码器预测位置，残差除以速度就是端到端时间偏差。</p>
+            </div>
+        </section>
+
+        <!-- Slide: 自检清单 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页或式号重读。12 条覆盖观测空间、三维感知、状态估计、SLAM 与时间同步五条主线。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>按信息量、频率、算力、泛化四维为任务选一种观测空间，并说出它的主要失效方式</td><td>「观测空间选型对比」表</td><td>把“像素 / 点云 / 物体级 / 本体”四列各写一个优缺点</td></tr>
+                        <tr><td>☐</td><td>说出策略普遍冻结预训练视觉骨干的三条理由</td><td>「视觉骨干与基础模型」</td><td>记“数据量悬殊、算力、训练稳定性”三个关键词，各补一句</td></tr>
+                        <tr><td>☐</td><td>区分实例级、类别级、零样本 6D 位姿，并说出 ADD 与 ADD-S 的区别及阈值</td><td>「6D 位姿估计」；式 5-12</td><td>记“阈值 = 0.1×直径；对称物体用最近点 ADD-S”</td></tr>
+                        <tr><td>☐</td><td>针对镜面、透明、黑色吸光、近距离四类物体，各选一种还能工作的深度方案</td><td>「深度传感技术对比」</td><td>重读该页“系统性失效四类物体”与“没有全能传感器”</td></tr>
+                        <tr><td>☐</td><td>写出点云标准管线的五步，并说出每步的典型耗时量级</td><td>「点云处理管线与配准」</td><td>按“下采样 → 法向 → FPS → 配准 → 精配”默写</td></tr>
+                        <tr><td>☐</td><td>比较占据栅格、TSDF、NeRF、3DGS 的存储与用途</td><td>「场景表示」表</td><td>记“栅格查询快、TSDF 融合、NeRF 慢、3DGS 实时”</td></tr>
+                        <tr><td>☐</td><td>写出贝叶斯滤波的预测-更新两步，以及 KF 五个方程</td><td>「状态估计：贝叶斯滤波到因子图」「卡尔曼滤波」；式 5-9、5-10</td><td>用一维算例把 $K$、$\hat x$、$P$ 各算一遍</td></tr>
+                        <tr><td>☐</td><td>解释 EKF 的线性化误差为何会导致“过度自信”，并给出两种工程对策</td><td>式 5-11 及其后的段落</td><td>记“误差状态参数化、$P$ 膨胀 5–20%、监控 NIS/NEES、IEKF”任两条</td></tr>
+                        <tr><td>☐</td><td>说出 VO、VIO、SLAM 的区别，以及 ATE 与 RPE 各衡量什么</td><td>「视觉/视觉惯性里程计与 SLAM」</td><td>记“ATE 看全局、RPE 看局部；SLAM = VO + 回环 + 全局一致”</td></tr>
+                        <tr><td>☐</td><td>说明 IMU 预积分解决什么问题、不解决什么问题</td><td>「IMU 预积分」；式 5-6、5-8</td><td>记“解决重复积分、不解决零偏漂移”，零偏必须作为状态估计</td></tr>
+                        <tr><td>☐</td><td>用针孔模型把像素反投影成三维点，并算一个物体在图上占多少像素</td><td>式 5-1 至 5-4</td><td>手算 $(u-c_x)Z/f_x$，再用 $n_{\text{px}}=fL/Z$ 校验</td></tr>
+                        <tr><td>☐</td><td>算 20 ms 时间不同步在 1 m/s 下的位置误差，并说出三种同步方式及其量级</td><td>式 5-14；「时间同步与延迟预算」表</td><td>记“硬件触发 &lt;10 µs、PTP &lt;1 µs、NTP 1–10 ms”</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 5 道题；做错 2 道以上，回到清单里对应的两条重读。</p>
+            </div>
+        </section>
+
+        <!-- Slide 19: 自测题 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测题</h2>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：主动深度相机（结构光/iToF）会在哪些物体上系统性失效？</h3>
+                        <div class="answer-section">
+                            <p>四类：① 镜面/高反光——红外图案被镜面反射，深度乱跳或映出"虚像"；② 透明（玻璃、清水）——光直接穿透，测到的是背景；③ 黑色吸光材料——回波能量不足，产生空洞；④ 近距离盲区（&lt;0.2 m）与强阳光（红外被淹没，户外失效）。对策：换被动双目/激光、多视角融合、或对已知 CAD 物体用 RGB 位姿估计补深度。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：训练时对图像做了 ImageNet 均值方差归一化，部署时忘了做，会发生什么？如何第一时间发现？</h3>
+                        <div class="answer-section">
+                            <p>输入分布整体平移缩放（像素 0-1 vs 归一化后约 [-2, 2.6]），冻结骨干输出的特征完全失真，策略动作通常表现为"僵硬地输出近常数动作"或剧烈抖动。发现手段：把部署时的策略输入张量反归一化存图，与训练集样本并排对比；再对比在线观测与离线数据集的特征统计量（均值/方差），偏差立现。这类 bug 不抛异常，只能靠"可视化策略实际收到的东西"抓到。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3：为什么四足机器人的状态估计要用 EKF 融合 IMU 与足端接触，而不是只用 IMU 积分？</h3>
+                        <div class="answer-section">
+                            <p>IMU 积分是开环的：加速度二次积分位置，陀螺漂移随时间线性累积，几十秒就漂出米级误差。足端接触 + 关节编码器构成"腿部里程计"，在支撑腿无滑移假设下给出无漂移的绝对速度观测，EKF 用它持续纠偏 IMU——高频积分 + 低频纠偏互补。摆动腿假设不成立时需由接触检测关闭/降权该观测。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 4：像素反投影与检测距离</h3>
+                        <p>深度相机 $f_x=f_y=600\ \text{px}$，主点 $(c_x,c_y)=(320,240)$。某像素 $(u,v)=(500,200)$ 的深度 $Z=1.5\ \text{m}$。求该点在相机系下的 $(X,Y)$；一个 5 cm 的物体在此距离占多少像素；若检测器要求目标至少 32 px，最远能放在多远？</p>
+                        <div class="answer-section">
+                            <p>① $X=\dfrac{u-c_x}{f_x}Z=\dfrac{500-320}{600}\times1.5=0.45\ \text{m}$。</p>
+                            <p>② $Y=\dfrac{v-c_y}{f_y}Z=\dfrac{200-240}{600}\times1.5=-0.10\ \text{m}$（像素 $v$ 向下，故 $Y$ 为负）。</p>
+                            <p>③ 回代校验：$u=600\times0.45/1.5+320=500$，$v=600\times(-0.1)/1.5+240=200$ ✓。</p>
+                            <p>④ 像素尺寸 $n_{\text{px}}=fL/Z=600\times0.05/1.5=20\ \text{px}&lt;32\ \text{px}$，检测器不可靠。</p>
+                            <p>⑤ 32 px 对应的最远距离 $Z_{\max}=fL/32=600\times0.05/32=0.9375\ \text{m}$。要么把物体放到 0.94 m 内，要么换更长焦/更高分辨率相机。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5：时间戳偏差值多少毫米</h3>
+                        <p>相机与 IMU 的时间戳相差 15 ms。末端以 0.8 m/s 平移、3 rad/s 转动时，融合会把多大的位置与姿态误差当成真实运动？换成 PTP 硬件时间戳（偏差 &lt; 1 µs）后各是多少？为什么提高相机帧率不能消除这项误差？</p>
+                        <div class="answer-section">
+                            <p>① 位置：$e=v\Delta t=0.8\times0.015=0.012\ \text{m}=12\ \text{mm}$。</p>
+                            <p>② 姿态：$\theta=\omega\Delta t=3\times0.015=0.045\ \text{rad}=2.58^\circ$。</p>
+                            <p>③ PTP 硬件时间戳：$0.8\times10^{-6}=0.8\ \mu\text{m}$，姿态 $3\times10^{-6}\ \text{rad}=1.7\times10^{-4}$ 度，可忽略。</p>
+                            <p>④ 帧率只决定“多久采一次”，不改变“这一帧的时间戳与 IMU 差多少”。若时间戳仍取“驱动收到帧的时刻”，曝光与传输的固定延迟就一直在；正确做法是取曝光中点、用硬件触发/PTP 对齐时钟，而不是把 30 fps 提到 120 fps。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="conclusion"><span class="highlight">感知章节的一句话总结：观测空间决定了策略的上限，标定与同步决定了下限。</span>下一步（<a href="6-reinforcement-learning.html">6 · 强化学习与运动技能</a>）我们把观测变成动作。</p>
+            </div>
+        </section>
+
+        <!-- UI Elements -->
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

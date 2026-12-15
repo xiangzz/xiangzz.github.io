@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S06 · 正运动学</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>S06 · 正运动学</h1>
+            <p>具身智能（Embodied AI）· 32 讲</p>
+            <strong>从 6 个关节角算出末端在哪</strong>
+            <p class="annotation" style="margin-top:18px;font-size:.92em;"><a href="./sessions.html">← 32 讲目录</a>　·　<a href="./s05-arm-model.html">← S05</a>　·　<a href="./s07-jacobian.html">S07 →</a></p>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲目标与路线</h2>
+                <div style="display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:1 1 380px;">
+                        <p style="margin:0 0 14px 0;color:#4B5563;"><strong>为什么现在学：</strong>从 6 个关节角算出末端在哪</p>
+                        <h3>学完你能</h3>
+                        <ul>
+                        <li>写出本臂的解析 FK</li>
+                        <li>用 mj_forward 对照解析解</li>
+                        <li>解释为什么关节正弦、末端非正弦</li>
+                        </ul>
+                        <p class="annotation">前置：第 5 讲　·　配套：A2 lab2</p>
+                    </div>
+                    <div style="flex:1 1 300px;">
+                        <h3>本讲路线</h3>
+                        <ol style="margin:0;padding-left:1.2em;line-height:1.95;color:#4B5563;">
+                            <li>关节空间 vs 任务空间：两个“直线”不是一…</li>
+                            <li>正运动学：从 6 个关节角算出末端位置</li>
+                            <li>用 mj_forward 对答案：4 组 q…</li>
+                            <li>关节是正弦，末端却不是正弦</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>关节空间 vs 任务空间：两个“直线”不是一回事</h2>
+                <table>
+                    <thead>
+                        <tr><th>空间</th><th>维度与坐标</th><th>“走直线”指什么</th><th>本课读数</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>关节空间</td><td>6 维，$q=(q_1,\ldots,q_6)$</td>
+                            <td>每个关节各自匀速变化</td><td><code>data.qpos[:6]</code></td>
+                        </tr>
+                        <tr>
+                            <td>任务空间</td><td>3 维位置（姿态另 3 维），$p=(x,y,z)$，姿态用 $R$（$3\times3$ 旋转矩阵，本课先只关心位置）</td>
+                            <td>末端位置沿空间中的直线移动</td><td><code>data.site_xpos[ee]</code></td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">式 A2-1 · 两个空间</span>
+                    $$ q\in\mathbb{R}^6,\qquad p\in\mathbb{R}^3 $$
+                </div>
+                <p>在关节空间里把 $q$ 从 $q_A$ 线性插值到 $q_B$，每个关节都在走“直线”，但末端通常走出<strong>一条曲线</strong>；反过来，要末端沿直线走，必须把直线上的每个点都用逆运动学（IK：由末端位置反求关节角）映射回关节角，$q(t)$ 往往既不是直线也不是正弦。</p>
+                <p>这两个空间不要混用单位：$q$ 是弧度，$p$ 是米。控制里说“走 10 cm”是任务空间，说“转 0.2 rad”是关节空间；把两者写进同一个误差向量（把各项偏差排成一个向量）之前，先用雅可比把单位统一。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>正运动学：从 6 个关节角算出末端位置</h2>
+                <p>先把符号定清楚：$q_i$ 是关节 $j_i$ 的角度；$a=0.30$ m 是肩到肘，$b=0.49$ m 是肘到末端（腕关节置零时的等效前臂）；肩关节高 $0.95$ m。下面只算 $q_4=q_5=q_6=0$ 时的末端位置。</p>
+                <div class="eq-block"><span class="eq-label">式 A2-2 · 本臂正运动学（腕关节置零）</span>
+                    $$ \begin{aligned}
+                    x_r &= a\sin q_2+b\cos(q_2+q_3), & z &= 0.95+a\cos q_2-b\sin(q_2+q_3)\\
+                    x &= x_r\cos q_1, & y &= x_r\sin q_1
+                    \end{aligned} $$
+                </div>
+                <div style="display:flex; gap:28px; align-items:center; flex-wrap:wrap;">
+                    <figure class="concept-figure" style="flex:0 1 400px; margin:0;">
+                        <img src="./arm/figs/render_ready.png" alt="MuJoCo 中机械臂的常用工作位形：肘部弯曲，前臂伸向桌面上方，末端红色 site 指向桌面" loading="lazy">
+                        <figcaption><span class="fig-tag">图 A2-1</span><strong>常用工作位形</strong>：弯肘，末端在桌面附近；与零位对照看，$q_2$、$q_3$ 改变了手臂在竖直平面内的形状。</figcaption>
+                    </figure>
+                    <div style="flex:1 1 460px;">
+                        <p><strong>先验算 $q=0$</strong>：$x_r=0.49$、$z=1.25$，所以 $(x,y,z)=(0.49,0,1.25)$，与仿真的差在 $10^{-16}$ 量级。</p>
+                        <p>式中的 $a=0.30$ 是肩到肘，$b=0.49$ 是肘到末端（腕关节置零时的等效前臂）。$q_1$ 只负责把竖直平面绕 $z$ 轴旋转，所以先算平面内的 $x_r,z$，再乘 $\cos q_1$、$\sin q_1$。</p>
+                        <p class="warning"><strong>适用条件</strong>：$q_4=q_5=q_6=0$。这不是通用 6R（6 个转动关节的臂）闭式解（用公式直接解出、不迭代），只对本臂“腕部零位、末端在工具轴线上”的几何成立；换成别的臂，公式要重推。</p>
+                    </div>
+                </div>
+                <p><strong>式 A2-2 怎么来</strong>：肩在 $(0,0,0.95)$。上臂长 $a$、沿 $+z$，绕 $+y$ 转 $q_2$ 后，在 $x_r$–$z$ 平面内的分量是 $a(\sin q_2,\ \cos q_2)$；前臂长 $b$，$q_3=0$ 时沿 $+x$，再转 $q_2+q_3$ 后分量是 $b(\cos(q_2+q_3),\ -\sin(q_2+q_3))$。两个向量相加再加肩高，就是式 A2-2 的前两行；$q_1$ 把整个平面绕 $z$ 轴转，投影得到 $x=x_r\cos q_1$、$y=x_r\sin q_1$，即后两行。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>用 mj_forward 对答案：4 组 q，误差 0～4e-16</h2>
+                <table>
+                    <thead>
+                        <tr><th>组（$q_1,q_2,q_3$，rad）</th><th>解析 $p=(x,y,z)$ / m</th><th>MuJoCo $p=(x,y,z)$ / m</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>$(0,\ 0,\ 0)$</td><td>$(0.4900,\ 0,\ 1.2500)$</td><td>$(0.4900,\ 0,\ 1.2500)$</td></tr>
+                        <tr><td>$(0,\ 0.45,\ -0.9)$</td><td>$(0.5717,\ 0,\ 1.4333)$</td><td>$(0.5717,\ 0,\ 1.4333)$</td></tr>
+                        <tr><td>$(0.8,\ 0.3,\ -0.5)$</td><td>$(0.3963,\ 0.4081,\ 1.3339)$</td><td>$(0.3963,\ 0.4081,\ 1.3339)$</td></tr>
+                        <tr><td>$(-0.6,\ -0.2,\ 0.4)$</td><td>$(0.3472,\ -0.2375,\ 1.1467)$</td><td>$(0.3472,\ -0.2375,\ 1.1467)$</td></tr>
+                    </tbody>
+                </table>
+                <p>上表右列由下面的代码逐组算出：对每组 $q$ 执行这三行，<code>p2</code> 就是 MuJoCo 给出的末端位置。</p>
+                <pre><code class="language-python">data.qpos[:6] = q
+mujoco.mj_forward(model, data)
+p2 = data.site_xpos[ee].copy()</code></pre>
+                <p>四组 $q$ 都取 $q_4=q_5=q_6=0$；四组误差全部落在 $0\sim4\times10^{-16}\ \text{m}$，只是浮点舍入，不是建模误差。若你的表在小数点后就分叉，优先查三件事：角度是否用了弧度、<code>qpos</code> 的索引是否偏了一位、取的是不是 <code>site ee</code>。</p>
+                <p><code>mj_forward</code> 只根据当前 <code>qpos</code> 重算运动学，不推进时间；它把 <code>site_xpos</code> 更新到世界坐标，正好用来和解析式逐项对照。注意 <code>ee</code> 是 <code>mj_name2id(..., mjOBJ_SITE, "ee")</code> 得到的 id，不是字符串下标。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>关节是正弦，末端却不是正弦</h2>
+                <pre><code class="language-python"># t 为仿真时间（s），np 为 numpy；下面每次只算一个时刻
+q = np.zeros(6)
+q[0] = 0.5 * np.sin(2 * np.pi * 0.25 * t)
+q[1] = 0.45 + 0.35 * np.sin(2 * np.pi * 0.4 * t)
+q[2] = -0.9 + 0.30 * np.sin(2 * np.pi * 0.4 * t + 0.8)
+data.qpos[:6] = q
+mujoco.mj_forward(model, data)</code></pre>
+                <table>
+                    <thead>
+                        <tr><th>信号</th><th>时间函数</th><th>频率成分</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>$q_1,q_2,q_3$</td><td>各自一个正弦</td><td>单频（$q_2,q_3$ 另有常数偏置）</td></tr>
+                        <tr><td>$x_r$</td><td>$a\sin q_2+b\cos(q_2+q_3)$</td><td>常数项 + 和频/差频（本实验两关节同频，出现二倍频）</td></tr>
+                        <tr><td>$z$</td><td>$0.95+a\cos q_2-b\sin(q_2+q_3)$</td><td>常数项 + 和频/差频</td></tr>
+                    </tbody>
+                </table>
+                <p>线性系统会把正弦原样传下去；正运动学不是线性的：$q_2$ 与 $q_3$ 的正弦进入 $\sin$、$\cos$ 后，再用积化和差展开，就会出现<strong>新的频率</strong>。所以“关节都按正弦动”不能推出“末端也按正弦动”。</p>
+                <p>这也是后面轨迹规划（安排关节或末端随时间的走法）的动机：如果你想要末端走一条平滑直线，不能只在关节空间随便插值；要么在任务空间采样再逆解，要么接受末端轨迹的弯曲。机械臂第 4 章会把这两条路线并排比较。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <p>下面 10 条都能脱稿做出来，再进入机械臂第 3 章；每一条都指向本章的一页或一个式子。</p>
+                <ol>
+                    <li>能说出观察机械臂的三个问题，以及各自对应的工具。（本章定位）</li>
+                    <li>能区分关节空间与任务空间，并解释两个“直线”为什么不同。（关节/任务空间）</li>
+                    <li>能默写式 A2-2，并用 $q=0$ 算出 $(0.49,0,1.25)$。（正运动学）</li>
+                    <li>能用 <code>mj_forward</code> + <code>site_xpos</code> 复现 4 组对照表，误差在 $10^{-15}$ 量级。（对照表）</li>
+                    <li>能解释关节正弦为什么会导致末端非正弦，并说出“积化和差”带来的新频率。（轨迹页）</li>
+                    <li>能说出 CSV 的 10 列、2000 行、500 Hz，以及如何用 <code>np.diff(t)</code> 查丢帧。（记录页）</li>
+                    <li>能写出 $J=\partial p/\partial q$ 的维度与每列单位，并解释 <code>jp[:, :6]</code> 与 <code>jp[:, :3]</code> 的区别。（雅可比）</li>
+                    <li>能用中心差分验证一列雅可比，并说出 $\varepsilon$ 太大/太小分别出什么问题。（差分页）</li>
+                    <li>能判断本臂的伸直奇异（$q_3=-\pi/2$）与腕奇异（$q_5=0$），不把 $q_3=0$ 误判为伸直。（奇异页）</li>
+                    <li>能读出工作空间的 0.790 / 0.774 / 1.74 三个数，并用 $r$、$z$ 判断桌面目标是否可达。（工作空间与限位）</li>
+                </ol>
+                <p class="conclusion">第 3、7、9 条是本章的硬门槛：公式、雅可比、奇异判断只要有一条含糊，后面写 IK 与控制器就会靠猜。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>自测题（1/2）：手算 FK、判断奇异、算可达性</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>习题 1：手算一组 FK</h3>
+                        <p>取 $q=(0,\ 0.45,\ -0.9,\ 0,\ 0,\ 0)$，用式 A2-2 算末端 $(x,y,z)$，保留 4 位小数；再用 $q=0$ 检查公式。</p>
+                        <div class="answer-section">
+                            <p>① $q_1=0$，所以 $x=x_r$、$y=0$；$q_2+q_3=0.45-0.9=-0.45$ rad。</p>
+                            <p>② $\sin0.45=0.43497$，$\cos0.45=0.90045$；$\sin(-0.45)=-0.43497$。</p>
+                            <p>③ $x_r=0.30\times0.43497+0.49\times0.90045=0.13049+0.44122=0.57171$，即 $x=0.5717\ \text{m}$。</p>
+                            <p>④ $z=0.95+0.30\times0.90045-0.49\times(-0.43497)=0.95+0.27014+0.21314=1.43328$，即 $z=1.4333\ \text{m}$。</p>
+                            <p>答案：$(0.5717,\ 0,\ 1.4333)$ m，与对照表第二行一致。$q=0$ 时 $x_r=0.49$、$z=1.25$，公式自检通过。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>习题 2：哪一组奇异</h3>
+                        <p>三组位形：(a) $q=(0,0,0)$；(b) $q=(0.4,0.2,-\pi/2)$；(c) $q=(0.4,0.2,0)$ 且 $q_5=0$。哪组位置雅可比奇异？哪组只是姿态奇异？</p>
+                        <div class="answer-section">
+                            <p>(a) $q_3=0$ 时肘弯 $90^\circ$，两杆不共线，位置雅可比不奇异；但 $q_5=0$ 使 <code>j4</code> 与 <code>j6</code> 轴平行，姿态雅可比降秩。属于“姿态奇异”。</p>
+                            <p>(b) $q_3=-\pi/2$ 时上臂与前臂共线，$\partial p/\partial q_2$ 与 $\partial p/\partial q_3$ 都垂直于臂杆、彼此平行，位置雅可比秩降到 2；这是<strong>伸直奇异</strong>。</p>
+                            <p>(c) $q_3=0$ 不奇异；$q_5=0$ 只影响姿态。和三组对照，只有 (b) 是位置奇异。</p>
+                            <p>判据：先看两杆是否共线（$q_3=\pm\pi/2$），再看腕部两轴是否平行（$q_5=0$）。不要把“零位 $q_3=0$”当共线。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>习题 3：桌面目标可达吗</h3>
+                        <p>桌面 $z=0.75$ m。判断目标 $A=(0.70,0,0.75)$、$B=(0.80,0,0.75)$、$C=(0,0,1.80)$ 是否可达。用 $r=\sqrt{x^2+y^2}$ 与本章的三个数字。</p>
+                        <div class="answer-section">
+                            <p>① $A$：$r=0.70\ \text{m}\le0.774\ \text{m}$，$z=0.75\in[0.41,1.74]$，<strong>可达</strong>（还需检查姿态与关节限位）。</p>
+                            <p>② $B$：$r=0.80\ \text{m}&gt;0.774\ \text{m}$，桌面附近够不到；虽然 $0.80$ 只比全空间最大半径 $0.790$ 大一点，那个 $0.790$ 出现在肩部附近，不是桌面附近。<strong>不可达</strong>。</p>
+                            <p>③ $C$：$r=0$，但 $z=1.80\ \text{m}&gt;1.74\ \text{m}$，超过最高点，<strong>不可达</strong>。</p>
+                            <p>④ 从零位末端 $z=1.25$ 下到桌面 $0.75$，高度差 $0.50\ \text{m}$；这是抓取前要下降的距离，不是水平半径。</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>自测题（2/2）：两个概念判断</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>习题 4：关节正弦，末端为什么不是</h3>
+                        <p>本章的关节轨迹每个关节都是单一正弦。解释末端 $x_r$、$z$ 为什么会出现新频率；如果希望末端走直线，关节轨迹应该是什么样？</p>
+                        <div class="answer-section">
+                            <p>① 正运动学含 $\sin q_2$、$\cos(q_2+q_3)$ 这类非线性项；把 $q_2(t)$、$q_3(t)$ 的正弦代入后，两个正弦的乘积用积化和差展开，会得到<strong>和频与差频</strong>，再加上常数项。所以末端不是单频正弦。</p>
+                            <p>② 线性系统才保持“输入正弦、输出同频正弦”；FK 是 $q\mapsto p$ 的非线性映射，不满足叠加原理（输入相加，输出也相加）。</p>
+                            <p>③ 若末端要走直线，先在任务空间把直线采样成 $p_0,p_1,\ldots$，再逐点做 IK 得到 $q_k$；$q(t)$ 通常既不是直线也不是正弦，还可能有多解与限位。具体解法机械臂第 4 章会展开。</p>
+                            <p>④ 一句话：<strong>关节空间的“匀速”与任务空间的“直线”是两个不同的约束</strong>，雅可比就是把两者联系起来的局部线性表。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>习题 5：500 Hz 与 30 Hz 怎么对齐</h3>
+                        <p>你用 500 Hz 记录了 4 s 的关节与末端数据，同时用 30 Hz 相机拍了视频。直接把 CSV 按行号画成动画会发生什么？如何检查丢帧？如何让两者时间对齐？</p>
+                        <div class="answer-section">
+                            <p>① 500 Hz 的记录按 30 fps 播放，会慢约 $500/30\approx16.7$ 倍；因为一帧相机画面对应约 16.7 个仿真步。</p>
+                            <p>② 检查行数（2000）与 <code>np.diff(t)</code> 是否恒为 0.002；出现 0.004 就是丢了一帧。也可以看末行是否为 3.998 s。</p>
+                            <p>③ 对齐时以时间戳为准：把相机帧的时间戳与 CSV 的 <code>t</code> 做最近邻或线性插值，不要用“第几帧对第几行”。若必须降采样（降低采样率），每 16–17 行取一帧，并保留原始 <code>t</code>。</p>
+                            <p>④ 相机 30 Hz 看不见接触冲击，动力学结论要用 500 Hz 的记录；相机只用于看“大体动作对不对”。</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

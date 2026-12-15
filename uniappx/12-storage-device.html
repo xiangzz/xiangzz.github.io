@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>存储、文件与设备能力 · uni-app x 跨平台 App 开发</title>
+    <link rel="icon" href="./icons/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="./css/theme.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <span class="eyebrow">CHAPTER 12 · STORAGE &amp; DEVICE</span>
+            <h1>存储、文件与设备能力</h1>
+            <p>Storage · FileSystemManager · 相册扫码定位 · 权限与离线缓存</p>
+            <strong>让 App 记住数据，也用好手机本身</strong>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>先选对存储介质</h2>
+                <table>
+                    <thead><tr><th>需求</th><th>方案</th><th>特点</th></tr></thead>
+                    <tbody>
+                        <tr><td>登录态、设置、少量标记</td><td><code>uni.setStorageSync</code></td><td>键值对，简单直接</td></tr>
+                        <tr><td>接口列表缓存、草稿</td><td>Storage + JSON 字符串</td><td>需要自己处理 TTL 与版本</td></tr>
+                        <tr><td>图片、音频、导出文件</td><td><code>FileSystemManager</code></td><td>按路径读写，适合二进制与大文件</td></tr>
+                        <tr><td>大量结构化查询</td><td>SQLite / uniCloud 数据库</td><td>需要索引、事务、复杂查询时使用</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">不要把图片 Base64 塞进 Storage。Storage 适合“小、少、简单”，不是文件柜。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂存储分层</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/storage-layers.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/storage-layers.svg" alt="内存、本地存储、文件与云端四种存储介质的速度、容量和生命周期"></a>
+                    <figcaption>内存、本地存储、文件、云端的取舍</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>从上到下：速度变慢、容量变大、生命周期变长。</li><li>小配置放内存，键值放 Storage，大内容放文件，跨设备放云端。</li></ul></div>
+                <p class="callout">按数据大小、生命周期、是否跨设备来选择。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>Storage 的四个关键事实</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>各端上限不同</h4>
+                        <ul>
+                            <li>Web：localStorage，约 5MB，可能被清理</li>
+                            <li>App：原生 SQLite，持久化，容量更充裕</li>
+                            <li>小程序：单 key 与总量都有上限</li>
+                        </ul>
+                    </div>
+                    <div class="card accent">
+                        <h4>同步读取的坑</h4>
+                        <p><code>getStorageSync</code> 读不存在的 key 返回<strong>空字符串</strong>，不是 null。</p>
+                        <p>需要区分“空字符串”和“不存在”时，用异步 <code>uni.getStorage</code>（不存在会走 fail）。</p>
+                    </div>
+                </div>
+                <p class="callout">保留前缀 <code>uni-</code>、<code>uni_</code>、<code>dcloud-</code>、<code>dcloud_</code> 不要占用；自己的 key 加业务前缀，例如 <code>app:token</code>。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>带类型的 Storage 封装</h2>
+                <pre><code class="language-typescript">// utils/cache.uts
+export function writeCache&lt;T&gt;(key : string, value : T) : void {
+  uni.setStorageSync(key, JSON.stringify(value))
+}
+
+export function readCache&lt;T&gt;(key : string) : T | null {
+  const raw = uni.getStorageSync(key)
+  if (raw == '') return null          // 同步读取不存在时返回空字符串
+  try {
+    return JSON.parse&lt;T&gt;(raw as string)
+  } catch (e) {
+    return null
+  }
+}
+
+export function removeCache(key : string) : void {
+  uni.removeStorageSync(key)
+}</code></pre>
+                <p class="warning">直接存 <code>type</code> 对象，读出来会变成 <code>UTSJSONObject</code>；统一“写入前 stringify、读取后 parse&lt;T&gt;”，类型最稳。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>文件系统：先看平台支持</h2>
+                <table>
+                    <thead><tr><th>能力</th><th>App</th><th>小程序</th><th>Web</th></tr></thead>
+                    <tbody>
+                        <tr><td><code>uni.getFileSystemManager()</code></td><td>支持</td><td>支持</td><td>不支持</td></tr>
+                        <tr><td>读写应用沙盒文件</td><td>支持</td><td>支持</td><td>需用浏览器能力</td></tr>
+                        <tr><td>相册、扫码、定位</td><td>支持</td><td>支持</td><td>部分支持</td></tr>
+                    </tbody>
+                </table>
+                <pre><code class="language-typescript">const fs = uni.getFileSystemManager()
+
+const userPath = uni.env.USER_DATA_PATH + '/notes.json'
+const cachePath = uni.env.CACHE_PATH + '/feed.json'
+
+console.log(userPath, cachePath)</code></pre>
+                <p class="callout"><code>USER_DATA_PATH</code> 用于需要长期保留的用户数据；<code>CACHE_PATH</code> 可能被系统清理，适合临时缓存。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>写文件与读文件</h2>
+                <pre><code class="language-typescript">type Note = { id : string; text : string }
+
+const fs = uni.getFileSystemManager()
+const filePath = uni.env.USER_DATA_PATH + '/notes.json'
+
+export function saveNotes(notes : Array&lt;Note&gt;) : void {
+  fs.writeFile({
+    filePath: filePath,
+    data: JSON.stringify(notes),
+    encoding: 'utf-8',
+    success: () =&gt; console.log('保存成功'),
+    fail: (err) =&gt; console.log('保存失败', err.errMsg)
+  })
+}
+
+export function loadNotes() : void {
+  fs.readFile({
+    filePath: filePath,
+    encoding: 'utf-8',
+    success: (res) =&gt; {
+      const text = res.data as string
+      const notes = JSON.parse&lt;Array&lt;Note&gt;&gt;(text)
+      console.log(notes.length)
+    },
+    fail: (err) =&gt; {
+      if (err.errCode == 1300002) {
+        console.log('文件还不存在，使用空列表')
+      }
+    }
+  })
+}</code></pre>
+                <p class="warning">iOS 上部分“无返回值同步 API”失败时无法被 <code>try/catch</code> 捕获，正式逻辑优先用异步版本。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>图片：选择、预览、保存</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  const preview = ref('')
+
+  const pick = () =&gt; {
+    uni.chooseImage({
+      count: 1,
+      sizeType: ['compressed'],
+      sourceType: ['album', 'camera'],
+      success: (res) =&gt; {
+        preview.value = res.tempFilePaths[0]
+      }
+    })
+  }
+
+  const previewImage = () =&gt; {
+    uni.previewImage({ urls: [preview.value] })
+  }
+
+  const saveToAlbum = () =&gt; {
+    uni.saveImageToPhotosAlbum({
+      filePath: preview.value,
+      success: () =&gt; uni.showToast({ title: '已保存到相册' }),
+      fail: (err) =&gt; uni.showToast({ title: err.errMsg, icon: 'none' })
+    })
+  }
+&lt;/script&gt;</code></pre>
+                <p class="warning">保存相册需要相册权限；iOS 还需在隐私清单中说明用途。用户拒绝后要给出“去设置开启”的引导。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>扫码与剪贴板</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  const code = ref('')
+
+  const scan = () =&gt; {
+    uni.scanCode({
+      onlyFromCamera: false,
+      scanType: ['qrCode', 'barCode'],
+      success: (res) =&gt; {
+        code.value = res.result
+        uni.setClipboardData({ data: res.result })
+      },
+      fail: (err) =&gt; {
+        console.log('扫码取消或失败', err.errMsg)
+      }
+    })
+  }
+
+  const paste = () =&gt; {
+    uni.getClipboardData({
+      success: (res) =&gt; { code.value = res.data }
+    })
+  }
+&lt;/script&gt;</code></pre>
+                <p>扫码属于相机隐私能力，首次调用会触发系统授权；用户取消扫码通常也会进入 <code>fail</code>，不要一律提示“失败”。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>定位：坐标系先说清楚</h2>
+                <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  const latitude = ref(0)
+  const longitude = ref(0)
+
+  const locate = () =&gt; {
+    uni.getLocation({
+      type: 'wgs84',
+      isHighAccuracy: true,
+      success: (res) =&gt; {
+        latitude.value = res.latitude
+        longitude.value = res.longitude
+      },
+      fail: (err) =&gt; {
+        if (err.errCode == 1505003) {
+          uni.showToast({ title: '请打开系统定位', icon: 'none' })
+        } else if (err.errCode == 1505004) {
+          uni.showToast({ title: '未授予定位权限', icon: 'none' })
+        }
+      }
+    })
+  }
+&lt;/script&gt;</code></pre>
+                <ul>
+                    <li><code>wgs84</code> 是 GPS 国际坐标；中国地图厂商通常使用 <code>gcj02</code>。</li>
+                    <li>直接把 wgs84 标在高德 / 腾讯地图上会产生偏移，需要转换或使用对应 provider。</li>
+                    <li>高精度定位、后台定位在 iOS / HarmonyOS 上需要额外权限与配置。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>权限处理的标准动作</h2>
+                <div class="steps">
+                    <div><strong>声明</strong>：在 <code>manifest.json</code> 中配置需要的系统权限与用途描述。</div>
+                    <div><strong>解释</strong>：调用前用一句话告诉用户“为什么需要”，不要一进页面就弹窗。</div>
+                    <div><strong>申请</strong>：调用 API 触发系统授权；用户拒绝不是异常，是正常分支。</div>
+                    <div><strong>降级</strong>：拒绝后提供手动输入、跳过、只读等替代路径。</div>
+                    <div><strong>引导</strong>：确需权限时，引导用户去系统设置开启。</div>
+                </div>
+                <pre><code class="language-typescript">const setting = uni.getAppAuthorizeSetting()
+console.log(setting.albumAuthorized, setting.locationAuthorized)</code></pre>
+                <p class="conclusion">权限设计的底线：<strong>没有权限，App 也要能用</strong>，只是相关功能不可用。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂权限流程</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/permission-flow.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/permission-flow.svg" alt="从功能入口到检查权限、申请权限、允许或拒绝后的设置与降级流程"></a>
+                    <figcaption>检查 → 申请 → 允许 / 拒绝 → 设置或降级</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>菱形是判断节点：先检查是否已授权，再决定是否申请。</li><li>拒绝后不是结束：解释用途、给设置入口、准备降级方案。</li></ul></div>
+                <p class="warning">被拒绝不是终点：解释用途，给出设置入口和降级方案。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>离线缓存：先快后新</h2>
+                <pre><code class="language-typescript">type CacheEntry&lt;T&gt; = {
+  savedAt : number;
+  value : T
+}
+
+const TTL : number = 5 * 60 * 1000
+
+function readFresh&lt;T&gt;(key : string) : T | null {
+  const entry = readCache&lt;CacheEntry&lt;T&gt;&gt;(key)
+  if (entry == null) return null
+  if (Date.now() - entry.savedAt &gt; TTL) return null
+  return entry.value
+}
+
+const loadFeed = async () : Promise&lt;void&gt; =&gt; {
+  const cached = readFresh&lt;Array&lt;Post&gt;&gt;('feed')
+  if (cached != null) list.value = cached
+
+  try {
+    const fresh = await fetchPosts(1, 20)
+    list.value = fresh.items
+    writeCache('feed', { savedAt: Date.now(), value: fresh.items } as CacheEntry&lt;Array&lt;Post&gt;&gt;)
+  } catch (e) {
+    if (cached == null) state.value = 'error'
+  }
+}</code></pre>
+                <p class="callout">缓存策略要写清楚：多久算过期、失败时用旧数据还是报错、退出登录是否清空。模糊的缓存比没有缓存更难排查。</p>
+            </div>
+        </section>
+
+                <section class="slide">
+            <div class="slide-content">
+                <h2>完整案例：收藏缓存与定位权限</h2>
+                <p class="callout"><strong>目标</strong> 收藏列表断网可用；定位被拒绝时给出解释和设置入口，而不是静默失败。</p>
+                <pre class="workshop"><code class="language-typescript">// utils/favorites.uts
+const KEY = 'app:favorites'
+
+export function readFavorites() : Array&lt;Activity&gt; {
+  const raw = uni.getStorageSync(KEY) as string
+  if (raw == '') return []
+  return JSON.parse&lt;Array&lt;Activity&gt;&gt;(raw)
+}
+
+export function writeFavorites(list : Array&lt;Activity&gt;) : void {
+  uni.setStorageSync(KEY, JSON.stringify(list))
+}
+
+// 定位
+export function locate() : void {
+  uni.getLocation({
+    type: 'gcj02',
+    success: (res) =&gt; {
+      console.log('坐标', res.latitude, res.longitude)
+    },
+    fail: () =&gt; {
+      uni.showModal({
+        title: '需要定位权限',
+        content: '开启后才能显示附近活动',
+        confirmText: '去设置',
+        success: (r) =&gt; {
+          if (r.confirm) uni.openAppAuthorizeSetting()
+        }
+      })
+    }
+  })
+}</code></pre>
+                <p class="warning"><strong>验收</strong> 收藏后杀掉 App 再打开仍在；定位拒绝时出现说明弹窗，点“去设置”能进入系统权限页。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>常见报错与修复</h2>
+                <table>
+                    <thead><tr><th>现象 / 报错</th><th>原因</th><th>修复</th></tr></thead>
+                    <tbody><tr><td><code>缓存读出来类型丢了</code></td><td>Storage 只存字符串</td><td>写入 JSON.stringify，读出 JSON.parse&lt;T&gt;</td></tr><tr><td><code>单 key 存太大导致卡顿</code></td><td>同步 API 阻塞逻辑层</td><td>大数据拆文件或改异步</td></tr><tr><td><code>getLocation 直接失败</code></td><td>没有权限或未声明</td><td>先检查权限，再申请，失败给设置入口</td></tr><tr><td><code>文件路径在真机不存在</code></td><td>硬编码了本地路径</td><td>用 API 获取临时/缓存目录</td></tr><tr><td><code>权限被拒后功能不可用</code></td><td>没有降级方案</td><td>提供手动选择城市或稍后重试</td></tr></tbody>
+                </table>
+                <p class="callout">先定位第一条错误和对应文件，不要从最后一行开始猜。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测：存储与权限</h2>
+                <div class="qa"><details><summary>1. 内存、Storage、文件、云端怎么选？</summary><p>内存最快但不持久；Storage 适合小量键值；文件适合大内容；云端适合跨设备。</p></details><details><summary>2. 权限申请的完整流程？</summary><p>检查状态 → 申请 → 允许则使用 → 拒绝则解释并给设置入口 → 仍拒绝则降级。</p></details><details><summary>3. 为什么 Storage 要封装类型？</summary><p>避免业务代码到处 JSON.parse 和类型断言，读写入口统一。</p></details></div>
+                <p class="warning">先自己回答，再展开对照。答不出来就回到对应小节重看。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>常见坑与检查表</h2>
+                <table>
+                    <thead><tr><th>现象</th><th>原因</th><th>修正</th></tr></thead>
+                    <tbody>
+                        <tr><td>Web 端文件 API 报错</td><td>Web 不支持文件管理器</td><td>条件编译或改用浏览器下载</td></tr>
+                        <tr><td>读取缓存类型全丢</td><td>直接存对象，读出是 UTSJSONObject</td><td>JSON 字符串 + <code>parse&lt;T&gt;</code></td></tr>
+                        <tr><td>缓存永远不更新</td><td>只读缓存，未写回新数据</td><td>请求成功后刷新缓存与时间戳</td></tr>
+                        <tr><td>保存图片失败</td><td>相册权限被拒</td><td>检查权限并引导设置</td></tr>
+                        <tr><td>定位偏移几百米</td><td>坐标系用错</td><td>地图展示用 gcj02 或做坐标转换</td></tr>
+                        <tr><td>iOS 同步文件 API 无异常</td><td>失败无法被捕获</td><td>使用异步 API 并处理 fail</td></tr>
+                    </tbody>
+                </table>
+                <p class="callout">练习：为资讯 App 增加“离线阅读”能力：列表缓存 5 分钟、详情永久缓存、无网络时展示缓存并标注“离线内容”。</p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="uni-app x 跨平台 App 开发教程"></script>
+</body>
+</html>

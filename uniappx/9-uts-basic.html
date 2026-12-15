@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>UTS 语言基础 · uni-app x 跨平台 App 开发</title>
+    <link rel="icon" href="./icons/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="./css/theme.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <span class="eyebrow">CHAPTER 09 · UTS BASIC</span>
+            <h1>UTS 语言基础</h1>
+            <p>强类型 · 跨端编译 · 非空安全 · 与 TS 的关键差异</p>
+            <strong>写一次，编译到 Kotlin / Swift / ArkTS / JS</strong>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>UTS 是什么</h2>
+                <p>UTS（uni type script）是 uni-app x 的跨平台强类型语言，语法接近 TypeScript，但会被编译成各平台的原生语言。</p>
+                <table>
+                    <thead><tr><th>运行位置</th><th>Web / 小程序</th><th>Android</th><th>iOS</th><th>HarmonyOS</th></tr></thead>
+                    <tbody>
+                        <tr><td>UTS 插件（utssdk）</td><td>JS</td><td>Kotlin</td><td>Swift</td><td>ArkTS</td></tr>
+                        <tr><td>页面脚本 · VDOM 模式</td><td>JS</td><td>Kotlin</td><td>JS</td><td>JS / ArkTS</td></tr>
+                        <tr><td>页面脚本 · 蒸汽模式</td><td>JS</td><td>JS</td><td>JS</td><td>JS</td></tr>
+                    </tbody>
+                </table>
+                <p class="callout">如果只写蒸汽模式页面、不开发原生插件，脚本约束会放宽；但<strong>类型思维、非空检查、跨端 API 差异</strong>仍然是必修课。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>变量与类型标注</h2>
+                <pre><code class="language-typescript">let count : number = 0        // 可重新赋值
+const appName : string = '校园助手'  // 只能赋值一次
+
+let tags : Array&lt;string&gt; = ['java', 'uts']
+let user : User | null = null
+
+count = count + 1
+// appName = 'x'  // 编译错误：常量不可重新赋值</code></pre>
+                <ul>
+                    <li>基础类型小写：<code>boolean</code>、<code>number</code>、<code>string</code>、<code>any</code>、<code>null</code>。</li>
+                    <li>对象类型首字母大写：<code>Array</code>、<code>Map</code>、<code>Set</code>、<code>Date</code>、<code>UTSJSONObject</code>。</li>
+                    <li>统一使用 <code>let</code> / <code>const</code>，不要用 <code>var</code>：它在 Kotlin 与 JS 下语义不一致。</li>
+                </ul>
+                <p class="warning">UTS 是强类型语言，变量、参数、返回值都应有明确类型；<code>any</code> 也不能随便当万能类型用。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>类型推导：字符串放心，数字数组要小心</h2>
+                <pre><code class="language-typescript">let s = 'hello'        // 推导为 string，没问题
+let b = true           // 推导为 boolean，没问题
+
+// 数字与数组：建议显式标注
+let n : number = 1
+let ratio : number = 1 / 10   // 纯字面量除法，结果为 number（0.1）
+
+let ids : Array&lt;number&gt; = [1, 2, 3]
+let names : Array&lt;string&gt; = ['张三', '李四']</code></pre>
+                <ul>
+                    <li>HBuilderX 3.9+ 统一了字面量推导，纯数字字面量除法结果固定为 <code>number</code>。</li>
+                    <li>但跨平台项目仍推荐对<strong>数字、数组、对象</strong>显式声明类型，避免版本差异与团队误读。</li>
+                    <li>调用原生 API 时，常会遇到 <code>Int</code>、<code>Float</code> 等平台专有类型，需要 <code>toInt()</code> / <code>Number.from()</code> 转换。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>没有 undefined，只有 null</h2>
+                <pre><code class="language-typescript">// 错误：UTS 不支持 undefined
+// let name : string | undefined = undefined
+
+// 正确：用 null 表示空，并必须初始化
+let name : string | null = null
+if (name == null) {
+  console.log('还没有名字')
+}
+
+// 可选链与断言
+type User = { nickname : string }
+let user : User | null = null
+console.log(user?.nickname ?? '游客')
+
+// 确定非空时可用 ! 断言，但要确保运行时真的不为空
+// console.log(user!.nickname)</code></pre>
+                <p class="warning"><code>any</code> 在 Kotlin / Swift 下是非空类型，<code>null</code> 不能赋给它；需要可空时写 <code>any | null</code>。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>条件必须是布尔值</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>JS / TS 的写法（UTS 不合法）</h4>
+                        <pre><code class="language-typescript">if (list.length) { }
+if (name) { }
+const value = input || 'default'
+while (obj) { }</code></pre>
+                    </div>
+                    <div class="card accent">
+                        <h4>UTS 写法</h4>
+                        <pre><code class="language-typescript">if (list.length &gt; 0) { }
+if (name != null &amp;&amp; name != '') { }
+const value = input != null ? input : 'default'
+while (obj != null) { }</code></pre>
+                    </div>
+                </div>
+                <p class="conclusion">UTS 没有 truthy / falsy 隐式转换。把“有值”翻译成<strong>明确的比较表达式</strong>，代码也更不容易出错。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>对象类型：用 type，不要用 interface 接字面量</h2>
+                <pre><code class="language-typescript">type Post = {
+  id : string;
+  title : string;
+  views : number;
+  tags : Array&lt;string&gt;
+}
+
+const post : Post = {
+  id: '1001',
+  title: 'uni-app x 入门',
+  views: 128,
+  tags: ['uts', 'vue']
+}
+
+// 只写对象字面量且不标注，会推导为 UTSJSONObject
+const raw = { name: '张三', age: 18 }
+const name = raw['name'] as string
+const age = raw['age'] as number</code></pre>
+                <ul>
+                    <li>对象字面量只能赋给 <code>type</code> 定义的对象类型，<strong>不能赋给 interface</strong>。</li>
+                    <li>没有标注的对象字面量是 <code>UTSJSONObject</code>，取值需要下标 + <code>as</code> 转类型。</li>
+                    <li>UTS 使用名义类型系统：结构相同但名字不同，也不能互相赋值。</li>
+                </ul>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂 UTS 类型地图</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/uts-types.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/uts-types.svg" alt="UTS 的基础类型、type、interface、可空类型与 UTSJSONObject"></a>
+                    <figcaption>基础类型、type、interface、可空与 UTSJSONObject</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>五种类型覆盖基础值、业务模型、接口契约、可空和动态 JSON。</li><li>空值统一用 null；UTSJSONObject 只做过渡，业务层要转成明确类型。</li></ul></div>
+                <p class="warning">没有 undefined；空值统一用 null，访问前先判空。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>函数：参数与返回值都要标</h2>
+                <pre><code class="language-typescript">function scoreLevel(score : number) : string {
+  if (score &gt;= 90) return '优秀'
+  if (score &gt;= 60) return '及格'
+  return '不及格'
+}
+
+// 无返回值写 void
+function logScore(score : number) : void {
+  console.log('分数：', score)
+}
+
+// 箭头函数
+const double = (n : number) : number =&gt; n * 2
+
+// 回调参数由 API 定义自动推导，复杂场景建议显式标注
+const onTap = (e : UniTouchEvent) : void =&gt; {
+  console.log(e.touches.length)
+}</code></pre>
+                <p class="warning">UTS 不支持声明提升：变量和函数都要<strong>先定义、后使用</strong>，不要依赖 JS 的 hoisting。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>异步函数</h2>
+                <pre><code class="language-typescript">async function fetchPost(id : string) : Promise&lt;Post | null&gt; {
+  try {
+    const res = await uni.request({
+      url: 'https://api.example.com/posts/' + id
+    })
+    if (res.statusCode != 200) return null
+    return JSON.parse&lt;Post&gt;(res.data as string)
+  } catch (e) {
+    console.log('请求异常', e)
+    return null
+  }
+}
+
+const load = async () : Promise&lt;void&gt; =&gt; {
+  const post = await fetchPost('1001')
+  if (post != null) {
+    console.log(post.title)
+  }
+}</code></pre>
+                <p class="callout">异步函数返回 <code>Promise&lt;T&gt;</code>，失败用 <code>try/catch</code> 兜住；不要把 <code>await</code> 写在 <code>onBackPress</code> 这类必须同步返回的生命周期里。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>数组、字符串与集合</h2>
+                <pre><code class="language-typescript">const nums : Array&lt;number&gt; = [3, 1, 2]
+
+const doubled = nums.map((n : number) : number =&gt; n * 2)
+const evens = nums.filter((n : number) : boolean =&gt; n % 2 == 0)
+const total = nums.reduce((sum : number, n : number) : number =&gt; sum + n, 0)
+nums.sort((a : number, b : number) : number =&gt; a - b)
+
+const title = '  uni-app x  '
+console.log(title.trim().toUpperCase())
+console.log(title.includes('app'))
+
+const map = new Map&lt;string, number&gt;()
+map.set('apple', 3)
+console.log(map.get('apple') ?? 0)
+
+const set = new Set&lt;string&gt;()
+set.add('uts')
+console.log(set.has('uts'))</code></pre>
+                <p>集合与数组的方法大多与 JS 一致，但回调参数、返回值要写类型；链式调用过长时拆成中间变量，既好读也好排查。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>运算符、循环与异常</h2>
+                <p>UTS 的语法接近 TypeScript，但条件必须是布尔值，异常也要显式处理。</p>
+                <pre class="workshop"><code class="language-typescript">const scores : Array&lt;number&gt; = [88, 92, 59]
+let total = 0
+for (const score of scores) {
+  total = total + score
+}
+
+let passed = 0
+for (let i = 0; i &lt; scores.length; i++) {
+  if (scores[i] &gt;= 60) passed = passed + 1
+}
+
+const average = total / scores.length
+console.log('平均分', average, '及格人数', passed)
+
+function parseScore(raw : string) : number {
+  if (raw == '') throw new Error('分数不能为空')
+  return parseInt(raw)
+}
+
+try {
+  console.log(parseScore('88'))
+} catch (e) {
+  console.log('捕获异常', e.message)
+}</code></pre>
+                <ul>
+                    <li><code>for...of</code> 适合数组；<code>for (let i...)</code> 适合需要索引的场景。</li>
+                    <li>不要写 <code>if (score)</code>，要写成明确的比较表达式。</li>
+                    <li><code>throw</code> 抛出后，调用方要用 <code>try/catch</code> 兜住。</li>
+                </ul>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>模块化：import / export</h2>
+                <div class="file-tree"><span class="dir">utils/</span>
+├─ <span class="file">format.uts</span>
+└─ <span class="file">request.uts</span></div>
+                <pre><code class="language-typescript">// utils/format.uts
+export function formatViews(n : number) : string {
+  if (n &gt;= 10000) return (n / 10000).toFixed(1) + 'w'
+  return n.toString()
+}
+
+export const PAGE_SIZE : number = 20
+
+// 页面中
+import { formatViews, PAGE_SIZE } from '@/utils/format.uts'
+console.log(formatViews(12800), PAGE_SIZE)</code></pre>
+                <p class="callout">公共逻辑放 <code>utils/</code>，请求封装放 <code>api/</code>，类型定义放 <code>types/</code>；页面只负责编排，不堆工具函数。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>JSON：解析时把类型带上</h2>
+                <pre><code class="language-typescript">type ApiResponse = {
+  code : number;
+  message : string;
+  data : Array&lt;Post&gt;
+}
+
+const text = '{"code":0,"message":"ok","data":[]}'
+const res = JSON.parse&lt;ApiResponse&gt;(text)
+
+if (res.code == 0) {
+  console.log(res.data.length)
+}
+
+const body = JSON.stringify(res)
+console.log(body)</code></pre>
+                <ul>
+                    <li><code>JSON.parse&lt;T&gt;</code> 返回明确类型，后续访问字段有提示、有校验。</li>
+                    <li>不传泛型时返回 <code>UTSJSONObject</code>，字段访问需要下标与 <code>as</code>。</li>
+                    <li>接口字段可能缺失时，把对应字段声明为可空，并在使用前判空。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>UTS 与 TS 的五个关键差异</h2>
+                <table>
+                    <thead><tr><th>主题</th><th>TypeScript</th><th>UTS</th></tr></thead>
+                    <tbody>
+                        <tr><td>空值</td><td><code>undefined</code> / <code>null</code></td><td>只有 <code>null</code></td></tr>
+                        <tr><td>条件判断</td><td>允许 truthy / falsy</td><td>必须是 <code>boolean</code></td></tr>
+                        <tr><td>类型系统</td><td>结构化类型</td><td>名义类型，需显式继承 / 实现</td></tr>
+                        <tr><td>对象字面量</td><td>自动推导结构</td><td>默认 <code>UTSJSONObject</code>，推荐 <code>type</code></td></tr>
+                        <tr><td>声明提升</td><td>函数、var 可提升</td><td>必须先声明后使用</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion">把 UTS 当成“更严格的 TS + Kotlin/Swift 的运行时规则”，而不是“能跑在原生上的 JS”。</p>
+            </div>
+        </section>
+
+                <section class="slide">
+            <div class="slide-content">
+                <h2>完整案例：活动模型与 JSON 解析</h2>
+                <p class="callout"><strong>目标</strong> 定义 Activity 类型，解析一段 JSON，过滤可报名活动并统计名额；空值全部用 null 处理。</p>
+                <pre class="workshop"><code class="language-typescript">type Activity = {
+  id : string
+  title : string
+  capacity : number
+  enrolled : number
+  closedAt : string | null
+}
+
+const raw = `[
+  { "id": "1", "title": "歌手大赛", "capacity": 100, "enrolled": 80, "closedAt": null },
+  { "id": "2", "title": "社团招新", "capacity": 50, "enrolled": 50, "closedAt": "2026-11-01" }
+]`
+
+const list = JSON.parse&lt;Array&lt;Activity&gt;&gt;(raw)
+const open = list.filter((item : Activity) : boolean =&gt;
+  item.closedAt == null &amp;&amp; item.enrolled &lt; item.capacity
+)
+const totalLeft = open.reduce((sum : number, item : Activity) : number =&gt;
+  sum + (item.capacity - item.enrolled), 0
+)
+
+console.log('可报名', open.length, '剩余名额', totalLeft)
+const first : Activity | null = open.length &gt; 0 ? open[0] : null
+if (first != null) {
+  console.log(first.title)
+}</code></pre>
+                <p class="warning"><strong>验收</strong> 控制台输出“可报名 1 剩余名额 20”；已满或已结束的活动被过滤；first 判空后才访问 title。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>常见报错与修复</h2>
+                <table>
+                    <thead><tr><th>现象 / 报错</th><th>原因</th><th>修复</th></tr></thead>
+                    <tbody><tr><td><code>Type undefined is not assignable</code></td><td>UTS 没有 undefined</td><td>用 null，并显式初始化</td></tr><tr><td><code>if (name) 编译失败</code></td><td>条件必须是布尔值</td><td>写 name != null &amp;&amp; name != ""</td></tr><tr><td><code>对象字面量不能赋给 interface</code></td><td>interface 不接字面量</td><td>改用 type 定义对象</td></tr><tr><td><code>JSON.parse 后字段取不到</code></td><td>没有带类型参数</td><td>JSON.parse&lt;Activity&gt;(raw)</td></tr><tr><td><code>any 不能赋 null</code></td><td>Kotlin/Swift 下 any 非空</td><td>需要可空时写 any | null</td></tr></tbody>
+                </table>
+                <p class="callout">先看第一条错误和它指向的文件，不要从最后一行开始猜。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测：UTS 类型</h2>
+                <div class="qa"><details><summary>1. type 和 interface 怎么选？</summary><p>对象数据结构用 type；需要类实现或声明契约时用 interface。</p></details><details><summary>2. UTS 里怎么表示空？</summary><p>统一用 null，访问前判空；没有 undefined。</p></details><details><summary>3. UTSJSONObject 适合什么场景？</summary><p>结构不固定的 JSON；业务代码仍应转成明确类型。</p></details></div>
+                <p class="warning">先自己回答，再展开对照。答不出来的，回到对应小节重看一遍。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>常见编译错误与修正</h2>
+                <table>
+                    <thead><tr><th>报错 / 现象</th><th>原因</th><th>修正</th></tr></thead>
+                    <tbody>
+                        <tr><td>Variable must be initialized</td><td>声明后未赋初值</td><td>声明时赋 <code>null</code> 或默认值</td></tr>
+                        <tr><td>Type 'X' is not assignable to 'Y'</td><td>名义类型不匹配</td><td>使用同一类型，或显式转换</td></tr>
+                        <tr><td>Condition must be boolean</td><td>用了 truthy 判断</td><td>写 <code>!= null</code>、<code>&gt; 0</code></td></tr>
+                        <tr><td>Property does not exist on UTSJSONObject</td><td>对象字面量未标注类型</td><td>定义 <code>type</code> 或下标 + <code>as</code></td></tr>
+                        <tr><td>Cannot access before declaration</td><td>依赖了 hoisting</td><td>调整顺序，先定义后调用</td></tr>
+                    </tbody>
+                </table>
+                <p class="callout">练习：把一段 JS 工具函数改写成 UTS，要求所有参数、返回值、对象结构都有类型，并通过 Web 与 Android 两端编译。</p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="uni-app x 跨平台 App 开发教程"></script>
+</body>
+</html>

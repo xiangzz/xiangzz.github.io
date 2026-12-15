@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S19 · PPO 与 SAC</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+        <section class="slide title-slide active">
+            <h1>S19 · PPO 与 SAC</h1>
+            <p>具身智能（Embodied AI）· 32 讲</p>
+            <strong>机器人界的两个默认算法</strong>
+            <p class="annotation" style="margin-top:18px;font-size:.92em;"><a href="./sessions.html">← 32 讲目录</a>　·　<a href="./s18-rl-basics.html">← S18</a>　·　<a href="./s20-offline-rl.html">S20 →</a></p>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本讲目标与路线</h2>
+                <div style="display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:1 1 380px;">
+                        <p style="margin:0 0 14px 0;color:#4B5563;"><strong>为什么现在学：</strong>机器人界的两个默认算法</p>
+                        <h3>学完你能</h3>
+                        <ul>
+                        <li>写出 PPO clip 目标并解释截断方向</li>
+                        <li>解释 SAC 的最大熵目标</li>
+                        <li>比较样本效率与稳定性</li>
+                        </ul>
+                        <p class="annotation">前置：第 18 讲　·　配套：第 6 章训练脚本</p>
+                    </div>
+                    <div style="flex:1 1 300px;">
+                        <h3>本讲路线</h3>
+                        <ol style="margin:0;padding-left:1.2em;line-height:1.95;color:#4B5563;">
+                            <li>PPO 详解：机器人界的默认算法</li>
+                            <li>SAC：真机小样本的主力</li>
+                            <li>一轮 PPO 的账本：98k 样本、20 次…</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>PPO 详解：机器人界的默认算法</h2>
+                <figure class="concept-figure">
+                <img src="./images/6-ppo-loop.svg" alt="PPO 环形训练回路：上方是 4096 个并行环境，右侧是 rollout 采集，下方是 GAE 优势估计，左侧是 clip 更新，中心卡片写 PPO 裁剪目标与总损失；右栏列出 value clipping、advantage 归一化和 KL 早停三条工程要点。" loading="lazy">
+                <figcaption>
+                <span class="fig-tag">图 6-1</span>
+                回路从并行环境采样开始，经 GAE（广义优势估计，本页式 6-8）估计优势，再对同一批数据做多轮 clip 更新；中心卡片是 PPO 的裁剪目标与总损失，右侧三条工程细节决定它能否稳定收敛。读图时把“N=4096”与“num_steps × num_envs”连起来看（num_steps 为每环境每次 rollout 的步数，典型 24）：一次更新就有近十万样本，样本用完即弃。对应本章结论：PPO 的一阶、并行友好与超参鲁棒性，使它成为机器人 locomotion 的默认算法；代价是样本效率低，必须靠大规模仿真补足。
+                </figcaption>
+                </figure>
+                <p>PPO 是策略梯度方法：直接对策略参数做梯度上升最大化期望回报（完整推导见第 15 页），本页先用结论。</p>
+                <h3>核心公式</h3>
+                <div class="eq-block"><span class="eq-label">式 6-7 · 重要性比与 PPO clip 目标</span>
+                    $$ r_t(\theta)=\frac{\pi_\theta(a_t\mid s_t)}{\pi_{\theta_{\text{old}}}(a_t\mid s_t)} $$
+                    $$ L^{\text{CLIP}}(\theta)=\mathbb{E}_t\Big[\min\Big(r_t(\theta)\hat A_t,\ \operatorname{clip}\big(r_t(\theta),1-\epsilon,1+\epsilon\big)\hat A_t\Big)\Big] $$
+                </div>
+                <p>注意式 6-7 的 $r_t(\theta)$ 是概率比，不是奖励 $r_t$；括号里的 $\theta$ 表示它随参数变化。其中 $\operatorname{clip}(x,a,b)=\min(\max(x,a),b)$，把概率比截到 $[1-\epsilon,1+\epsilon]$；$\epsilon\in(0,1)$ 是裁剪幅度。clip 的梯度语义值得逐项读：当 $\hat A_t>0$ 时目标取 $\min(r_t,1+\epsilon)\hat A_t$，一旦 $r_t>1+\epsilon$，该项对 $\theta$ 的梯度为 0，策略不再被奖励“继续提高这个动作的概率”；当 $\hat A_t<0$ 时目标取 $\min(r_t,1-\epsilon)\hat A_t$，一旦 $r_t<1-\epsilon$，梯度同样为 0。<strong>clip 只阻止“继续朝同方向走”，并不阻止回撤</strong>，所以它不是硬约束；$\epsilon=0.2$ 只是把单次更新的概率比软限制在 $[0.8,1.2]$。真正越界时，靠 KL 早停或自适应学习率兜底。</p>
+                <p><strong>代入一组数（$\epsilon=0.2$）</strong>：$\hat A_t=+2,\ r_t=1.3$ → $\min(2.6,\ 1.2\times2=2.4)=2.4$，被裁，梯度为 0，继续增大 $r$ 不再加分；$\hat A_t=+2,\ r_t=0.7$ → $\min(1.4,\ 0.8\times2=1.6)=1.4$，未裁，梯度鼓励把 $r$ 提到 1；$\hat A_t=-2,\ r_t=0.7$ → $\min(-1.4,\ -1.6)=-1.6$，被裁，不允许再降。一句话：<strong>正优势只裁上界，负优势只裁下界</strong>。</p>
+                <div class="eq-block"><span class="eq-label">式 6-8 · GAE：偏差与方差的旋钮</span>
+                    $$ \hat A_t=\sum_{l\ge0}(\gamma\lambda)^{l}\delta_{t+l},\qquad \delta_t=r_t+\gamma V_\phi(s_{t+1})-V_\phi(s_t) $$
+                </div>
+                <p>$\lambda\in[0,1]$ 是 TD 残差的几何加权系数：它把 $\delta_t,\delta_{t+1},\dots$ 按 $(\gamma\lambda)^{l}$ 加权；$\lambda=1$ 用全部后续残差，$\lambda=0$ 只用一步（展开见第 16 页式 6-31）。</p>
+                <div class="eq-block"><span class="eq-label">式 6-9 · PPO 总损失</span>
+                    $$ L(\theta,\phi)=-L^{\text{CLIP}}(\theta)+c_1L^{\text{VF}}(\phi)-c_2\,\mathbb{E}_t\big[\mathcal{H}\big(\pi_\theta(\cdot\mid s_t)\big)\big] $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 6-10 · value clipping</span>
+                    $$ L^{\text{VF}}=\mathbb{E}_t\max\Big[(V_\phi-y_t)^{2},\ (\tilde V_\phi-y_t)^{2}\Big] $$
+                    $$ \tilde V_\phi=V_{\phi_{\text{old}}}+\operatorname{clip}\big(V_\phi-V_{\phi_{\text{old}}},-\epsilon,\epsilon\big) $$
+                </div>
+                <p>式 6-9 中 $c_1$ 是价值损失权重、$c_2$ 是熵奖励权重，$\mathcal{H}(\pi_\theta(\cdot\mid s))=-\mathbb{E}_{a\sim\pi_\theta}\log\pi_\theta(a\mid s)$ 是策略熵（越大越随机，第 8 页展开其作用）。</p>
+                <ul>
+                    <li><strong>为什么 clip 而不是 KL 惩罚</strong>：KL 散度 $\mathrm{KL}(\pi_{\text{old}}\|\pi_\theta)=\mathbb{E}_{a\sim\pi_{\text{old}}}[\log\pi_{\text{old}}-\log\pi_\theta]$ 衡量新旧策略的分布差异；TRPO 的 KL 约束要算二阶信息（Fisher 向量积 + 共轭梯度 + 线搜索），贵且难塞进 4096 环境的 GPU 流水；clip 用一阶 SGD 就得到“策略单步别更新太远”的类似效果，实现 20 行、并行友好。</li>
+                    <li><strong>GAE 的 $\lambda$ 是偏差–方差旋钮</strong>：$\lambda=1$ 退化为蒙特卡洛回报（用整条轨迹的实际回报估计，无偏、高方差）；$\lambda=0$ 退化为单步 TD（低方差、受 $V$ 偏差影响）。$\gamma=0.99,\lambda=0.95$ 时有效视界 $1/(1-\gamma\lambda)\approx16.8$ 步，机器人任务几乎默认这组数。</li>
+                    <li><strong>工程细节一个都不能少</strong>：value clipping（限制 $V$ 更新幅度）、entropy bonus（系数 0.001–0.01，防过早收敛）、<strong>每个 mini-batch 内 advantage 归一化</strong>、KL 早停（实测 KL 超过目标 1.5 倍即中止本轮 epoch）。</li>
+                    <li><strong>超参的典型量级</strong>：$\epsilon=0.2$、$c_1=1.0$、$c_2=0.005$、epoch=5、mini-batch=4、初始 lr $=10^{-3}$（按 KL 自适应缩放）、max grad norm $=1.0$。这些数字在 legged_gym、rsl_rl、MuJoCo Playground 里高度一致，说明 PPO 对超参确实不敏感——前提是观测与奖励尺度已经正常。</li>
+                </ul>
+                <pre><code class="language-python"># 精简版 PPO 更新（单个 mini-batch，即把一轮 batch 均分的子批）
+ratio = torch.exp(logp_new - logp_old)                 # π_new / π_old
+surr1 = ratio * adv
+surr2 = torch.clamp(ratio, 1.0 - eps, 1.0 + eps) * adv
+policy_loss = -torch.min(surr1, surr2).mean()          # clip 悲观下界
+
+v_clipped = v_old + torch.clamp(v_new - v_old, -eps, eps)   # value clipping
+value_loss = 0.5 * torch.max((v_new - ret) ** 2,        # ret：价值目标（reward-to-go）
+                             (v_clipped - ret) ** 2).mean()
+
+entropy = dist.entropy().mean()                        # dist：策略分布（对角高斯）
+loss = policy_loss + c1 * value_loss - c2 * entropy
+
+kl = (logp_old - logp_new).mean()
+if kl &gt; target_kl * 1.5:        # KL 早停：本次 epoch 提前结束
+    break
+loss.backward(); nn.utils.clip_grad_norm_(params, max_grad_norm); opt.step()</code></pre>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>SAC：真机小样本的主力</h2>
+                <h3>最大熵目标</h3>
+                <div class="eq-block"><span class="eq-label">式 6-11 · 最大熵 RL 目标</span>
+                    $$ J(\pi)=\mathbb{E}_{\pi}\Big[\sum_{t\ge0}\gamma^{t}\big(r(s_t,a_t)+\alpha\,\mathcal{H}(\pi(\cdot\mid s_t))\big)\Big] $$
+                </div>
+                <p>$\alpha$ 是熵温度（熵项权重）。熵项 $\mathcal{H}(\pi(\cdot\mid s))=-\mathbb{E}_{a\sim\pi}\log\pi(a\mid s)$ 的作用有三层：① 鼓励探索，策略不会塌缩到单点；② 保留多模态，多个等价动作都保留概率；③ 正则化，对超参更鲁棒。对对角高斯，$\mathcal{H}=\tfrac12\sum_i\log(2\pi e\sigma_i^2)$，所以“熵”在实现上就是“别把 $\sigma_i$ 压到 0”。</p>
+                <div class="eq-block"><span class="eq-label">式 6-12 · 软 Bellman 备份</span>
+                    $$ Q_{\text{soft}}^{\pi}(s,a)=r(s,a)+\gamma\,\mathbb{E}_{s'\sim P}\big[V_{\text{soft}}^{\pi}(s')\big] $$
+                    $$ V_{\text{soft}}^{\pi}(s)=\mathbb{E}_{a\sim\pi}\big[Q_{\text{soft}}^{\pi}(s,a)-\alpha\log\pi(a\mid s)\big] $$
+                </div>
+                <p>与标准 Bellman 方程的唯一区别是价值里多了一项 $-\alpha\log\pi$：策略越“意外”，价值越高。把第二式代回第一式就得到软 Q 的备份目标，DQN 式的目标网络（滞后更新的 $Q$ 副本，用来算 bootstrap 目标）与双 Q 取最小都原样保留。注意 $\alpha\to0$ 时 SAC 退化为普通 off-policy actor-critic，$\alpha\to\infty$ 时策略趋向均匀分布。</p>
+                <div class="eq-block"><span class="eq-label">式 6-13 · 熵温度的自动调节</span>
+                    $$ \min_{\alpha>0}\ \mathbb{E}_{a\sim\pi}\big[-\alpha\big(\log\pi(a\mid s)+\bar H\big)\big],\qquad \bar H=-|\mathcal{A}| $$
+                </div>
+                <p>把“目标熵 $\bar H$”作为约束、对 $\alpha$ 做对偶梯度下降：记实际熵 $\mathcal H=\mathbb{E}[-\log\pi]$，式 6-13 的目标即 $\alpha(\mathcal H-\bar H)$，对 $\alpha$ 求梯度得 $\mathcal H-\bar H$；$\mathcal H<\bar H$（熵太低）时梯度为负，梯度下降会<strong>增大</strong> $\alpha$，从而加重熵奖励；反之减小。$\bar H=-|\mathcal{A}|$ 是一个经验设定（12 维动作对应 $-12$），含义是“每个维度保留约 $e$ 的有效宽度”。工程默认 $\alpha$ 初值 0.2、$\alpha$ 的学习率 $3\times10^{-4}$、$\gamma=0.99$、软更新 $\rho=0.005$、batch 256、replay $10^{6}$。</p>
+                <ul>
+                    <li><strong>双 Q 取最小</strong>：$Q_1$、$Q_2$ 两套网络，目标用 $\min(Q_1,Q_2)$，抑制 Q 值高估（TD3 的 clipped double-Q 同款思想）。</li>
+                    <li><strong>软更新</strong>：$\theta_{\text{target}}\leftarrow\rho\theta_{\text{target}}+(1-\rho)\theta$，$\rho\approx0.005$，稳定 bootstrap 目标。</li>
+                    <li><strong>replay buffer</strong>：$10^{6}$ 级容量均匀采样，样本可复用几十次——这就是 off-policy 样本效率的来源。</li>
+                </ul>
+                <h3>为什么真机 RL 必须 off-policy</h3>
+                <table>
+                    <thead>
+                        <tr><th></th><th>仿真（PPO 场景）</th><th>真机（SAC 场景）</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>采样吞吐</td><td>4096 并行 $\times$ 50 Hz $=2.05\times10^{5}$ 步/秒，标称 $7.4\times10^{8}$ 步/小时</td><td>单机器人 20–50 Hz $=7.2\times10^{4}$–$1.8\times10^{5}$ 步/小时</td></tr>
+                        <tr><td>on-policy 后果</td><td>可接受：一次更新的样本用完就扔</td><td>不可接受：每个真机样本成本以“秒 + 机械磨损”计，扔掉等于烧钱</td></tr>
+                    </tbody>
+                </table>
+                <ul>
+                    <li><strong>RLPD</strong>（2023）：replay 中按 1:1 混入<strong>离线演示</strong>与新采真机样本，配合 LayerNorm 与高 UTD 比，在数十分钟真机交互内学会接触任务——“少量真机 + 演示”路线的代表。</li>
+                    <li>真机 RL 先例：Berkeley 机械臂插孔（2019，约 2 小时）、ANYmal 行走残差策略、四旋翼姿态控制（Champion 等，2023–2024）。共同点：<strong>安全层兜底 + off-policy + 任务奖励简单</strong>。</li>
+                </ul>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>一轮 PPO 的账本：98k 样本、20 次梯度、约 1 秒</h2>
+                <div class="eq-block"><span class="eq-label">式 6-33 · 一轮更新实际前向的样本数</span>
+                    $$ N_{\text{opt}}=E\cdot B=5\times98{,}304=491{,}520 $$
+                </div>
+                <div class="eq-block"><span class="eq-label">式 6-34 · 一轮更新的浮点运算量</span>
+                    $$ C\approx6\,N_{\text{opt}}\,P_{\text{param}}\approx1.1\times10^{12}\ \text{FLOP} $$
+                </div>
+                <p>系数 6 来自“前向 2 次乘加 + 反向 4 次乘加”的粗略计数；$P_{\text{param}}\approx3.8\times10^{5}$ 是 48 维输入、512-256-128 的 actor 加同规模 critic 的参数量（约 0.19M + 0.19M）。$1.1$ TFLOP 在 RTX 4090 的 FP32 峰值（约 80 TFLOP/s）上只需 14 ms，按 15% 有效利用率算约 90 ms；实测 0.3–0.5 秒，差额来自 20 次小 batch 的 kernel 启动、Python 调度与梯度同步。也就是说，<strong>PPO 的更新阶段是“访存与调度受限”，不是“算力受限”</strong>。</p>
+                <table>
+                    <thead><tr><th>阶段</th><th>工作量</th><th>实测时间（4090）</th><th>占比</th></tr></thead>
+                    <tbody>
+                        <tr><td>rollout</td><td>4096 环境 $\times$ 24 策略步 = 98,304 transition；每策略步 4 次物理子步</td><td>0.5–0.8 s</td><td>50%–65%</td></tr>
+                        <tr><td>GAE + 奖励</td><td>98,304 条轨迹反向扫 24 步</td><td>10–30 ms</td><td>&lt;3%</td></tr>
+                        <tr><td>前向/反向</td><td>20 次 $\times$ 24,576 样本</td><td>0.3–0.5 s</td><td>30%–40%</td></tr>
+                        <tr><td>通信/日志</td><td>参数广播、TensorBoard 写入</td><td>20–50 ms</td><td>&lt;5%</td></tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">式 6-35 · 更新阶段的时间占比</span>
+                    $$ \rho_{\text{upd}}=\frac{T_{\text{upd}}}{T_{\text{iter}}}\approx\frac{0.4}{1.2}\approx33\% $$
+                </div>
+                <p>把环境数从 1024 加到 8192，会发生什么？总样本固定为 $1.47\times10^{8}$ 时，三种配置的墙钟几乎一样：</p>
+                <table>
+                    <thead><tr><th>$N_{\text{env}}$</th><th>每轮 batch</th><th>rollout</th><th>更新</th><th>单轮</th><th>达到 $1.47\times10^{8}$ 样本</th></tr></thead>
+                    <tbody>
+                        <tr><td>1024</td><td>24,576</td><td>0.15–0.2 s</td><td>0.1–0.15 s</td><td>0.3 s</td><td>约 6000 轮，30 分钟</td></tr>
+                        <tr><td>4096</td><td>98,304</td><td>0.5–0.8 s</td><td>0.3–0.5 s</td><td>1.0–1.3 s</td><td>约 1500 轮，25–33 分钟</td></tr>
+                        <tr><td>8192</td><td>196,608</td><td>1.0–1.5 s</td><td>0.6–1.0 s</td><td>1.8–2.5 s</td><td>约 750 轮，23–31 分钟</td></tr>
+                    </tbody>
+                </table>
+                <p>结论有点反直觉：<strong>墙钟由“总样本量 / 吞吐”决定，不由 $N_{\text{env}}$ 单独决定</strong>；增加环境数买到的是“每轮梯度更准、更新次数更少、单轮并行效率更高”，而不是“同样的迭代次数更快”。若显存允许，4096–8192 是甜区；再往上，物理引擎的同步与显存带宽会把边际收益吃掉。</p>
+                <pre><code class="language-python">for it in range(1500):
+    for t in range(24):                       # 4096 个环境同步推进
+        a, logp, v = policy(obs)              # 12 维动作
+        obs, r, terminated, truncated = env.step(a)
+        buf.add(obs, a, logp, v, r, terminated, truncated)   # buf：本轮 rollout 缓存
+    adv, ret = gae(buf, gamma=0.99, lam=0.95, mask=~terminated)   # adv：优势；ret：价值目标；mask：终止处不 bootstrap
+    adv = (adv - adv.mean()) / (adv.std() + 1e-8)   # 每轮归一化
+    for epoch in range(5):
+        for mb in split(buf, 4):              # 4 个 mini-batch
+            loss = ppo_loss(mb, adv, ret)
+            loss.backward()
+            clip_grad_norm_(params, 1.0)
+            opt.step()</code></pre>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。页码按本课件当前顺序（标题页算第 1 页），式号不变。</p>
+                <table>
+                    <thead><tr><th style="width:6%">✓</th><th>我能否……</th><th>对应页/式</th><th>答不出时怎么办</th></tr></thead>
+                    <tbody>
+                        <tr><td>☐</td><td>写出 MDP 五元组，并把四足速度跟踪任务的状态、动作、终止条件各填一项</td><td>第 4 页 · 式 6-1</td><td>重读该页要素表，遮住右列自己填一遍</td></tr>
+                        <tr><td>☐</td><td>判断一段代码的 TD 目标该不该加 $\gamma V_\phi(s_{t+1})$，并说出 terminated 与 truncated 的区别</td><td>第 4 页 · 式 6-4</td><td>看该页对比表最后两行，自己举一个“时间片用完”的例子</td></tr>
+                        <tr><td>☐</td><td>写出 PPO 的 clip 目标，并解释 $\hat A_t>0$ 与 $\hat A_t&lt;0$ 时各截断哪一侧</td><td>第 7 页 · 式 6-7</td><td>重读 clip 梯度语义那一段，画出 $r$–目标值的折线</td></tr>
+                        <tr><td>☐</td><td>说明 GAE 的 $\lambda$ 如何在偏差与方差之间插值，并算出 $\gamma=0.99,\lambda=0.95$ 的有效视界</td><td>第 7 页 · 式 6-8；第 16 页 · 式 6-32</td><td>手算 $1/(1-0.9405)=16.8$，再想 $\lambda=1$ 与 $\lambda=0$ 两个极端</td></tr>
+                        <tr><td>☐</td><td>按反向递推算 4 步 GAE 的 $\hat A_t$，并说明终止与截断如何改末端条件</td><td>第 16 页算例表</td><td>遮住表最后一列，从 $t=3$ 往前重算一遍</td></tr>
+                        <tr><td>☐</td><td>说出 PPO 与 SAC 在 on/off-policy、样本效率、墙钟上的三点差别，并给出真机选 SAC 的理由</td><td>第 6、8 页</td><td>重读「为什么真机 RL 必须 off-policy」那张表</td></tr>
+                        <tr><td>☐</td><td>用 $N_{\text{env}}\times T_{\text{roll}}$ 算一轮 batch，并解释为什么增加环境数不等于更快</td><td>第 9 页 · 式 6-14/6-15；第 17 页表</td><td>重读第 17 页“墙钟由总样本量 / 吞吐决定”一段</td></tr>
+                        <tr><td>☐</td><td>指出奖励表中哪一项可能被 reward hacking，并写出 potential-based shaping 的形式</td><td>第 10 页 · 式 6-17/6-18</td><td>给每一项写一个“钻空子”的例子，再对照该页 warning</td></tr>
+                        <tr><td>☐</td><td>说出 sim-to-real 高频震荡的三个原因与对应处理</td><td>第 12 页故障表；第 13 页安全层</td><td>按“延迟、观测、PD 增益”三列各写一条</td></tr>
+                        <tr><td>☐</td><td>解释 $n=20$、$\hat p=0.9$ 时 Wilson 区间为什么约 $\pm14$ 个百分点，以及为什么至少要 3 个 seed</td><td>第 14 页 · 式 6-22</td><td>把 $n=20,\hat p=0.9$ 代进公式，核对 $[0.70,0.97]$</td></tr>
+                        <tr><td>☐</td><td>写出策略梯度定理，并说明它为什么必须 on-policy</td><td>第 15 页 · 式 6-27/6-29</td><td>从式 6-25 的轨迹分布出发，自己推一遍 $\log P$ 项为何消失</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，再做下一页的 5 道题；做错 2 道以上，回到清单里对应的两条重读，不要直接翻答案。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>自测题</h2>
+                <p class="annotation">本页覆盖整章；页码指参考讲义对应章节，本讲只覆盖其中一部分。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：为什么 PPO 用 clip 而不是 KL 惩罚来限制策略更新？</h3>
+                        <div class="answer-section">
+                            <p>① TRPO 的 KL 约束需要二阶优化（Fisher 向量积 + 共轭梯度 + 线搜索），实现复杂且难以在 4096 并行环境的 GPU 流水里高效跑；② $\operatorname{clip}(r,1-\epsilon,1+\epsilon)$ 直接截断重要性比，用一阶 SGD 达到“单步更新不过大”的类似效果，20 行代码、天然批量并行；③ 二者都不保证硬约束，实践中 PPO 常再叠加 KL 早停/自适应 lr 作双保险。clip 的梯度只在“继续朝同方向走”时为零，回撤方向仍有梯度，所以它是软约束。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：on-policy 算法（如 PPO）为什么不适合直接在真机上训练？</h3>
+                        <div class="answer-section">
+                            <p>on-policy 每次更新后旧样本即作废（策略已变，重要性采样方差爆炸）。真机单机器人吞吐仅约 $10^{5}$ 步/小时，PPO 需要 $10^{7}$–$10^{9}$ 步，折算数百到上万小时，还不含摔倒复位与硬件损耗。off-policy（SAC/RLPD）用 replay buffer 把每个真机样本复用几十次，样本效率高一到两个数量级，才使“几小时真机学会一个技能”成为可能。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3：四足策略在仿真里走得很稳，上真机立刻高频震荡，列出三个最可能的原因。</h3>
+                        <div class="answer-section">
+                            <p>① 训练时未建模执行器/通信延迟（真机 10–40 ms），闭环相位裕度被吃掉；② 观测不一致：真机 $\dot q$ 由编码器差分噪声大，仿真 $\dot q$ 干净——缺观测噪声随机化；③ 策略频率与下层控制不匹配或 PD 增益不一致（仿真 $K_p$ 与真机电流环整定后的有效增益不同）；④ 动作未限幅/未低通，策略输出了训练分布外的高频指令。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 4：4096 环境、24 步 rollout、5 epoch、4 mini-batch，一轮更新有多少样本被前向传播？约多少 FLOP？</h3>
+                        <div class="answer-section">
+                            <p>一次 rollout 有 $4096\times24=98{,}304$ 条 transition；5 个 epoch 共 $491{,}520$ 次样本前向。按每参数每样本 6 FLOP、参数量 $3.8\times10^{5}$ 估算，约 $6\times4.9152\times10^{5}\times3.8\times10^{5}\approx1.1\times10^{12}$ FLOP，即 1.1 TFLOP。这个量在 RTX 4090 上理论十几毫秒，实测更新阶段 0.3–0.5 秒，瓶颈在调度与访存。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5：同一条 transition，terminated 与 truncated 的 TD 目标差多少？</h3>
+                        <p>某条 transition 的 $r_t=0.40$、$\gamma=0.99$、$V_\phi(s_t)=2.30$、$V_\phi(s_{t+1})=2.50$。① 分别写出 terminated 与 truncated 的 $y_t$，两者差多少？② 若真实是 truncated，而代码按 terminated 算，这一条的 TD 误差 $\delta_t=y_t-V_\phi(s_t)$ 偏大还是偏小、偏多少？③ 这种错误在 episode 边界附近会让价值系统性高估还是低估？</p>
+                        <div class="answer-section">
+                            <p>① 按式 6-4：terminated 时 $d_t=1$，$y_t=r_t=0.40$；truncated 时 $d_t=0$，$y_t=0.40+0.99\times2.50=0.40+2.475=2.875$。两者相差 $2.475$。② 正确（truncated）的 $\delta_t=2.875-2.30=+0.575$；错算成 terminated 时 $\delta_t=0.40-2.30=-1.90$，误差偏小 $2.475$。③ 每个 episode 的时间上限处都少 bootstrap 一次未来回报，价值被系统性低估；策略会学到“在截止前主动结束更划算”，即正文所说的“在截止前故意摔倒”。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning"><strong>奖励权重是超参而非真理</strong>：任何权重表都必须在你自己的机器人上做消融，别把论文数字当配方直接抄。</p>
+                <p class="conclusion"><span class="highlight">RL 给了机器人“会动”的底座；下一章（<a href="7-imitation-learning.html">7 · 模仿学习与扩散策略</a>）解决“会做事”——当奖励写不出来时，向示范学习。</span></p>
+            </div>
+        </section>
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

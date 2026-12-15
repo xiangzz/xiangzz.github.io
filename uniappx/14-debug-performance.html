@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>调试、性能与跨端兼容 · uni-app x 跨平台 App 开发</title>
+    <link rel="icon" href="./icons/logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="./css/theme.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+<section class="slide title-slide active">
+            <span class="eyebrow">CHAPTER 14 · DEBUG &amp; PERFORMANCE</span>
+            <h1>调试、性能与跨端兼容</h1>
+            <p>真机日志 · DevTools · DOM 与长列表 · 动画 · 兼容性表格</p>
+            <strong>先看得见问题，再谈优化</strong>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>建立“可观测”的开发闭环</h2>
+                <table>
+                    <thead><tr><th>场景</th><th>工具</th><th>能看到什么</th><th>关键限制</th></tr></thead>
+                    <tbody>
+                        <tr><td>日常开发</td><td>HBuilderX 控制台 + 真机运行</td><td>console、编译错误、运行异常、热刷新</td><td>调试基座性能不代表正式包</td></tr>
+                        <tr><td>界面 / 网络 / 存储</td><td>uni-app x DevTools</td><td>节点树、组件 props、请求、Storage</td><td>仅 App 蒸汽模式，5.25+</td></tr>
+                        <tr><td>原生视图层级</td><td>Android Studio Layout Inspector</td><td>UniView / UniTextView 的真实布局</td><td>需标准或自定义基座</td></tr>
+                        <tr><td>UTS 插件</td><td>Logcat / Xcode / DevEco 日志</td><td>Kotlin、Swift、ArkTS 原生日志</td><td>与页面日志分开看</td></tr>
+                    </tbody>
+                </table>
+                <p class="callout">排查顺序：先确认“有没有报错”，再看“结构和数据对不对”，最后才测量“快不快”。跳过前两步直接优化，通常会白忙。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>uni-app x DevTools：三个面板</h2>
+                <div class="grid-3">
+                    <div class="card">
+                        <h4>Elements</h4>
+                        <p>查看 <code>&lt;page&gt;</code>、内置组件与自定义组件的节点树，以及属性、props、计算样式和盒模型。</p>
+                        <p class="warning">当前是页面快照，页面内节点变化后需点刷新；只能查看，不能改。</p>
+                    </div>
+                    <div class="card accent">
+                        <h4>Network</h4>
+                        <p>记录 <code>uni.request</code>、<code>uni.uploadFile</code>、<code>uni.downloadFile</code> 的 Headers、Payload、Response 与 Timing。</p>
+                        <p class="warning">UTS 插件或原生代码直接发起的请求不会出现。</p>
+                    </div>
+                    <div class="card green">
+                        <h4>Storage</h4>
+                        <p>查看并修改 uni Storage 的 Key / Value / Type，可直接删除或清空，便于复现“首次启动”场景。</p>
+                        <p class="warning">不支持新建 Key；插件私有存储不在这里。</p>
+                    </div>
+                </div>
+                <p>打开方式：把蒸汽模式项目运行到 Android / iOS / 鸿蒙设备，在运行控制台右上角点击 <strong>uni-app x DevTools</strong>。发行包不支持。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>日志：写给未来的自己</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>全局兜底</h4>
+                        <pre><code class="language-html">&lt;script setup lang="uts"&gt;
+  onError((error : any) =&gt; {
+    console.error('[app] uncaught', error)
+    // 上报前先脱敏：去掉 token、手机号、完整 URL
+  })
+&lt;/script&gt;</code></pre>
+                    </div>
+                    <div class="card accent">
+                        <h4>局部捕获</h4>
+                        <pre><code class="language-typescript">try {
+  const data = JSON.parse(raw) as UTSJSONObject
+  apply(data)
+} catch (e) {
+  console.error('[feed] parse failed', e)
+  showEmpty('数据格式异常')
+}</code></pre>
+                    </div>
+                </div>
+                <ul>
+                    <li>日志带模块前缀（<code>[feed]</code>、<code>[auth]</code>），比“出错了”有用得多。</li>
+                    <li><code>onError</code> 兜不住异步回调里的异常，Promise 与回调内部仍需 <code>try/catch</code>。</li>
+                    <li>正式包不要输出敏感数据；调试日志用统一开关控制。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>性能第一原则：控制 DOM 数量</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>为什么</h4>
+                        <p>DOM 越多、嵌套越深，创建、排版、绘制的成本越高。一个几百格的日历，如果每格都用一个 <code>view</code>，在手机上就会明显卡顿。</p>
+                        <p>组件是 DOM 的放大器：列表项里多 5 个 <code>view</code>，乘以 500 条就是 2500 个。</p>
+                    </div>
+                    <div class="card accent">
+                        <h4>蒸汽模式的拍平</h4>
+                        <pre><code class="language-html">&lt;view class="row" flatten&gt;
+  &lt;text flatten&gt;{{ item.title }}&lt;/text&gt;
+  &lt;text flatten&gt;{{ item.time }}&lt;/text&gt;
+&lt;/view&gt;</code></pre>
+                        <p><code>flatten</code> 让 view / text / image 直接绘制在父节点上，减少原生视图数量，同时保持跨端写法。</p>
+                    </div>
+                </div>
+                <p class="warning">拍平会改变“元素边界”的可审查性，也会影响个别依赖独立层级的样式与事件；先测量，再决定加在哪里，不要全局无脑加。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>排版效率：把尺寸说清楚</h2>
+                <table>
+                    <thead><tr><th>做法</th><th>影响</th><th>建议</th></tr></thead>
+                    <tbody>
+                        <tr><td>父节点不设宽高</td><td>要等所有子节点算完再撑开父节点，递归深</td><td>容器给出明确宽高或主轴尺寸</td></tr>
+                        <tr><td>文字大量自适应</td><td>文字测量是耗时操作</td><td>给 <code>text</code> 指定宽度，必要时限定行数</td></tr>
+                        <tr><td>图片不写尺寸</td><td>加载后才知道大小，触发二次排版</td><td>提前写入宽高或固定比例容器</td></tr>
+                        <tr><td>层层百分比</td><td>依赖父级尺寸，计算链更长</td><td>性能敏感区域优先 <code>px</code>，其次 <code>rpx</code></td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion">单位性能大致是 <strong>px &gt; rpx &gt; 百分比</strong>。这不是禁止百分比，而是提醒：在长列表、动画和高频更新的区域，尺寸越确定越省事。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>长列表：先选对容器</h2>
+                <div class="grid-3">
+                    <div class="card">
+                        <h4>list-view / waterflow</h4>
+                        <p>联网分页列表的默认选择。滑出屏幕的元素会回收，适合持续增长的列表与图片流。</p>
+                        <p>子节点必须分别是 <code>list-item</code> / <code>flow-item</code>。</p>
+                    </div>
+                    <div class="card accent">
+                        <h4>uni-recycle-view</h4>
+                        <p>一次性加载数千条本地记录时使用。内部计算可见区间，只创建有限 VNode。</p>
+                        <p>仅适合单个 for 循环、item 等高、非瀑布流；滚动流畅度低于 list-view。</p>
+                    </div>
+                    <div class="card green">
+                        <h4>分批加载</h4>
+                        <p>首屏先渲染一小批，剩余数据在空闲时分批追加；用户滚动或下拉刷新时暂停。</p>
+                        <p>内存占用比 recycle-view 高，但低端机滚动更稳。</p>
+                    </div>
+                </div>
+                <p class="callout">列表项内部尽量直接用内置组件。为了一个“评星”封装五个 view，乘以一千条就是五千个多余节点。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>长列表的正确写法</h2>
+                <pre><code class="language-html">&lt;list-view
+  class="feed"
+  @scrolltolower="loadMore"
+  @refresherrefresh="onRefresh"
+  :refresher-enabled="true"
+  :refresher-triggered="refreshing"
+&gt;
+  &lt;list-item v-for="item in list" :key="item.id"&gt;
+    &lt;activity-card :activity="item" /&gt;
+  &lt;/list-item&gt;
+&lt;/list-view&gt;</code></pre>
+                <ul>
+                    <li>不要用 <code>scroll-view</code> 渲染上千条数据，也不要在 <code>list-view</code> 外再套一层滚动容器。</li>
+                    <li><code>key</code> 用稳定唯一 id，不要用数组下标，否则插入、删除时状态会错位。</li>
+                    <li>分页请求要有“加载中 / 没有更多”状态，避免触底后重复发请求。</li>
+                    <li>首屏只取一页；不要为了“一次到位”把全部数据塞进响应式变量。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>动画与滚动：16ms 的预算</h2>
+                <table>
+                    <thead><tr><th>类型</th><th>手段</th><th>适用场景</th></tr></thead>
+                    <tbody>
+                        <tr><td>预定义动画</td><td>CSS <code>transition</code> / <code>@keyframes</code></td><td>显隐、位移、颜色变化</td></tr>
+                        <tr><td>复杂矢量动画</td><td><code>animation-view</code>（Lottie）</td><td>运营插画、引导页</td></tr>
+                        <tr><td>可编程动画</td><td><code>UniElement.animate</code>、帧回调</td><td>手势跟随、吸顶、进度</td></tr>
+                    </tbody>
+                </table>
+                <ul>
+                    <li>移动元素用 <code>transform</code>，不要反复改 <code>left</code> / <code>top</code> / <code>width</code>，后者每次都要重新排版。</li>
+                    <li>滚动、触摸回调里通过元素 API 直接改样式，不要绕回响应式数据再触发 diff。</li>
+                    <li>一帧只有约 16ms；回调里不要做 JSON 解析、复杂计算或同步存储。</li>
+                </ul>
+                <p class="warning">调试基座带热更新与 sourcemap，动画和滚动数据会偏慢；判断是否真的掉帧，要用正式包在目标机型上测。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂一帧的预算</h2>
+                <figure class="diagram">
+                    <a class="diagram-link" href="./images/frame-budget.svg" target="_blank" rel="noopener" title="查看大图"><img src="./images/frame-budget.svg" alt="一帧 16.7ms 内要完成逻辑、布局、绘制和合成，超过预算就会掉帧"></a>
+                    <figcaption>16.7ms 内完成逻辑、布局、绘制与合成</figcaption>
+                </figure><div class="diagram-read"><strong>读图</strong><ul><li>一帧 16.7ms 被切成逻辑、布局、绘制和合成。</li><li>任一段超时都会挤占后面的工作，最终表现为掉帧。</li></ul></div>
+                <p class="callout">把长任务拆小；动画优先 transform / opacity。</p>
+            </div>
+        </section>
+
+
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>控制响应式更新的范围</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>拆小状态</h4>
+                        <pre><code class="language-typescript">// 容易“一改全动”
+const feed = ref&lt;FeedState&gt;({
+  list: [], loading: false, keyword: ''
+})
+
+// 各管各的，更新互不牵连
+const list = ref&lt;Activity[]&gt;([])
+const loading = ref(false)
+const keyword = ref('')</code></pre>
+                    </div>
+                    <div class="card accent">
+                        <h4>隔离高频节点</h4>
+                        <p>列表里的收藏按钮、点赞数会频繁变化。把按钮做成独立组件，点击时只更新该 item 的局部状态，而不是整个列表重绘。</p>
+                        <p>只读的大块数据不要放进深层响应式对象；确实需要时再考虑浅层响应式。</p>
+                    </div>
+                </div>
+                <p class="conclusion">Vue 的更新是差量的，但<strong>算差量本身也要时间</strong>。对象越大、层级越深，一次赋值的代价越高。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>启动与首屏</h2>
+                <ul>
+                    <li><strong>onLaunch 只做必要的事</strong>：初始化日志、读取登录态、拉远程配置。不要在这里串行等待多个网络请求。</li>
+                    <li><strong>能并行就并行</strong>：首屏配置、用户信息、列表首屏同时发；用 <code>Promise.all</code> 收敛等待。</li>
+                    <li><strong>缓存优先</strong>：先渲染上次缓存，再静默刷新；比白屏转圈体验好得多。</li>
+                    <li><strong>骨架屏</strong>：结构稳定的灰块比 loading 图标更能降低“卡住”的感知。</li>
+                    <li><strong>图片</strong>：首屏图使用合适尺寸与压缩格式，列表图开启懒加载，避免一次性解码大图。</li>
+                    <li><strong>小程序端</strong>：首屏体积大时使用分包，非关键页面延迟加载。</li>
+                </ul>
+                <pre><code class="language-typescript">const startedAt = Date.now()
+onReady(() =&gt; {
+  console.log(`[perf] first screen ${Date.now() - startedAt}ms`)
+})</code></pre>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>内存与资源释放</h2>
+                <table>
+                    <thead><tr><th>资源</th><th>常见泄漏</th><th>释放方式</th></tr></thead>
+                    <tbody>
+                        <tr><td>定时器</td><td>页面卸载后仍在跑</td><td><code>onUnload</code> 中 <code>clearInterval</code></td></tr>
+                        <tr><td>事件监听</td><td>网络、窗口、主题监听未注销</td><td>成对调用对应的 <code>offXxx</code></td></tr>
+                        <tr><td>WebSocket</td><td>退出页面不关闭连接</td><td><code>SocketTask.close()</code></td></tr>
+                        <tr><td>网络请求</td><td>页面已销毁仍回调更新状态</td><td>保存 <code>RequestTask</code> 并 <code>abort()</code></td></tr>
+                        <tr><td>大图 / 列表</td><td>无限追加、从不裁剪</td><td>限制缓存条数，及时置空</td></tr>
+                    </tbody>
+                </table>
+                <p class="callout">页面级资源在 <code>onUnload</code> 统一清理；应用级资源在 <code>onHide</code> 暂停、<code>onShow</code> 恢复。把清理写成清单，比靠记忆可靠。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>看懂兼容性表格</h2>
+                <table>
+                    <thead><tr><th>Web</th><th>Android(VDOM)</th><th>Android(Vapor)</th><th>iOS(VDOM)</th><th>iOS(Vapor)</th><th>HarmonyOS</th></tr></thead>
+                    <tbody>
+                        <tr><td>x</td><td>4.25</td><td>x</td><td>4.25</td><td>x</td><td>4.61</td></tr>
+                    </tbody>
+                </table>
+                <ul>
+                    <li><code>√</code> 表示从一开始就支持；<code>x</code> 表示不支持；版本号表示从该 HBuilderX 版本起支持。</li>
+                    <li>列可能按“平台 / 系统版本 / VDOM 或 Vapor / UTS 插件环境”拆分，空列会被隐藏。</li>
+                    <li>蒸汽模式默认最低系统：Android 6.0、iOS 14.0、HarmonyOS 6.0；低于默认值的系统版本不会单独展示。</li>
+                    <li>同一个 API 在页面里和在 UTS 插件里可能不同，表头会单独标出 <strong>UTS 插件</strong> 列。</li>
+                </ul>
+                <p class="warning">不要只看“App 支持”四个字。要确认你的目标平台、系统版本、运行模式（VDOM / 蒸汽）三者都覆盖。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>跨端策略：抽象、探测、降级</h2>
+                <pre><code class="language-typescript">let platform = 'unknown'
+// #ifdef APP-ANDROID
+platform = 'android'
+// #endif
+// #ifdef APP-IOS
+platform = 'ios'
+// #endif
+// #ifdef APP-HARMONY
+platform = 'harmony'
+// #endif
+// #ifdef WEB
+platform = 'web'
+// #endif</code></pre>
+                <div class="grid-3">
+                    <div class="card"><h4>抽象</h4><p>请求、存储、埋点、登录统一封装，页面只调业务方法，不直接判断平台。</p></div>
+                    <div class="card accent"><h4>探测</h4><p>能力是否存在用实际调用与异常捕获判断，不靠 UA 字符串猜。</p></div>
+                    <div class="card green"><h4>降级</h4><p>不支持的平台隐藏入口或给出替代方案，而不是让按钮点了没反应。</p></div>
+                </div>
+                <p class="callout">条件编译解决“编译哪段代码”，能力探测解决“运行时能不能用”。两者配合，不要把平台判断散落在每个页面里。</p>
+            </div>
+        </section>
+        <section class="slide">
+            <div class="slide-content">
+                <h2>CLI、SSR、分包与安全加固</h2>
+                <table>
+                    <thead><tr><th>能力</th><th>入口 / 文件</th><th>适用场景</th></tr></thead>
+                    <tbody>
+                        <tr><td>命令行构建</td><td>HBuilderX CLI</td><td>CI、自动出包</td></tr>
+                        <tr><td>Web SSR</td><td><code>web/ssr</code> 配置</td><td>首屏 SEO 与更快首屏</td></tr>
+                        <tr><td>小程序分包</td><td><code>pages.json</code> → <code>subPackages</code></td><td>主包超限、按需加载</td></tr>
+                        <tr><td>国际化</td><td><code>uni.getLocale</code> / 语言包</td><td>多语言产品</td></tr>
+                        <tr><td>安全加固</td><td>安全专题与原生加固</td><td>防篡改、防调试</td></tr>
+                        <tr><td>性能监控</td><td><code>uni.getPerformance</code></td><td>线上启动与页面性能</td></tr>
+                    </tbody>
+                </table>
+                <p class="callout">这些能力在“一个人做 App”阶段不是必选项；团队化、产品化时再逐项接入。</p>
+            </div>
+        </section>
+
+
+
+                <section class="slide">
+            <div class="slide-content">
+                <h2>完整案例：长列表性能优化</h2>
+                <p class="callout"><strong>目标</strong> 1000 条活动列表滚动不卡；节点数量受控，图片固定尺寸，动画只用 transform。</p>
+                <pre class="workshop"><code class="language-html">&lt;template&gt;
+  &lt;list-view class="feed" @scrolltolower="loadMore"&gt;
+    &lt;list-item v-for="item in list" :key="item.id"&gt;
+      &lt;view class="row" flatten&gt;
+        &lt;image class="cover" :src="item.cover" mode="aspectFill" /&gt;
+        &lt;view class="info"&gt;
+          &lt;text class="title" flatten&gt;{{ item.title }}&lt;/text&gt;
+          &lt;text class="time" flatten&gt;{{ item.time }}&lt;/text&gt;
+        &lt;/view&gt;
+      &lt;/view&gt;
+    &lt;/list-item&gt;
+  &lt;/list-view&gt;
+&lt;/template&gt;
+
+&lt;style&gt;
+  .feed { flex: 1; background-color: #F8FAFC; }
+  .row { flex-direction: row; padding: 20rpx 24rpx; background-color: #FFFFFF; }
+  .cover { width: 160rpx; height: 160rpx; border-radius: 12rpx; }
+  .info { flex: 1; margin-left: 20rpx; }
+  .title { font-size: 30rpx; color: #0F172A; }
+  .time { margin-top: 8rpx; font-size: 24rpx; color: #64748B; }
+&lt;/style&gt;</code></pre>
+                <p class="warning"><strong>验收</strong> 首屏只渲染可视区附近的 item；滚动时复用节点；图片不跳动；帧率稳定在 60fps 附近。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>常见报错与修复</h2>
+                <table>
+                    <thead><tr><th>现象 / 报错</th><th>原因</th><th>修复</th></tr></thead>
+                    <tbody><tr><td><code>DevTools 一直等待连接</code></td><td>用了发行包或任务已停止</td><td>用标准/自定义基座运行，保持任务</td></tr><tr><td><code>Network 里没有请求</code></td><td>DevTools 只抓 uni.request 系列</td><td>确认接口走 uni.request</td></tr><tr><td><code>列表滚动掉帧</code></td><td>节点过多或图片过大</td><td>list-view + 固定图片尺寸 + 减少嵌套</td></tr><tr><td><code>动画卡顿</code></td><td>动画触发布局计算</td><td>改用 transform / opacity</td></tr><tr><td><code>页面退出后内存不降</code></td><td>定时器/监听未清理</td><td>onUnload 统一释放</td></tr></tbody>
+                </table>
+                <p class="callout">先定位第一条错误和对应文件，不要从最后一行开始猜。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测：调试与性能</h2>
+                <div class="qa"><details><summary>1. DevTools 能看什么？</summary><p>Elements 视图快照、Network 请求、Storage 存储；发行包不支持。</p></details><details><summary>2. 一帧的预算是多少？</summary><p>约 16.7ms，超过就可能掉帧。</p></details><details><summary>3. 长列表为什么优先 list-view？</summary><p>按需渲染并复用 item，避免一次性创建全部节点。</p></details></div>
+                <p class="warning">先自己回答，再展开对照。答不出来就回到对应小节重看。</p>
+            </div>
+        </section>
+
+<section class="slide">
+            <div class="slide-content">
+                <h2>排查手册</h2>
+                <table>
+                    <thead><tr><th>现象</th><th>优先检查</th><th>常见原因</th></tr></thead>
+                    <tbody>
+                        <tr><td>白屏</td><td>控制台、Elements</td><td>编译错误、页面未注册、启动页异常</td></tr>
+                        <tr><td>点击无反应</td><td>节点层级、事件名</td><td>被透明层遮挡、<code>pointer-events</code>、事件未声明</td></tr>
+                        <tr><td>列表卡顿</td><td>DOM 数量、容器选型</td><td>scroll-view 渲染上千条、列表项组件过重</td></tr>
+                        <tr><td>动画掉帧</td><td>是否改布局属性</td><td>滚动回调里改 left/top、频繁触发响应式更新</td></tr>
+                        <tr><td>有数据但页面空</td><td>响应结构、类型转换</td><td>字段名不一致、类型断言失败、key 重复</td></tr>
+                        <tr><td>只有某端异常</td><td>兼容性表格、条件编译</td><td>API 不支持、基座版本过低、样式差异</td></tr>
+                    </tbody>
+                </table>
+                <div class="checklist">
+                    <div>能在 DevTools 中找到页面节点与对应组件</div>
+                    <div>关键请求能在 Network 中看到状态码与响应</div>
+                    <div>长列表使用 list-view / waterflow，而不是 scroll-view 堆数据</div>
+                    <div>页面卸载后定时器、监听、Socket、请求都已释放</div>
+                    <div>目标平台与运行模式已对照兼容性表格确认</div>
+                </div>
+            </div>
+        </section>
+
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="uni-app x 跨平台 App 开发教程"></script>
+</body>
+</html>

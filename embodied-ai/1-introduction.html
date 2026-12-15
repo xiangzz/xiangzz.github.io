@@ -1,0 +1,649 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>具身智能概论</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+
+    <main id="presentation">
+        <!-- Slide 1: Title -->
+        <section class="slide title-slide active">
+            <h1>具身智能概论</h1>
+            <p>具身智能（Embodied AI）</p>
+            <strong>智能不止于预测下一个 token，还要作用于下一个物理状态</strong>
+        </section>
+
+        <!-- Slide 2: 定义与范式 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>什么是具身（Embodiment）：感知-行动闭环</h2>
+                <div class="intro-block">
+                    <p><strong>具身智能（Embodied AI）</strong>：智能体通过一个物理身体（本体）与真实世界进行<strong>感知-行动闭环（perception-action loop）</strong>交互，在闭环中获取信息、完成任务、并被物理规律直接检验。</p>
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>维度</th><th>离身 AI（纯文本 / 图像 / 视频模型）</th><th>具身智能</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>数据</td><td>互联网语料近似“可穷举”，复制零成本</td><td>机器人交互数据必须逐条采集：Open X-Embodiment 汇聚 22 种本体也只有约 100 万条轨迹，比 LLM 预训练语料少 5-6 个数量级</td></tr>
+                        <tr><td>错误代价</td><td>输出错误可撤销：重新生成即可</td><td>动作<strong>不可撤销</strong>：打碎杯子、撞伤人是物理事实；错误率必须按“每小时干预次数”而非“loss”衡量</td></tr>
+                        <tr><td>约束来源</td><td>算力与数据</td><td>算力之外还有牛顿力学：扭矩上限、摩擦、接触、碰撞、能量</td></tr>
+                        <tr><td>实时性</td><td>延迟以秒计可接受</td><td>控制回路 50-1000 Hz；双足机器人支撑腿切换窗口约 50-200 ms，错过即摔倒</td></tr>
+                        <tr><td>分布漂移</td><td>测试集与训练集同分布假设大体成立</td><td>自己的动作改变环境分布（closed-loop shift），一步偏差会被后续观测放大</td></tr>
+                        <tr><td>训练算力</td><td>前沿模型 $10^{24}$-$10^{25}$ FLOPs</td><td>VLA（视觉-语言-动作模型）预训练 $10^{19}$-$10^{22}$ FLOPs；机载推理 10-100 W</td></tr>
+                        <tr><td>功耗预算</td><td>数据中心机架级，kW 级</td><td>整机电池 1-3 kWh，平均功耗 300-600 W</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">本质差别一句话：语言模型答错只是“说错”，具身智能答错是“做错”。</span>这决定了本课程对成功率、频率、延迟、安全的执念。</p>
+                <p>把上表压缩成三个数：数据量差 <strong>4-5 个数量级</strong>、控制频率差 <strong>2-3 个数量级</strong>、单次决策延迟差 <strong>1-2 个数量级</strong>。它们分别对应第 11 章（数据）、第 2/10 章（频率与本体）、第 13 章（延迟与安全）。</p>
+            </div>
+        </section>
+
+        <!-- Slide: 前置知识 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学这一章之前：你需要什么</h2>
+                <div class="intro-block">
+                    <p>本章只依赖第 0 章的 4 项“工程算术”，不依赖任何机器人学知识；VLA、动作块、双系统这些词会在本章逐步定义（VLA 从第 7 页的时间线讲起）。下面 3 道热身题 5 分钟内做完，做不出就先补，不要硬读。</p>
+                </div>
+                <table>
+                    <thead>
+                        <tr><th style="width:19%">前置知识</th><th style="width:31%">具体到哪一步</th><th style="width:18%">在哪补</th><th style="width:32%">本章哪里会用到</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>频率 ↔ 周期 ↔ 延迟</td><td>看到 30 Hz 能立刻说出 33 ms，看到 1 kHz 能说出 1 ms 或 1000 μs</td><td>0 章「先修知识定量自测」Q5、Q6</td><td>式 1-5 的 146 ms 分解、式 1-6 的相位滞后</td></tr>
+                        <tr><td>指数与复利</td><td>能先平方再平方地笔算 $0.95^{20}\approx0.36$、$1.01^{20}\approx1.22$</td><td>0 章「先修知识定量自测」Q2</td><td>式 1-3 的误差放大、长程任务的 36%</td></tr>
+                        <tr><td>置信区间</td><td>会用 $1.96\sqrt{\hat p(1-\hat p)/n}$ 算“50 次成功 40 次”的 ±11%</td><td>0 章「要多少次 rollout 才够」式 0-3</td><td>「评测与基准」页的 ±11% 与 250 次</td></tr>
+                        <tr><td>控制环分层</td><td>知道伺服环 1 kHz 与相机 30 Hz 是两个不同的环，不能用一个“帧率”概括</td><td>0 章「起点诊断」诊断 3（第 7 页）</td><td>「技术栈分层」与式 1-1</td></tr>
+                    </tbody>
+                </table>
+                <p>带宽单位（MB/s 与 Gbps）和动作块的概念，本章现场算、现场定义，<strong>不用提前学</strong>；只要会乘除法即可。</p>
+                <h3>热身自测（3 题，5 分钟；答不出就看对应章节）</h3>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>热身 1：把帧率换成毫秒</h3>
+                        <p>30 Hz 相机一帧多少 ms？1 kHz 伺服一个周期多少 μs？</p>
+                        <div class="answer-section">
+                            <p>① 周期 $T=1/f=1/30\ \text{s}=0.0333\ \text{s}=33.3\ \text{ms}$；② $1/1000\ \text{s}=1\ \text{ms}=1000\ \mu\text{s}$。这两个数在本章会反复出现：相机 33 ms 一帧，伺服 1 ms 一拍，相差 33 倍。算不出 → 回 0 章「先修知识定量自测」Q5/Q6。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 2：20 步任务的复利</h3>
+                        <p>每步成功率 0.95，连续 20 步全部成功的概率是多少？</p>
+                        <div class="answer-section">
+                            <p>① $0.95^{10}=0.5987$；② 再平方：$0.5987^{2}=0.3584$；③ 所以约 36%。注意不是 $1-20\times0.05=0$，失败会复利放大。算不出 → 回 0 章「先修知识定量自测」Q2。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 3：50 次试验的区间</h3>
+                        <p>50 次 rollout 成功 40 次，成功率的 95% 半宽约多少？</p>
+                        <div class="answer-section">
+                            <p>① $\hat p=40/50=0.8$；② $\hat p(1-\hat p)/n=0.8\times0.2/50=0.0032$；③ 开方得 0.0566，乘 $z=1.96$ 得 0.111，即 ±11 个百分点。所以“80% 成功率”在 50 次样本下可能是 69%-91%。算不出 → 回 0 章式 0-3 与「要多少次 rollout 才够」的对照表。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning"><strong>如果热身 3 题错 2 题以上</strong>：不要硬读本章，先回 <a href="0-preliminary.html">0 · 预备知识</a> 的「先修知识定量自测」页，把 6 道题做完再回来。只错 1 题，按表中「在哪补」那一列补 15 分钟即可。</p>
+            </div>
+        </section>
+
+        <!-- Slide 3: 闭环配图 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>一张图看懂：感知-行动闭环</h2>
+                <figure class="concept-figure">
+                <img src="./images/1-embodied-loop.svg" alt="具身智能最小闭环示意图：物理世界→传感器→感知与状态估计→决策 VLM/VLA→策略网络→执行器+伺服，再回到物理世界；各层频率分别为 30-60 Hz、20-60 Hz、2-10 Hz、50-500 Hz、1 kHz。" loading="lazy">
+                <figcaption>
+                <span class="fig-tag">图 1-1</span>
+                闭环不是六个模块的堆叠，而是一条<strong>共享时钟与共享坐标系</strong>的回路。读图时注意三件事：
+                ① 箭头方向决定了<strong>谁给谁提供输入</strong>，任何一环的输出格式错误都会向下游传播；
+                ② 右侧标注的频率是<strong>数量级</strong>，上层慢、下层快；
+                ③ 越靠近执行器的环节<strong>延迟预算越紧</strong>，上层必须把自己的“慢”用动作块或子目标的形式提前交出去。
+                图中 VLM 指视觉语言模型、VLA 指视觉-语言-动作模型（第 2 页已定义）。
+                </figcaption>
+                </figure>
+                <p class="conclusion"><span class="highlight">后面每一章，都是在放大这条回路上的某一个方框。</span>第 2-5 章讲感知与本体，第 6-8 章讲决策与策略，第 9-13 章讲怎么把它们装进一个能安全运行的整机。</p>
+                <h3>回路上每一环的数量级</h3>
+                <table>
+                    <thead><tr><th>环节</th><th>典型频率</th><th>单次延迟</th><th>延迟超标的后果</th></tr></thead>
+                    <tbody>
+                        <tr><td>相机曝光</td><td>30-60 Hz</td><td>10-30 ms</td><td>运动模糊、丢帧，位姿估计直接错</td></tr>
+                        <tr><td>感知 / 位姿</td><td>10-30 Hz</td><td>20-50 ms</td><td>6D 位姿误差 5-20 mm，抓偏</td></tr>
+                        <tr><td>大脑 VLM（视觉语言模型）/ VLA</td><td>1-10 Hz</td><td>100-1000 ms</td><td>子目标过期，动作块接不上</td></tr>
+                        <tr><td>小脑策略</td><td>50-500 Hz</td><td>2-20 ms</td><td>动作不平滑、接触力振荡</td></tr>
+                        <tr><td>伺服环</td><td>1-20 kHz</td><td>0.05-1 ms</td><td>过流、限位、失稳</td></tr>
+                    </tbody>
+                </table>
+                <p>每一环的频率都<strong>比上一环高一个数量级</strong>，这不是巧合，而是延迟预算的必然：慢环的输出必须够快环消费一段时间，否则整个回路等在最慢的那一环上。</p>
+            </div>
+        </section>
+
+        <!-- Slide 4: 思想源头 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>思想源头：从具身认知到行为机器人学</h2>
+                <ul>
+                    <li><strong>具身认知（Embodied Cognition）</strong>：认知科学对“心智=符号计算”的反思——知觉、身体形态与运动经验塑造概念本身（Lakoff &amp; Johnson 的隐喻理论、感觉运动理论 sensorimotor contingency）。</li>
+                    <li><strong>Rodney Brooks，1991《Intelligence without Representation》</strong>：主张“世界本身就是最好的模型”（the world is its own best model），智能来自身体与环境的持续交互，而非内部符号表征。配套架构：<strong>包容式架构（Subsumption Architecture）</strong>——一组分层的感知-行动行为模块，高层可“包容”（抑制）低层，无需中央规划器；代表机器人 Genghis / Allen。</li>
+                    <li><strong>对照：传统 SMPA 管线</strong>（Sense → Model → Plan → Act，感知-建模-规划-执行）：Shakey（1966-1972，SRI）用 STRIPS 符号规划器，感知建模一次、规划、再开环执行；<strong>脆</strong>——模型与现实稍有出入，整条管线级联失败。Brooks 的行为主义（behavior-based robotics）用高频反应回路换取鲁棒性，代价是难以完成长程任务。</li>
+                    <li><strong>莫拉维克悖论（Moravec's paradox）</strong>：让机器下棋、做数学“难”而其实容易（人类进化中反复练习的高层推理只需少量计算）；让机器具备一岁孩童的感知运动能力“简单”却极难——因为感知运动是数亿年进化优化过的、高度并行且大部分无意识的过程。这解释了为什么 ChatGPT 式推理先于稳定叠衣服出现。</li>
+                </ul>
+                <p><strong>两条路线的频率账</strong>：经典 SMPA 的规划周期以秒到分钟计（Shakey 规划一次几十秒），执行阶段基本开环；包容式架构的行为模块以 10-50 Hz 直接响应传感，没有中央世界模型。频率高 2-3 个数量级，换来对扰动的即时反应，代价是长程任务需要人设计有限状态机。Genghis 六足、每腿 2 自由度（2 个独立关节）、无中央世界模型，靠反射走完崎岖地面——这是“形态 + 高频回路”胜过一个精确世界模型的早期证据。</p>
+                <p>当代回响：端到端 VLA 可视为行为主义的回归（感知直接映射动作，去符号化）；而“大脑-小脑”分层则是 SMPA 与包容式架构的折中（见后文技术栈分层）。</p>
+            </div>
+        </section>
+
+        <!-- Slide 4: 发展脉络时间线 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>发展脉络：七十年时间线</h2>
+                <table>
+                    <thead>
+                        <tr><th>年份</th><th>事件</th><th>意义</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>1950s</td><td>数控机床（MIT，1952）；Unimate 示教再现机械臂（1959 专利，1961 上线通用汽车）</td><td>“点位示教+回放”成为工业机器人第一代范式，沿用至今</td></tr>
+                        <tr><td>1966-72</td><td>SRI Shakey + STRIPS 规划器</td><td>首个 SMPA 完整闭环；也首次暴露符号规划的脆性</td></tr>
+                        <tr><td>1980s</td><td>Brooks 行为主义与包容式架构</td><td>反应式控制路线确立，影响后来的端到端学习</td></tr>
+                        <tr><td>1990s</td><td>概率机器人学（Thrun 等）、D* / SLAM（同步定位与建图）形式化</td><td>把不确定性建模为信念（belief），卡尔曼/粒子滤波成为状态估计标准工具</td></tr>
+                        <tr><td>2013-16</td><td>Lenz 等深度学习抓取检测（2013/2015）；DeepMind DQN（2013/2015）；Google 大规模自监督抓取（2016，约 80 万抓取尝试）</td><td>学习首次规模化进入机器人感知与决策</td></tr>
+                        <tr><td>2018-21</td><td>ETH ANYmal 四足 RL sim-to-real（Hwangbo 2019 Science Robotics，执行器网络建模）；Miki 2022 感知行走；Agility Cassie/Digit 双足</td><td>证明“大规模并行仿真 + RL”能产出超越手写控制器的运动策略</td></tr>
+                        <tr><td>2022</td><td>SayCan（LLM 做任务可行性打分）；RT-1（13 台机器人 17 个月约 13 万条真机示范的 Transformer 策略）</td><td>大模型进入机器人：一个管语义规划、一个证明真机数据可训通用策略</td></tr>
+                        <tr><td>2023</td><td>RT-2（VLM 直接输出动作 token，即把动作离散成词表再预测）；VoxPoser（LLM+VLM 生成 3D 价值图）；Diffusion Policy（扩散模型做动作生成，RSS 2023）；ACT/ALOHA（双臂遥操作 + 动作分块，即一次输出多步动作，约 2 万美元硬件复现精细任务）；生成式仿真思想萌芽（Genesis 前身，Genesis 引擎本身 2024 年末发布）</td><td>VLA 概念成型；模仿学习的两大当代基线（扩散策略、ACT）确立</td></tr>
+                        <tr><td>2024</td><td>Open X-Embodiment（22 种本体、100 万+轨迹，RT-1-X）；Octo（9300 万参数开源通用策略）；OpenVLA（7B，97 万条 OXE 数据微调）；π0（Physical Intelligence，流匹配动作专家：用连续路径把噪声变成整段动作）；Unitree G1 以 9.9 万元起售</td><td>“跨本体基础模型 + 开源可复现”路线打通；人形硬件价格数量级下降</td></tr>
+                        <tr><td>2025</td><td>Figure Helix（System 2：7B VLM 约 7-9 Hz + System 1：80M 参数、约 200 Hz 视觉运动策略）；NVIDIA GR00T N1（开源双系统人形基础模型，2.2B 参数，GTC 2025）；Gemini Robotics / 1.5（DeepMind）；π0.5（开放世界泛化，异构数据协同训练）；智元 GO-1（ViLLA 架构）与 AgiBot World 数据集（百万级真机轨迹）；北京人形机器人半程马拉松（“天工”完赛约 2 小时 40 分）</td><td>双系统架构成为行业事实共识；数据集与评测基础设施快速成型</td></tr>
+                        <tr><td>2026（截至年初）</td><td>世界模型（world model）作为数据引擎与评测器进入主流工作流；多家厂商宣布人形小批量量产与产线试点</td><td>方向明确但需谨慎表述：尚无公开可验证的规模化无人商业闭环，量产与可靠性仍是开放问题</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Slide 6: VLA 时间线与关键数字 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>VLA 时间线：参数、频率与数据的关键数字</h2>
+                <p>结论先行：VLA 五年内走完了“<strong>小模型专用 → 超大模型云端 → 3-7B 可落地</strong>”一个来回。真正的分水岭不是参数量，而是<strong>动作生成方式</strong>：离散 token 把控制频率压在 1-6 Hz，动作块与流匹配把它拉到 50 Hz。</p>
+                <p class="intro-block"><strong>读表前先记住四个词（本章只作黑箱，第 8 章展开）</strong>：<br>
+                ① <strong>VLA</strong>（Vision-Language-Action）= 输入图像 + 语言、直接输出机器人动作的单一模型；<br>
+                ② <strong>动作 token</strong> = 把每一维动作离散成若干格子（如 256 个）后当成一个“词”来预测；<br>
+                ③ <strong>动作块</strong>（action chunk）= 一次前向输出 $H$ 步动作、按频率 $f_c$ 逐条执行，$H=1$ 就退化成“每步都要重新推理”；<br>
+                ④ <strong>流匹配</strong>（flow matching）= 用一条连续路径把噪声“流”成整段动作，一次生成一块。<br>
+                读表时先问一句：这个模型的 $H$ 是多少？$H$ 大，才可能高频闭环。</p>
+                <table>
+                    <thead>
+                        <tr><th>年份</th><th>模型</th><th>参数（M=百万，B=十亿）</th><th>动作生成 / 控制频率</th><th>数据规模</th><th>关键结论</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>2022</td><td>RT-1</td><td>35M</td><td>离散动作 token，3 Hz</td><td>13 台机器人、17 个月、约 13 万条示范、700+ 任务</td><td>证明真机数据可训通用 Transformer 策略；分布内强、未见物体弱</td></tr>
+                        <tr><td>2023</td><td>RT-2</td><td>55B（PaLI-X）/ 12B（PaLM-E）/ 5B</td><td>动作作为文本 token，55B 约 1-3 Hz，5B 约 5 Hz</td><td>互联网图文 + 机器人数据共微调</td><td>VLM 语义可迁移到动作；未见场景成功率约为 RT-1 的 2-3 倍；55B 只能云端推理</td></tr>
+                        <tr><td>2023</td><td>Octo</td><td>93M</td><td>扩散动作头 + 动作块，约 5-10 Hz</td><td>80 万条 OXE 轨迹</td><td>开源通用策略基线；小模型 + 多本体数据可打平专用策略</td></tr>
+                        <tr><td>2024</td><td>OpenVLA</td><td>7B（Llama 2 + DINOv2/SigLIP）</td><td>自回归 7 个动作 token，RTX 4090 上约 6 Hz</td><td>97 万条 OXE（Open X-Embodiment）轨迹；训练 21,500 A100·h</td><td>7B 在多项任务超过 55B RT-2-X；LoRA 单卡可微调，成为开源基线</td></tr>
+                        <tr><td>2024</td><td>π0</td><td>3.3B（3B VLM + 300M 动作专家）</td><td>流匹配动作块，50 Hz</td><td>1 万+ 小时、7 种本体</td><td>连续动作块 + 跨本体预训练，第一次把灵巧操作做到 50 Hz 闭环</td></tr>
+                        <tr><td>2025</td><td>GR00T N1</td><td>2.2B（Eagle-2 VLM 1.3B + DiT，扩散 Transformer）</td><td>双系统：VLM 约 10 Hz，DiT 最高 120 Hz</td><td>数据金字塔：人类视频 + 仿真 + 真机</td><td>人形专用基础模型；慢系统出语义，快系统出 16 步动作块</td></tr>
+                        <tr><td>2025</td><td>Helix</td><td>S2 7B + S1 80M</td><td>S2 约 7-9 Hz，S1 约 200 Hz</td><td>Figure 自采真机数据（未完整公开）</td><td>双系统端到端联合训练；S1 只有 80M，证明快层不需要大模型</td></tr>
+                        <tr><td>2025</td><td>π0.5</td><td>3B 级</td><td>50 Hz 级动作块</td><td>异构数据协同训练（含跨本体、网络数据）</td><td>开放世界泛化：新房间、新物体；用“知识隔离”防止遗忘</td></tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">式 1-1 · 动作块如何决定闭环决策率</span>
+                    $$ T_{\text{chunk}}=\frac{H}{f_c},\qquad f_{\text{decision}}=\frac{1}{T_{\text{chunk}}}=\frac{f_c}{H} $$
+                </div>
+                <p>$H$ 为一次前向输出的动作步数，$f_c$ 为动作执行频率。π0 取 $H=50,\ f_c=50\ \text{Hz}$，一次推理覆盖 1 s；RT-2 取 $H=1,\ f_c=3\ \text{Hz}$，每 333 ms 必须重新推理。两者对推理延迟的容忍度（单次推理最多能花的时间）差 3 倍（1 s vs 0.333 s）——这就是“动作块”比“模型变小”更关键的原因。</p>
+                <p class="warning"><strong>读表注意</strong>：表中的“控制频率”是<strong>端到端动作输出频率</strong>，不是伺服环 1 kHz。RT-2 的 1-3 Hz 指 55B 模型每次前向给出一个动作；π0 的 50 Hz 指流匹配一次性生成 50 步动作块，底层仍由 1 kHz 伺服执行。把两者混为一谈，会得出“VLA 不能做机器人”的错误结论。</p>
+            </div>
+        </section>
+
+        <!-- Slide 6: 技术栈分层 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>技术栈分层：大脑 / 小脑 / 本体</h2>
+                <pre><code class="language-text">┌──────────────────────────────────────────────────────────────┐
+│ 大脑 System 2（VLM / VLA 慢思考）              1-10 Hz       │
+│   指令理解 · 任务分解 · 场景常识 · 失败诊断                   │
+└───────────────────────────┬──────────────────────────────────┘
+                            │ 子目标文本 / 潜在向量 / 动作块 chunk
+┌───────────────────────────▼──────────────────────────────────┐
+│ 小脑 System 1（高频运动策略）                  50-500 Hz     │
+│   视觉运动策略(π0/Helix S1/ACT) · RL 策略 · WBC/MPC          │
+│   输出：关节位置/速度/力矩指令                                │
+└───────────────────────────┬──────────────────────────────────┘
+                            │ 总线指令（EtherCAT 1 kHz / CAN-FD）
+┌───────────────────────────▼──────────────────────────────────┐
+│ 本体（执行器 + 传感器）                        伺服环 1 kHz   │
+│   电机·减速器·编码器 | 相机·IMU·六维力·触觉                   │
+└──────────────────────────────────────────────────────────────┘</code></pre>
+                <p>图中 WBC/MPC 分别是全身控制（whole-body control）与模型预测控制（model predictive control）；EtherCAT / CAN-FD 是工业实时总线，IMU 是惯性测量单元，展开见第 2 章。</p>
+                <table>
+                    <thead>
+                        <tr><th>层</th><th>典型频率</th><th>典型接口</th><th>代表实现</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>大脑</td><td>1-10 Hz（受推理延迟限制）</td><td>语言 / 潜向量 / 稀疏路点</td><td>SayCan、RT-2、Helix S2、GR00T N1 System 2</td></tr>
+                        <tr><td>小脑</td><td>50-500 Hz（策略前向 + 插值）</td><td>动作块（如 50 步 @50 Hz）、关节指令流</td><td>π0 动作专家、Diffusion Policy、ANYmal RL 策略、全身控制器</td></tr>
+                        <tr><td>本体</td><td>位置/电流伺服环 1-20 kHz</td><td>力矩/位置/速度指令 + 编码器反馈</td><td>关节驱动板、FPGA 伺服环</td></tr>
+                    </tbody>
+                </table>
+                <p>分层的工程理由：<strong>语义可以慢，平衡不能慢</strong>。VLM 一次前向 100-1000 ms，而双足动态平衡要求 ≥200 Hz 反馈——只能靠小脑层在两次“大脑输出”之间高频插值闭环。详见 <a href="8-vla-models.html">8 · VLA 模型</a> 与 <a href="10-locomotion-control.html">10 · 移动与全身控制</a>。</p>
+                <p><strong>接口带宽也要算</strong>：3 路 640×480×3 字节、30 fps 的相机原始数据是 $3\times640\times480\times3\times30\approx83\ \text{MB/s}$，已占千兆网 66%（千兆网即 1 Gbps，有效带宽按 125 MB/s 计）；8 路则必须上 GMSL（车载相机串行链路）或硬件压缩。40 个关节的位置/速度/力矩按 1 kHz 上行只有 $40\times3\times4\times1000=480\ \text{kB/s}$，真正的大头是图像，不是关节状态。动作块 50 步 × 32 维 × 4 字节只有 6.4 kB，慢层到快层的控制通路几乎不占带宽。</p>
+            </div>
+        </section>
+
+        <!-- Slide 7: LLM 与具身的数量级差别 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>LLM 与具身智能：差的不只是“输出动作”</h2>
+                <p>结论先行：两者在<strong>数据量上差 4-5 个数量级，在控制频率上差 2-3 个数量级，在失败代价上差一个“可撤销性”</strong>。把 LLM 的 scaling law（规模定律：性能随数据与参数量按幂律提升）直接搬到机器人，会同时低估数据成本、高估推理速度。</p>
+                <table>
+                    <thead>
+                        <tr><th>维度</th><th>离身 LLM</th><th>具身闭环</th><th>数量级差</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>训练数据</td><td>10-15 T tokens 文本</td><td>OXE 约 100 万条轨迹，折合 $10^{8}$-$10^{9}$ 帧</td><td>4-5 个数量级</td></tr>
+                        <tr><td>参数规模（M=百万，B=十亿，T=万亿）</td><td>7B-1T</td><td>VLA 35M-7B（常用 3-7B）</td><td>10-100 倍</td></tr>
+                        <tr><td>单次推理</td><td>0.1-3 s 生成数百 token</td><td>10-200 ms 必须给出动作</td><td>10-100 倍更紧</td></tr>
+                        <tr><td>控制频率</td><td>20-100 token/s</td><td>策略 1-50 Hz；伺服 1-20 kHz</td><td>2-3 个数量级</td></tr>
+                        <tr><td>输出空间</td><td>离散词表，1 维序列</td><td>7-50 维连续动作 + 力矩/位置约束</td><td>连续、有物理可行域</td></tr>
+                        <tr><td>错误代价</td><td>可撤销：重新生成</td><td>不可撤销：打碎、碰撞、伤人</td><td>定性差异</td></tr>
+                        <tr><td>评测</td><td>基准准确率、困惑度</td><td>N 次 rollout 的成功率 + 置信区间 + 每小时干预次数</td><td>统计成本高</td></tr>
+                        <tr><td>数据采集</td><td>网页爬取，边际成本近零</td><td>遥操作约 1 条短演示/分钟，单条 0.3-3 美元（含人力与设备折旧）</td><td>4-6 个数量级</td></tr>
+                    </tbody>
+                </table>
+                <p>表中 M/B/T 分别为百万/十亿/万亿参数，token 为模型处理的最小单元（第 0 章已定义）。</p>
+                <div class="eq-block"><span class="eq-label">式 1-2 · 延迟必须小于对象时间常数</span>
+                    $$ L\le\frac{\tau_{\text{plant}}}{3} $$
+                </div>
+                <p>式 1-2 的 1/3 来自相位余量：把 $L=\tau_{\text{plant}}/3$ 代入 0 章 Q6 的 $\Delta\phi=2\pi f\tau$，在 $f\approx1/(2\pi\tau_{\text{plant}})$ 处得 $\Delta\phi\approx0.33\ \text{rad}\approx19^\circ$，约占 45° 裕度的四成；再大就吃掉一半稳定裕度。</p>
+                <p>$\tau_{\text{plant}}$ 是对象的主导时间常数。双足平衡约 0.1-0.3 s，代入得 $L\le30$-100 ms；桌面抓取约 0.5-1 s，得 $L\le170$-330 ms。7B VLA 的 146 ms（第 16 页逐段拆解）对抓取够用，对平衡不够——所以双足必须把 VLA 放在 10 Hz 慢环，外面再套 200 Hz-1 kHz 的快环。</p>
+                <h3>为什么“更大的 LLM”不等于“更好的机器人”</h3>
+                <ul>
+                    <li><strong>数据分布不同</strong>：文本覆盖的是人类可描述的知识；机器人数据覆盖的是“本体 × 场景 × 物体 × 接触模式”，后者的组合爆炸远未覆盖。</li>
+                    <li><strong>闭环会放大错误</strong>：LLM 一次答错只影响一段文本；策略一步偏 1%，后续观测被自己的动作改变，误差按闭环增益累积（第 13 页给出数值例子）。</li>
+                    <li><strong>延迟是硬约束</strong>：55B RT-2 的 1-3 Hz 只能做慢速桌面任务；要把频率拉到 50 Hz，要么用 3B 级模型 + 动作块，要么把大模型移出控制环。</li>
+                </ul>
+                <p class="conclusion"><span class="highlight">一句话：</span>LLM 的对手是“别的模型”，具身智能的对手是“牛顿力学 + 实时性 + 不可逆性”。</p>
+            </div>
+        </section>
+
+        <!-- Slide 8: 与相邻领域的边界 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>与相邻领域的边界：吸收了什么，剩下什么</h2>
+                <table>
+                    <thead>
+                        <tr><th>领域</th><th>关注点</th><th>典型工具</th><th>被具身智能吸收的部分</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>经典机器人学</td><td>机构、运动学/动力学、控制、规划</td><td>ROS 2、MoveIt、MuJoCo、Pinocchio</td><td>坐标系与标定、IK/雅可比、模型预测控制——成为学习方法的先验与接口（<a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a>）</td></tr>
+                        <tr><td>计算机视觉</td><td>从图像恢复语义与几何</td><td>CNN/ViT、检测分割、6D 位姿估计</td><td>VLM 骨干直接复用；但具身场景更强调<strong>动作相关表征</strong>（affordance、可抓取性）与低延迟（<a href="5-perception-state.html">5 · 感知与状态估计</a>）</td></tr>
+                        <tr><td>强化学习</td><td>奖励驱动的策略优化</td><td>PPO/SAC、Isaac Lab、Brax</td><td>大规模并行 sim-to-real 成为 locomotion 默认解法；操作领域因奖励难定义而退居其次（<a href="6-reinforcement-learning.html">6 · 强化学习</a>）</td></tr>
+                        <tr><td>多模态大模型</td><td>语言-视觉-动作的统一表征</td><td>PaLI/Gemma/Qwen-VL 骨干、动作离散化/扩散头</td><td>提供了语义常识与指令泛化，是“大脑层”的基座（<a href="8-vla-models.html">8 · VLA 模型</a>）</td></tr>
+                        <tr><td>工业自动化</td><td>结构化环境下的节拍、精度、可靠性</td><td>PLC、工业总线、示教器、安全标准</td><td>工程纪律（可靠性指标、安全认证、产线集成）正在被具身公司反向学习（<a href="13-deployment-safety.html">13 · 部署与安全</a>）</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">具身智能不是新学科替代旧学科，而是把五个领域的成果按“闭环实时性”重新组装。</span>判断一个工作是否“具身”，看它是否处理动作-感知耦合与物理不可逆性。</p>
+            </div>
+        </section>
+
+        <!-- Slide 7: 三条技术路线 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>三条技术路线之争（截至 2026 年）</h2>
+                <table>
+                    <thead>
+                        <tr><th></th><th>端到端 VLA</th><th>分层（VLM 规划 + 低层技能库）</th><th>模块化管线（感知+规划+控制）</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>代表工作</td><td>RT-2、OpenVLA、π0/π0.5、Helix（S1+S2 联合训练）、GO-1</td><td>SayCan、VoxPoser、Code as Policies、Inner Monologue</td><td>传统 SMPA、MoveIt+行为树、多数工业方案</td></tr>
+                        <tr><td>核心主张</td><td>感知到动作可微，数据足够时联合优化最优</td><td>语义交给大模型，物理交给已验证的技能原语</td><td>每模块可测试、可认证、可替换</td></tr>
+                        <tr><td>优点</td><td>反应式闭环，能处理接触丰富的任务；跨任务泛化最好</td><td>技能可复用可审计；对数据量要求低；失败可定位到层</td><td>行为可预测，精度与安全性有保证；不需要 GPU 集群</td></tr>
+                        <tr><td>代价</td><td>数据饥渴（π0 级约需 1 万小时遥操作、7 种本体）；黑盒难认证；推理算力大</td><td>接口是瓶颈：原语库外的任务无法完成；层间信息损失（如力反馈传不回规划器）</td><td>误差级联；开发周期长；对非结构化环境泛化差</td></tr>
+                        <tr><td>典型失效模式</td><td>分布外场景静默输出错误动作；长程任务漂移累积</td><td>可行性打分错误导致选错原语；原语参数（如抓取点）估计失败</td><td>感知模块误检导致规划器“自信地规划出碰撞”；接触建模缺失导致执行失败</td></tr>
+                    </tbody>
+                </table>
+                <p>现实趋势是<strong>收敛</strong>：Helix、GR00T N1 名义上端到端，实际保留双系统分层（慢 VLM + 快策略）；工业落地则普遍在端到端策略外包一层安全监控（见 <a href="13-deployment-safety.html">13 · 部署与安全</a>）。路线之争已转化为“分层放在模型内部还是模型外部”之争。</p>
+            </div>
+        </section>
+
+        <!-- Slide 8: 数据金字塔 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>数据金字塔：规模与技能信息的交换</h2>
+                <pre><code class="language-text">                        ┌─────────┐
+                        │ 真机遥操作 │ 10^5-10^6 条轨迹（OXE≈100万，AgiBot World 百万级）
+                      ┌─┴─────────┴─┐  含真实动作标签+接触动力学；单条成本约数十美元级
+                      │  仿真合成     │ 10^7-10^9 样本；边际成本≈电费；存在 sim-to-real 域差
+                    ┌─┴─────────────┴─┐
+                    │  人类视频         │ 10^8-10^9 小时级；有物理常识与任务结构，无动作标签
+                  ┌─┴─────────────────┴─┐
+                  │ 互联网图文 / VLM 预训练 │ 10^12+ tokens；语义、常识、指令跟随
+                  └─────────────────────┘
+   ▲ 每条数据的动作信息量 / 边际成本      ▼ 数据总量（自上而下递增）</code></pre>
+                <table>
+                    <thead>
+                        <tr><th>层</th><th>可获得的能力</th><th>不可获得的能力</th><th>代表工作</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>互联网图文</td><td>语义、指令跟随、物体常识</td><td>任何动力学与控制信息</td><td>VLM 骨干（PaLI、Gemma、Qwen-VL）</td></tr>
+                        <tr><td>人类视频</td><td>任务分解先验、接触事件、affordance</td><td>动作标签（无本体、无力矩）；视角与本体不匹配</td><td>RT-H、EgoMimic、GR00T 视频预训练、1X 世界模型</td></tr>
+                        <tr><td>仿真合成</td><td>大规模动作标签、并行 RL、可重置</td><td>真实接触/摩擦/传感噪声保真度</td><td>Isaac Lab、Genesis、RoboCasa、MimicGen 类数据增广</td></tr>
+                        <tr><td>真机遥操作</td><td>真实动作-结果闭环，最高价值</td><td>规模受采集速度限制（约每分钟 1 条短程演示）</td><td>OXE、AgiBot World、RoboMIND、DROID</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>把“百万条”换算成人力</strong>：一名熟练操作员约 1 分钟采 1 条短演示，8 小时/天约 480 条；采 100 万条需要 2083 人·天，约 5.7 人·年。100 台机器人并行、每天 8 小时，则约 21 天。这解释了为什么 OXE 由数十家实验室拼数据、AgiBot World 要用百台级机器人建“数据工厂”——<strong>数据规模问题首先是组织问题，不是存储问题</strong>。仿真侧则相反：4096 个环境 × 100 Hz = 41 万步/秒，$10^{7}$ 步约 24 秒，边际成本接近电费。</p>
+                <p><strong>机器人数据的 scaling law 成立吗？</strong>RT-2、Octo、OpenVLA、π0.5 的实验显示：真机数据从 1 万→10 万→100 万条，下游成功率持续上升但呈<strong>次线性</strong>；且异构本体数据存在“互相稀释”与“互相促进”并存的复杂关系（OXE 中 RT-1-X 在部分本体上超过单本体基线）。与 LLM 不同，具身数据的<strong>分布覆盖</strong>（本体×场景×物体）比总量更关键。详见 <a href="11-data-teleoperation.html">11 · 数据与遥操作</a>。</p>
+            </div>
+        </section>
+
+        <!-- Slide 9: 闭环误差放大 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>闭环误差放大：1% 的每步偏差，20 步后是多少</h2>
+                <p>结论先行：<strong>开环误差按加法累积，闭环误差按乘法累积。</strong>每步只放大 1%，20 步后是 22%；每步放大 5%，20 步后是 2.65 倍；每步放大 10%，50 步后超过 100 倍。</p>
+                <p>把每一步的跟踪误差 $e_k$ 线性化。理想情况 $e_{k+1}=0$；若标定偏差、延迟或模型误差让每次修正“过头”一个比例 $\gamma$，则</p>
+                <div class="eq-block"><span class="eq-label">式 1-3 · 误差的乘法累积</span>
+                    $$ e_{k+1}=(1+\gamma)e_k+w_k $$
+                    $$ e_N=(1+\gamma)^{N}e_0+\sum_{j=0}^{N-1}(1+\gamma)^{N-1-j}w_j $$
+                </div>
+                <p>第二式由第一式逐项展开：初值被连乘 $N$ 次，第 $j$ 步的扰动只剩 $N-1-j$ 次放大。</p>
+                <p>$\gamma>0$ 表示误差被放大，$\gamma<0$ 表示控制器在收缩。$w_k$ 是每步的新扰动（传感噪声、接触滑移）。只要 $|1+\gamma|\lt 1$，初值误差会衰减；但只要 $\gamma>0$，任何非零初值都会指数增长。</p>
+                <table>
+                    <thead><tr><th>每步增益 $\gamma$</th><th>$N=10$</th><th>$N=20$</th><th>$N=50$</th><th>含义</th></tr></thead>
+                    <tbody>
+                        <tr><td>$-20\%$（强收缩）</td><td>0.107</td><td>0.0115</td><td>$1.4\times10^{-5}$</td><td>误差快速收敛，但增益过高会振荡</td></tr>
+                        <tr><td>$-2\%$（弱收缩）</td><td>0.817</td><td>0.668</td><td>0.364</td><td>稳定但收敛慢，残余误差大</td></tr>
+                        <tr><td>$0$（临界）</td><td>1.000</td><td>1.000</td><td>1.000</td><td>误差不放大也不消除</td></tr>
+                        <tr><td>$+1\%$</td><td>1.105</td><td>1.220</td><td>1.645</td><td>20 步后多出 22%</td></tr>
+                        <tr><td>$+3\%$</td><td>1.344</td><td>1.806</td><td>4.384</td><td>50 步后 4.4 倍</td></tr>
+                        <tr><td>$+5\%$</td><td>1.629</td><td>2.653</td><td>11.47</td><td>20 步后 2.65 倍</td></tr>
+                        <tr><td>$+10\%$</td><td>2.594</td><td>6.728</td><td>117.4</td><td>50 步后彻底失控</td></tr>
+                    </tbody>
+                </table>
+                <p>反过来用：若 20 步内总误差不得超过 10%，则每步允许的放大率是 $1.1^{1/20}-1=0.48\%$。这比“感觉差不多”严格得多——<strong>长程任务对单步精度的要求，随步数指数变紧</strong>。</p>
+                <div class="eq-block"><span class="eq-label">式 1-4 · 固定偏差下的稳态误差</span>
+                    $$ e_{k+1}=(1-K)e_k+b\quad\Rightarrow\quad e_\infty=\frac{b}{K} $$
+                </div>
+                <p>令 $e_{k+1}=e_k=e_\infty$ 即得 $e_\infty=b/K$。这是视觉伺服（用相机反馈闭环控制末端）与轨迹跟踪的经典结论：控制器增益 $K$ 越小，稳态误差越大。例：标定偏差 $b=1\ \text{mm}$、$K=0.2$，稳态误差 5 mm；若抓取容差 3 mm，则必须把 $K$ 提到 0.33 以上，或把 $b$ 标到 0.6 mm 以内。工程上“加增益”和“提标定”是两条独立的路，后者不会牺牲稳定性。</p>
+                <p class="warning"><strong>与 VLA 的关系</strong>：动作块执行期间是开环的。若块长 1 s、末端速度 0.2 m/s，块内不修正就会漂 20 cm；所以块内必须有底层伺服/阻抗环（阻抗控制：让末端表现得像弹簧-阻尼），块间必须有新观测。动作块不是“免闭环”，而是把闭环周期从 20 ms 拉长到 1 s，<strong>误差放大指数随之变大</strong>。</p>
+            </div>
+        </section>
+
+        <!-- Slide 10: 产业地图 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>产业地图（截至 2026 年初的公开信息）</h2>
+                <table>
+                    <thead>
+                        <tr><th>公司/机构</th><th>路线</th><th>代表产品 / 系统</th><th>融资与量产状态（公开报道口径）</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>Figure AI（美）</td><td>本体+模型全栈</td><td>Figure 02/03、Helix 双系统 VLA</td><td>2025 年 C 轮 15 亿美元；BotQ 产线规划年产万台级，BMW 产线试点</td></tr>
+                        <tr><td>Tesla（美）</td><td>全栈，复用车规供应链与 FSD（特斯拉辅助驾驶系统）数据体系</td><td>Optimus Gen 2/3</td><td>自有工厂内部试点为主，对外交付时间多次推迟</td></tr>
+                        <tr><td>1X Technologies（挪/美）</td><td>家庭场景，强调安全柔顺与低噪声</td><td>NEO 家用人形，2025 年开放预售</td><td>OpenAI 参投；配套 1X World Model 做策略评测</td></tr>
+                        <tr><td>Agility Robotics（美）</td><td>物流搬运垂直场景，RaaS（机器人即服务，按使用量付费）模式</td><td>Digit（双足，负载约 16 kg）</td><td>RoboFab 工厂宣称万台级年产能；GXO 等仓库部署</td></tr>
+                        <tr><td>Boston Dynamics（美/现代）</td><td>极限运动能力 + 大模型控制</td><td>全电动 Atlas（2024 发布）</td><td>与丰田研究院（TRI）合作学习式控制；现代工厂试点</td></tr>
+                        <tr><td>Physical Intelligence（美）</td><td>模型层，不做本体</td><td>π0、π0.5、openpi 开源</td><td>2024 年融资 4 亿美元，2025 年再融资后估值数十亿美元级</td></tr>
+                        <tr><td>Skild AI（美）</td><td>通用“机器人大脑”基础模型</td><td>Skild Brain（跨本体）</td><td>2024-2025 年完成多轮大额融资，产品细节公开较少</td></tr>
+                        <tr><td>Google DeepMind（美/英）</td><td>模型层 + 硬件合作</td><td>RT-2、Gemini Robotics 1.5、ALOHA Unleashed</td><td>与 Apptronik 等本体厂商合作；以论文与 API 输出为主</td></tr>
+                        <tr><td>宇树 Unitree（中）</td><td>低成本硬件走量</td><td>G1（9.9 万元起）、H1、四足 Go2/B2</td><td>出货量全球领先，是科研教育事实标准平台；已启动 IPO 辅导</td></tr>
+                        <tr><td>智元 AgiBot（中）</td><td>全栈 + 数据工厂</td><td>远征 A2、灵犀 X 系列、GO-1 模型、AgiBot World 数据集</td><td>2025 年宣布数千台级下线；开源百万级真机数据集</td></tr>
+                        <tr><td>银河通用 Galbot（中）</td><td>仿真合成数据驱动</td><td>轮式双臂 G1、GraspVLA</td><td>药店/零售无人值守场景落地；大额融资</td></tr>
+                        <tr><td>星海图 Galaxea（中）</td><td>开源软硬件生态</td><td>R1 人形（2025 开源整机）、G1 轮式双臂</td><td>以开发者生态与数据开源为差异化</td></tr>
+                        <tr><td>傅利叶 Fourier（中）</td><td>康复医疗背景延伸至通用人形</td><td>GR-1/GR-2/GR-3</td><td>面向高校科研机构批量出货</td></tr>
+                        <tr><td>加速进化 Booster（中）</td><td>低成本科研/教育人形</td><td>T1（万元级-十万元级）</td><td>机器人足球、教育市场为主</td></tr>
+                        <tr><td>非夕 Flexiv（中）</td><td>力控自适应机械臂（非人形）</td><td>拂晓 Rizon</td><td>7 轴全关节力控，工业精密装配与研究平台</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning">表中融资额、产能与价格为<strong>公开报道口径</strong>，可能滞后或含宣传成分；课堂上引用时请标注信息日期与来源。</p>
+            </div>
+        </section>
+
+        <!-- Slide 10: 评测与基准 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>评测与基准：怎么比较两个具身模型</h2>
+                <table>
+                    <thead>
+                        <tr><th>基准</th><th>类型</th><th>规模与测什么</th><th>局限</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>LIBERO</td><td>仿真（robosuite）</td><td>4 个套件共 130 个任务，测空间/物体/目标泛化与终身学习</td><td>布局固定，策略可过拟合到仿真资产</td></tr>
+                        <tr><td>SIMPLER</td><td>仿真（real-to-sim 代理）</td><td>1:1 复刻 RT-1/Octo/OpenVLA 真机评测场景，宣称与真机成功率强相关</td><td>相关性基于少数模型验证；对视觉域变化敏感</td></tr>
+                        <tr><td>CALVIN</td><td>仿真</td><td>语言条件长程链式任务（连续完成 5 个子任务计满分），4 套环境</td><td>“平均链长”指标对早期失败不敏感</td></tr>
+                        <tr><td>ManiSkill3</td><td>仿真（SAPIEN，GPU 并行）</td><td>数千 FPS 并行评测，含软体/流体/铰接物体</td><td>接触求解保真度仍低于真机</td></tr>
+                        <tr><td>RLBench</td><td>仿真（CoppeliaSim）</td><td>100 个任务，关键帧监督</td><td>CPU 仿真慢；新工作已迁移到并行仿真基准</td></tr>
+                        <tr><td>RoboCasa</td><td>仿真（MuJoCo）</td><td>厨房级场景，120+ 场景、2500+ 物体资产、100 任务</td><td>AI 生成资产质量参差；sim-to-real 验证少</td></tr>
+                        <tr><td>BEHAVIOR-1K</td><td>仿真（OmniGibson）</td><td>1000 个日常活动，含流体、变形、温度等物理状态</td><td>算力开销极大，完整评测罕见</td></tr>
+                        <tr><td>Open X-Embodiment</td><td>真机数据集合</td><td>22 种本体、100 万+ 轨迹、527 项技能标注</td><td>是训练集而非标准评测集；各实验室协议不可比</td></tr>
+                        <tr><td>AgiBot World</td><td>真机数据集合</td><td>百台级机器人采集的百万级轨迹，含双臂/灵巧手/长程任务</td><td>同上；且采集工厂环境与家庭环境有差距</td></tr>
+                        <tr><td>RoboMIND</td><td>真机数据集合</td><td>10 万+ 条多本体遥操作示范（Franka、松灵、宇树人形等）</td><td>同上</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>仿真代理评测的可信度问题</strong>：仿真成功率与真机成功率只在“视觉与动力学都贴近复刻”时才相关（SIMPLER 的前提）；一旦策略利用了仿真器缺陷（穿模、无摩擦噪声、理想延迟），仿真高分反而预示真机失败。可信的评测链是：<em>并行仿真筛超参 → 高保真仿真代理评测 → 真机 ≥50 次 rollout 报成功率与置信区间</em>。</p>
+                <p><strong>评测的数学与账单</strong>：50 次 rollout、单次 60 s、含复位 30 s，一个策略就是 75 min（$50\times90\ \text{s}$）；比较 3 个策略、每个 3 个种子，约 11 h 纯机时（$9\times75$ min），还不含换物体与场景布置。若真机成功率 80%，50 次的 95% 区间约 ±11%；要压到 ±5%，需约 250 次，即 $250\times90\ \text{s}\approx6.3$ h/策略。仿真侧 4096 环境并行可以在几分钟内跑完 10 万次，但 sim-to-real 的相关性要单独验证（第 4 章）。</p>
+            </div>
+        </section>
+
+        <!-- Slide 12: 端到端延迟预算 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>端到端延迟预算：146 ms 从哪来，花在哪</h2>
+                <p>结论先行：<strong>7B VLA 的端到端延迟约 146 ms（式 1-5 六段之和），其中推理占 120 ms（82%）；快策略路径约 27 ms，相差 5.4 倍。</strong>延迟不是“模型前向时间”，而是从快门打开到电机响应的整条链路。</p>
+                <figure class="concept-figure">
+                <img src="./images/13-latency-budget.svg" alt="端到端延迟预算瀑布图：VLA 路径曝光 10 毫秒、传输 5、预处理 4、7B 推理 120、后处理与 IK 3、通信 2、伺服 2，合计约 146 毫秒；快策略路径曝光 10、预处理 3、小策略 8、IK 2、通信 2、伺服 2，合计约 27 毫秒。下方对比伺服 1 毫秒、策略 10 到 20 毫秒与 VLA 146 毫秒三个周期，并给出相位滞后、抖动与时间戳错位的代价。" loading="lazy">
+                <figcaption>
+                <span class="fig-tag">图 1-2</span>
+                两条路径按各自总时长归一化：上条 146 ms 中 120 ms 是 7B 推理，下条 27 ms 中小策略只占 8 ms。读图时盯住<strong>最长的一段</strong>——想降延迟，先换模型或加动作块，而不是优化 2 ms 的通信。
+                对应本章结论：VLA 必须放在慢环，用动作块覆盖推理时间；快环负责 1 kHz 的稳定与柔顺。
+                </figcaption>
+                </figure>
+                <div class="eq-block"><span class="eq-label">式 1-5 · 端到端延迟分解</span>
+                    $$ L_{\text{e2e}}=L_{\text{exp}}+L_{\text{tx}}+L_{\text{pre}}+L_{\text{inf}}+L_{\text{post}}+L_{\text{servo}} $$
+                </div>
+                <table>
+                    <thead><tr><th>阶段</th><th>VLA 路径</th><th>快策略路径</th><th>能否压缩</th></tr></thead>
+                    <tbody>
+                        <tr><td>曝光 + 读出</td><td>10 ms</td><td>10 ms</td><td>提高帧率可减，但曝光下限受光照限制</td></tr>
+                        <tr><td>传输</td><td>5 ms</td><td>0（同板）</td><td>GMSL / 千兆网；Wi-Fi 抖动不可控</td></tr>
+                        <tr><td>预处理</td><td>4 ms</td><td>3 ms</td><td>分辨率减半约省 40%</td></tr>
+                        <tr><td>模型推理</td><td>120 ms（7B）</td><td>8 ms（80M 级）</td><td>量化、蒸馏、动作块；这是主项</td></tr>
+                        <tr><td>后处理 / IK（逆运动学）</td><td>3 ms</td><td>2 ms</td><td>预先算好解析 IK 可到 &lt;1 ms</td></tr>
+                        <tr><td>通信 + 伺服</td><td>4 ms</td><td>4 ms</td><td>EtherCAT 可到 &lt;1 ms</td></tr>
+                        <tr><td>合计</td><td>约 146 ms</td><td>约 27 ms</td><td>差 5.4 倍</td></tr>
+                    </tbody>
+                </table>
+                <div class="eq-block"><span class="eq-label">式 1-6 · 延迟的两种代价</span>
+                    $$ \Delta\phi=2\pi fL,\qquad d=vL $$
+                </div>
+                <p>第一式与 0 章 Q6 的 $\Delta\phi=2\pi f\tau$ 同源，只是把延迟记作 $L$；第二式是“延迟 × 速度 = 空间滞后”的定义式。</p>
+                <p>$\Delta\phi$ 是延迟在频率 $f$ 处引入的相位滞后，$d$ 是末端以速度 $v$ 运动时的空间滞后。代入 $L=0.146\ \text{s}$、$v=1\ \text{m/s}$：空间滞后 14.6 cm，大于多数抓取容差；在 2 Hz 处相位滞后 $2\pi\times2\times0.146=1.83\ \text{rad}=105^\circ$，已经越过负反馈的稳定边界。快环 $L=0.027\ \text{s}$ 在 1 Hz 处仅 9.7°，到 10 Hz 已 97°，50 Hz 处滞后 486°（超过一个完整周期）——27 ms 的环只能把带宽做到几 Hz，不能因为“快”就以为能管 50 Hz。</p>
+                <p><strong>三个工程结论</strong>：① 延迟的统计量要看 <strong>P99 而非均值</strong>，动作块长度必须覆盖 P99，否则偶发卡顿直接打断闭环；② 时间戳要从<strong>曝光中心</strong>开始算，不是“拿到图像”的时刻，否则 20 ms 错位在 1 m/s 下就是 2 cm；③ 省延迟的优先级是“换模型 → 加动作块 → 减分辨率 → 优化通信”，前两项是数量级，后两项是毫秒级。</p>
+                <p class="warning"><strong>常见误判</strong>：把模型前向 120 ms 当成端到端延迟，得出“10 Hz 够用”的结论；忽略了曝光、传输、预处理与伺服，实际只有 6.8 Hz。反过来，把 P99 400 ms 的偶发卡顿藏进平均值，会在真机上表现为“平均很顺、偶尔撞桌”。</p>
+            </div>
+        </section>
+
+        <!-- Slide 13: 开放难题 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>开放难题清单（本课程后半部分逐一展开）</h2>
+                <ul>
+                    <li><strong>泛化三连</strong>：新物体（几何/材质/质量）、新场景（光照/背景/布局）、新指令（组合式语言）——目前 VLA 在训练分布内成功率高（可达 90%+），分布外急剧下降；π0.5 显示异构协同训练可部分缓解，但未见根除。</li>
+                    <li><strong>长程任务与失败恢复</strong>：单步成功率 95% 的 20 步任务，整体成功率只有 $0.95^{20}\approx 36\%$。需要显式的失败检测、重规划与恢复策略（12 · 世界模型 提供“预演”手段）。</li>
+                    <li><strong>精确力控与接触丰富操作</strong>：插拔、拧紧、布料折叠——接触是非光滑、混合动态的，纯位置控制的模仿学习在这些任务上系统性失败。量级感受：插孔间隙 0.1-0.5 mm，接触刚度 $10^{4}$-$10^{6}\ \text{N/m}$，0.1 mm 位置误差在 $10^{5}\ \text{N/m}$ 的接触上就是 10 N，足以卡死或压坏零件。</li>
+                    <li><strong>数据规模与成本</strong>：真机数据每分钟仅产出约 1 条短演示；能否用人类视频+仿真把真机需求压低 1-2 个数量级，是行业最贵的开放问题。</li>
+                    <li><strong>评测可信度</strong>：真机评测昂贵且不可比，仿真代理评测又可能被“钻空子”；缺少像 MMLU 之于 LLM 的公认榜单。</li>
+                    <li><strong>安全与认证</strong>：学习式策略是黑盒，现有功能安全标准（ISO 10218 / ISO 13482 / TS 15066）都基于可分析系统；如何给神经网络策略做安全包络与认证，尚无共识（<a href="13-deployment-safety.html">13 · 部署与安全</a>）。</li>
+                    <li><strong>硬件成本与可靠性</strong>：人形整机仍在数十万元级，减速器/丝杠/力传感器占大头；MTBF（平均无故障时间）数据几乎无厂商公开。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- Slide 12: 如何看 demo 视频 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>方法论：如何批判性地看 demo 视频</h2>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>看到任何人形机器人叠衣服视频时，依次问五个问题</h3>
+                        <p>1) 成功率是多少？总共试验了多少次？<br>
+                           2) 视频是否剪辑（cut）？机位切换处往往是失败点。<br>
+                           3) 是自主运行还是人在遥操作（teleoperation）？注意动作的流畅度与停顿模式。<br>
+                           4) 失败之后机器人做了什么？会恢复还是僵住？<br>
+                           5) 有没有对应的论文/开源代码/第三方复现？</p>
+                        <div class="answer-section">
+                            <p>合格的证据链：<strong>论文报告 N≥50 次 rollout 的成功率与标准差 + 未剪辑的长镜头视频 + 开源代码或权重 + 至少一个第三方复现</strong>。只有剪辑视频和新闻稿的，按“能力未知”处理。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning">宣传与可复现论文的差距是本领域最大的噪声源。常见手法：遥操作冒充自主、精选 1 次成功掩盖 20 次失败、演示环境预先布置（物体位置固定、光照固定）、把“能完成”偷换成“稳定完成”。<strong>本课程所有实验报告要求附完整失败录像</strong>——这不是惩罚，而是这个领域最稀缺的科学素养。</p>
+                <table>
+                    <thead>
+                        <tr><th>证据等级</th><th>形式</th><th>可信度</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>A</td><td>同行评审论文 + 开源 + 第三方复现</td><td>高</td></tr>
+                        <tr><td>B</td><td>arXiv 预印本 + 开源代码/权重</td><td>中高</td></tr>
+                        <tr><td>C</td><td>官方长镜头未剪辑视频 + 公布试验次数</td><td>中</td></tr>
+                        <tr><td>D</td><td>发布会剪辑视频 / 新闻稿</td><td>低，仅作方向参考</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Slide: 自检清单 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则点回对应页重读。带式号的条目要求能在纸上写出代入过程。</p>
+                <table>
+                    <thead>
+                        <tr><th style="width:6%">✓</th><th style="width:56%">我能否……</th><th style="width:19%">对应页/式</th><th style="width:19%">答不出时怎么办</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>☐</td><td>用一句话说清具身智能与离身 AI 的本质差别，并各给一个数量级</td><td>「什么是具身」</td><td>重读该页表格与“三个数”</td></tr>
+                        <tr><td>☐</td><td>画出五层闭环，并标出相机、感知、VLA、策略、伺服的典型频率</td><td>图 1-1 与频率表</td><td>遮住表格，自己先填一遍</td></tr>
+                        <tr><td>☐</td><td>说出 SMPA 与包容式架构的频率差、各自代价</td><td>「思想源头」</td><td>重读两条路线的频率账</td></tr>
+                        <tr><td>☐</td><td>用式 1-1 算 π0（$H=50$、50 Hz）与 RT-2（$H=1$、3 Hz）的决策周期</td><td>式 1-1</td><td>重算 $H/f_c$：1 s 与 333 ms</td></tr>
+                        <tr><td>☐</td><td>解释“VLA 50 Hz”与“伺服 1 kHz”不是同一件事</td><td>「VLA 时间线」读表注意</td><td>重读该页 warning 段</td></tr>
+                        <tr><td>☐</td><td>写出 146 ms 的六段分解，并指出最大的一项是 120 ms 推理（82%）</td><td>式 1-5 与延迟表</td><td>逐段相加，检查是否 146 ms</td></tr>
+                        <tr><td>☐</td><td>用式 1-6 算 146 ms 在 2 Hz 处的 105° 相位，以及 1 m/s 下的 14.6 cm</td><td>式 1-6</td><td>重算 $2\pi fL$ 与 $vL$</td></tr>
+                        <tr><td>☐</td><td>算 3 路相机 83 MB/s 占千兆网 66%，并说明 8 路为何放不下</td><td>「技术栈分层」末段</td><td>重算 $640\times480\times3\times30$</td></tr>
+                        <tr><td>☐</td><td>说明动作块执行期间开环漂移：1 s × 0.2 m/s = 20 cm</td><td>「闭环误差放大」warning</td><td>重读块内为何必须有伺服</td></tr>
+                        <tr><td>☐</td><td>算单步 0.95 的 20 步 36%，并说出“总误差 10%”对应每步 0.48%</td><td>式 1-3</td><td>重读 $1.1^{1/20}-1$ 的推导</td></tr>
+                        <tr><td>☐</td><td>按 A-D 证据等级给一段 demo 视频定级，并说出它缺哪一项</td><td>「如何看 demo」</td><td>用五问逐条打勾</td></tr>
+                        <tr><td>☐</td><td>说出真机 50 次 ±11%、250 次 ±5% 的来历</td><td>「评测与基准」与式 0-3</td><td>回 0 章「要多少次 rollout」重算</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，做下一页 Q2–Q5，加上一页的 demo 五问，共 5 道；计算题错 1 道以上，回到清单里对应的式重算。</p>
+            </div>
+        </section>
+
+        <!-- Slide: 本章习题 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章习题：Q2–Q5（Q1 在第 18 页）</h2>
+                <p>第 1 题是「如何批判性地看 demo 视频」里的五问。本页 4 道覆盖延迟预算、带宽与相位、动作块与真机排错；先写答案再展开，数值题必须带单位。</p>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 2（计算）：5B VLA 的端到端延迟与动作块</h3>
+                        <p>机载 5B VLA 单次前向标称 90 ms，P99（99% 分位）为 360 ms。链路：曝光 10 ms、传输 5 ms、预处理 4 ms、后处理与 IK 3 ms、通信与伺服 4 ms。① 标称端到端延迟？② P99 端到端延迟？③ 末端 0.4 m/s 时 P99 的空间滞后？④ 动作块 $H=10$、执行 30 Hz，能否覆盖 P99？至少多少步？</p>
+                        <div class="answer-section">
+                            <p>① $L=10+5+4+90+3+4=116\ \text{ms}$。<br>
+                               ② 只把推理换成 P99：$10+5+4+360+3+4=386\ \text{ms}$。<br>
+                               ③ $d=vL=0.4\times0.386=0.154\ \text{m}=15.4\ \text{cm}$（标称只有 $0.4\times0.116=4.6\ \text{cm}$）。<br>
+                               ④ 块长 $T_{\text{chunk}}=H/f_c=10/30=0.333\ \text{s}=333\ \text{ms}$，小于 386 ms，覆盖不了：P99 已落在块外，至少 1% 的周期会“块已播完、新块未到”。要覆盖它，需 $H\ge0.386\times30=11.6$，取 $H=12$（400 ms）。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3（计算）：8 路相机的带宽与 146 ms 的相位</h3>
+                        <p>① 8 路 640×480×3 字节、30 fps 的原始图像，总带宽多少 MB/s？千兆网有效带宽按 125 MB/s 计，占用多少？压缩到 1/4 后呢？② 端到端 146 ms 在 5 Hz 处造成多少度相位滞后？这说明 VLA 能否直接放进 5 Hz 的速度环？</p>
+                        <div class="answer-section">
+                            <p>① 单路 $640\times480\times3\times30=2.76\times10^{7}\ \text{B/s}\approx27.6\ \text{MB/s}$；8 路 $=8\times27.6=221\ \text{MB/s}$。占千兆 $221/125=1.77$，即 177%，放不下；压缩 4 倍后 $55.3\ \text{MB/s}$，占 44%，可以放下。<br>
+                               ② $\Delta\phi=2\pi fL=2\pi\times5\times0.146=4.59\ \text{rad}=263^\circ$。超过 180° 意味着该频率上的负反馈已变成正反馈；VLA 只能放在 1-2 Hz 的慢环，5 Hz 速度环必须由小脑策略或伺服承担。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 4（概念判断）：推理减半，闭环频率就翻倍？</h3>
+                        <p>“7B VLA 的推理从 120 ms 量化到 60 ms，端到端延迟减半，决策频率也翻倍。”判断对错，并用本章两个公式说明。</p>
+                        <div class="answer-section">
+                            <p>错。① 端到端 146 ms 中只有 120 ms 是推理，减到 60 ms 后是 $146-60=86\ \text{ms}$，只降 41%，不是一半；曝光、传输、预处理与伺服共 26 ms 不随量化改变。② 决策频率由式 1-1 的 $f_{\text{decision}}=f_c/H$ 决定，不由推理时间决定：π0 取 $H=50$、$f_c=50\ \text{Hz}$，决策率仍是 1 Hz。量化真正买到的是 P99 余量（动作块更不容易断流）与更低的机载功耗，除非同时缩小 $H$ 或提高 $f_c$。③ 量化还可能损失精度，必须用同一批 rollout 验证成功率。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5（工程排错）：平均 150 ms，偶发 500 ms 卡顿</h3>
+                        <p>现象：平均端到端 150 ms，但每 3-5 s 出现一次约 500 ms 卡顿；3 路相机走千兆网，关节反馈 500 Hz；策略 $H=10$、30 Hz；真机上偶发撞桌。列出两个最可能原因与三条下一步。</p>
+                        <div class="answer-section">
+                            <p>原因 1：均值掩盖了 P99。$H=10$ @30 Hz 只覆盖 333 ms，500 ms 的尖峰必然断流，块与块之间出现开环空窗；撞桌就发生在“旧块已执行完、新块还没来”的窗口。<br>
+                               原因 2：网络排队。3 路 640×480×3@30 已占 $3\times27.6=83\ \text{MB/s}$，是千兆有效带宽的 66%，突发与重传会把某几帧推到 100 ms 级；若时间戳取“收到图像”而非曝光中心，还会把排队时间算错位置。<br>
+                               下一步：① 记录每一段的 P50/P99 与直方图，不再只看均值；② 用曝光中心打时间戳，检查网卡队列与丢帧计数，必要时降分辨率或改 GMSL；③ 把 $H$ 提到 15 以上（先覆盖 500 ms 的 P99，再留 20% 余量），并给动作块加超时保护——新块未到就停在上一块的末态，绝不外推。</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Slide 13: Conclusion -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章要点与后续章节</h2>
+                <p class="conclusion">
+                    <span class="highlight">① 具身智能 = 物理身体上的感知-行动闭环</span>，与离身 AI 的本质差别在于数据不可穷举、错误不可撤销、受物理与实时性约束。<br>
+                    <span class="highlight">② 历史在螺旋上升</span>：SMPA → 行为主义 → 概率机器人学 → 深度学习 → VLA，端到端与分层的争论以“双系统”形式暂时收敛。<br>
+                    <span class="highlight">③ 技术栈分三层</span>：大脑（1-10 Hz）、小脑（50-500 Hz）、本体（1 kHz 伺服），频率错配是系统设计的核心矛盾。<br>
+                    <span class="highlight">④ 数据金字塔决定路线成本</span>：真机数据最贵最准，scaling law 呈次线性且分布覆盖比总量重要。<br>
+                    <span class="highlight">⑤ 评测与批判性思维</span>：仿真代理评测有前提条件，看 demo 先问成功率、次数、是否剪辑、是否遥操作。
+                </p>
+                <table>
+                    <thead>
+                        <tr><th>下一步</th><th>内容</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td><a href="2-embodiment-hardware.html">2 · 具身本体与硬件</a></td><td>“身体”由什么构成：执行器、传感器、算力、总线——为什么本体决定算法</td></tr>
+                        <tr><td><a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a></td><td>描述与控制这个身体的数学工具</td></tr>
+                        <tr><td><a href="4-simulation-ros.html">4 · 仿真与 ROS 2</a></td><td>在哪里低成本地试错</td></tr>
+                        <tr><td><a href="0-preliminary.html">0 · 课程导论</a> / <a href="index.html">课程目录</a></td><td>学时安排、考核方式与全部章节索引</td></tr>
+                    </tbody>
+                </table>
+                <h3>全章数字速记</h3>
+                <ul>
+                    <li><strong>数据</strong>：OXE 约 100 万条轨迹，折合 $10^{8}$-$10^{9}$ 帧；LLM 语料 $10^{13}$ tokens，差 4-5 个数量级。</li>
+                    <li><strong>参数</strong>：RT-1 35M → RT-2 55B → OpenVLA 7B → π0 3.3B → GR00T N1 2.2B，不是单调增大，而是“语义够用 + 能实时”。</li>
+                    <li><strong>数据效率</strong>：π0 约 1 万小时、跨 7 种本体；Octo 仅 93M 参数却用了约 80 万条 OXE 轨迹——“小模型 + 大数据”与“大模型 + 中等数据”两条路线同时存在。</li>
+                    <li><strong>频率</strong>：RT-2 1-3 Hz → π0 50 Hz，靠动作块与流匹配；伺服仍是 1 kHz。</li>
+                    <li><strong>延迟</strong>：7B VLA 约 146 ms，快策略约 27 ms；1 m/s 下空间滞后 14.6 cm。</li>
+                    <li><strong>长程</strong>：单步 0.95，20 步整体 $0.95^{20}=0.358$；单步 0.99，20 步 0.818。</li>
+                    <li><strong>泛化</strong>：分布内成功率可达 90%+，换物体、光照或背景后常跌到 50% 以下（各论文口径不一）；LIBERO 90% 不等于真机 90%。</li>
+                    <li><strong>数据成本</strong>：一条 10 s 演示约需 1 分钟采集，100 万条约 1.7 万小时；按 20 美元/小时计约 34 万美元，与 30-300 万美元区间一致。</li>
+                    <li><strong>模型效率</strong>：RT-1 仅 35M 参数即可 3 Hz 执行 700+ 指令；参数不是唯一变量，数据覆盖与动作表示同样决定上限。</li>
+                    <li><strong>成本</strong>：遥操作约 1 条/分钟、0.3-3 美元/条；100 万条约 30-300 万美元，不含机器人折旧。</li>
+                    <li><strong>算力</strong>：OpenVLA 训练 21,500 A100·h；π0 级预训练估算 1-5 万 A100·h。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- UI Elements -->
+        <div class="progress-bar-container">
+            <div id="progress-bar"></div>
+        </div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / X</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

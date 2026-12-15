@@ -1,0 +1,674 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>A4 · 写代码控制机械臂</title>
+    <link rel="icon" href="./icons/logo.png" type="image/png">
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="./css/style.css">
+    <link rel="stylesheet" href="../prism/prism.css">
+</head>
+<body>
+    <main id="presentation">
+
+        <!-- 1 标题页 -->
+        <section class="slide title-slide active">
+            <h1>A4 · 写代码控制机械臂</h1>
+            <p>具身智能（Embodied AI）· 机械臂主线</p>
+            <strong>把“想要的角度”变成“每个时刻的力矩”：PD + 重力补偿 → 轨迹 → IK</strong>
+        </section>
+
+        <!-- 2 本章定位 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="本章定位">本章定位：从“看”到“控”</h2>
+                <div class="intro-block">
+                    <p>这是机械臂主线的第 4 章。前 3 章你一直在<strong>看</strong>：加载模型、观察关节与末端、改参数看曲线。本章换成<strong>写</strong>：自己算力矩、自己生成轨迹、自己解逆运动学（inverse kinematics, IK）。学完这一章，你手里应该有三样能直接运行的东西：</p>
+                </div>
+                <ul>
+                    <li><strong>一个 60 行以内、核心只有 20 行的关节空间（joint space）控制器</strong>：读 $q,\dot q$ → PD（proportional-derivative，比例-微分）+ 重力补偿（gravity compensation）→ 限幅 → <code>mj_step</code> → 打印指标。</li>
+                    <li><strong>一个 IK</strong>：解析法残差 $10^{-16}$ m、单次 0.1–0.3 ms；数值阻尼最小二乘法残差 $10^{-5}$ m（第 14–15 页实测）。</li>
+                    <li><strong>一条轨迹</strong>：1.5 s 五次多项式，6 关节同时动，跟踪 RMSE（均方根误差）0.78°（第 12 页）。</li>
+                </ul>
+                <table>
+                    <thead><tr><th>阶段</th><th>你给系统什么</th><th>系统回报什么</th></tr></thead>
+                    <tbody>
+                        <tr><td>机械臂第 1–3 章</td><td><code>data.ctrl</code>（力矩）</td><td>关节曲线、末端轨迹、参数影响</td></tr>
+                        <tr><td>本章</td><td>目标 $q_{\text{des}}$ 或末端 $x_{\text{des}}$</td><td>力矩 $\tau$、轨迹 $q_d(t)$、IK 解</td></tr>
+                        <tr><td>机械臂第 5 章</td><td>任务目标</td><td>状态机（state machine）、抓取成功与否</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">本章的主线只有一句：</span>控制器不是“把目标角度发给机器人”，而是“每个控制周期重新算一次该出多大力”。正文的 PD、轨迹、IK 代码与 <code>arm/lab4_control.py</code>、<code>arm/arm_lib.py</code> 同源，数字都能复现；安全层与调试代码是本章额外加的防护。</p>
+            </div>
+        </section>
+
+        <!-- 3 学这一章之前 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>学这一章之前：你需要什么</h2>
+                <div class="intro-block">
+                    <p>本章不要求你学过控制理论。只要会写 Python 循环、知道“二阶系统会振荡”、记得第 3 章的 $\tau=M\ddot q+C\dot q+g$，就够开始了。下面三行是硬前置，三项都能动手做出来再往下读。</p>
+                </div>
+                <table>
+                    <thead><tr><th>前置知识</th><th>具体到能做什么</th><th>在哪补</th><th>本章哪里用</th></tr></thead>
+                    <tbody>
+                        <tr>
+                            <td>Python 与 NumPy</td>
+                            <td>会写 <code>for</code> 循环、数组切片、<code>np.clip</code>、<code>np.linalg.solve</code>；能读懂 f-string 打印</td>
+                            <td>第 0 章「预备知识」的 Python 部分，或任意 NumPy 入门</td>
+                            <td>第 9 页控制循环、第 15 页 DLS</td>
+                        </tr>
+                        <tr>
+                            <td>二阶系统与阻尼</td>
+                            <td>知道 $\zeta\lt1$ 会振荡、$\zeta=1$ 是临界阻尼；会把 $m\ddot q+k_d\dot q+k_pq=0$ 对照标准形式</td>
+                            <td>第 3 章「刚体动力学」；普通物理的振动一节</td>
+                            <td>第 7 页临界阻尼推导</td>
+                        </tr>
+                        <tr>
+                            <td>第 3 章的 FK / 雅可比 / 动力学</td>
+                            <td>能用 $q$ 算末端位置；知道雅可比（Jacobian）$J$ 是 $3\times6$；记得 $\tau=M\ddot q+C\dot q+g$ 每一项的含义</td>
+                            <td><a href="3-kinematics-dynamics.html">3 · 运动学与动力学</a></td>
+                            <td>第 8 页重力项、第 13–15 页 IK</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>本章不要求</strong>：李雅普诺夫稳定性证明、最优控制、ROS 2。你只需要会“读误差、算力矩、看曲线”，剩下的在后续章节展开。</p>
+                <h3>热身自测（3 题；做错就回对应页）</h3>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>热身 1：算阻尼比 $\zeta$</h3>
+                        <p>把一个关节近似成 $m\ddot e+k_d\dot e+k_pe=0$（$e=q_{\text{des}}-q$ 为位置误差），取 $m=1.2$（j2 所驱动上臂的质量，第 7 页说明等效为惯量）、$k_p=80\ \text{N·m/rad}$、$k_d=8\ \text{N·m·s/rad}$。求 $\zeta$；要让 $\zeta=1$，$k_d$ 应改成多少？</p>
+                        <div class="answer-section">
+                            <p>① 由 $2\zeta\omega_n=k_d/m$、$\omega_n=\sqrt{k_p/m}$，得 $\zeta=\dfrac{k_d}{2\sqrt{k_pm}}$。</p>
+                            <p>② 代入：$\sqrt{k_pm}=\sqrt{80\times1.2}=\sqrt{96}=9.798$，所以 $\zeta=\dfrac{8}{2\times9.798}=\dfrac{8}{19.596}=0.408\approx0.41$。</p>
+                            <p>③ 令 $\zeta=1$：$k_d=2\sqrt{k_pm}=2\times9.798=19.596\approx19.6\ \text{N·m·s/rad}$。本课故意用 $k_d=8$，按简化模型是欠阻尼，用来和临界阻尼作对比。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 2：判断 PD 的量纲</h3>
+                        <p>某同学写 <code>kp = 80  # N/m</code>、<code>kd = 8  # N·m·s/rad</code>，然后算 <code>kp * (q_des - q)</code>。哪一项的量纲错了？旋转关节的 $k_p$ 应该是什么单位？</p>
+                        <div class="answer-section">
+                            <p>① 关节角 $q$ 的单位是 rad，误差 $e$ 也是 rad；$k_pe$ 要得到力矩 N·m，所以 $k_p$ 必须是 $\text{N·m/rad}$。</p>
+                            <p>② <code>N/m</code> 是<strong>直线弹簧</strong>的单位：它乘上“米”才得到牛，乘上“弧度”得不到力矩。旋转关节用 N/m，数值上会差一个力臂长度。</p>
+                            <p>③ $k_d\dot e$ 中 $\dot e$ 是 rad/s，要得到 N·m，$k_d$ 必须是 $\text{N·m·s/rad}$，这一项是对的。</p>
+                            <p>记忆：PD 的两项都必须是<strong>力矩</strong>；先看单位，再看符号，最后才调数值。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>热身 3：手算 $q=0$ 的 FK</h3>
+                        <p>本臂肩高 $0.95$ m，肩→肘 $a=0.30$ m，肘→末端 $b=0.49$ m。腕关节置零，$q_1=q_2=q_3=0$。求末端 $(x,y,z)$。</p>
+                        <div class="answer-section">
+                            <p>① 先算竖直平面内的径向与高度：$x_r=a\sin q_2+b\cos(q_2+q_3)=0.30\times0+0.49\times1=0.49$ m。</p>
+                            <p>② $z=0.95+a\cos q_2-b\sin(q_2+q_3)=0.95+0.30\times1-0.49\times0=1.25$ m。</p>
+                            <p>③ 再投到基座坐标：$x=x_r\cos q_1=0.49$ m，$y=x_r\sin q_1=0$ m。</p>
+                            <p>④ 所以末端是 $(0.49,\ 0,\ 1.25)$ m，与仿真读数一致（误差 $10^{-16}$ 量级）。这个位形也是本章 IK 与轨迹的默认起点参照。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="warning"><strong>如果 3 题错 2 题以上</strong>：先回第 3 章补“动力学方程”和“五次多项式”两页，再回来；否则第 7 页的推导只能背结论，第 14 页的 IK 会看不懂符号。</p>
+            </div>
+        </section>
+
+        <!-- 4 三种接口 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>三种接口：位置、速度、力矩</h2>
+                <p>“控制机械臂”第一件事不是写 PD，而是问：<strong>执行器到底接受什么量？</strong>工业驱动器通常提供三种伺服模式（servo mode），对应三种接口。</p>
+                <table>
+                    <thead><tr><th>接口</th><th>你给执行器什么</th><th>真机伺服模式</th><th>本课对应</th></tr></thead>
+                    <tbody>
+                        <tr><td>位置（position）</td><td>目标角度 $q_{\text{des}}$</td><td>位置模式：驱动器内部位置环 → 速度环 → 电流环</td><td>没有使用；MoveIt 与示教器常用</td></tr>
+                        <tr><td>速度（velocity）</td><td>目标角速度 $\dot q_{\text{des}}$</td><td>速度模式：内部速度环 → 电流环</td><td>没有使用；传送带、轮式底盘常用</td></tr>
+                        <tr><td>力矩（torque）</td><td>目标力矩 $\tau$</td><td>力矩/电流模式：电流环按转矩常数换算</td><td><strong>本章使用</strong>：<code>motor</code> 执行器</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>本模型为什么用 motor（力矩）接口？</strong><code>arm6.xml</code> 的 6 个执行器都是 <code>&lt;motor&gt;</code>：<code>data.ctrl</code> 的单位就是 N·m，力矩上限依次是 <strong>80 / 80 / 80 / 20 / 20 / 20 N·m</strong>。模型内部<strong>没有</strong>位置环或速度环，你给多少力矩，它就出多少力矩（再被 <code>ctrlrange</code> 截断）。</p>
+                <ul>
+                    <li><strong>透明</strong>：能看到 PD、重力补偿、限幅每一层的作用，不会被驱动器内部的黑箱位置环掩盖。</li>
+                    <li><strong>为接触任务做准备</strong>：力控、阻抗控制最终都要落到力矩上，第 9 章展开。</li>
+                    <li><strong>代价</strong>：没有内环帮你稳住姿态，重力必须自己补；不补就会下垂 5.56°（第 8 页）。</li>
+                </ul>
+                <p class="warning"><strong>最常见的第一个错误</strong>：在 <code>motor</code> 模型上写 <code>data.ctrl[:] = q_des</code>。这不会把关节“设成” 0.6 rad，而是给了一个 <strong>0.6 N·m</strong> 的力矩——量纲错了，关节只会慢慢被推走。位置接口在真机上存在，但在本模型里不存在。</p>
+            </div>
+        </section>
+
+        <!-- 5 控制回路 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>控制回路：期望 $q$ 怎样变成实际 $q$</h2>
+                <p>把第 4 页的接口接成一个闭环。每个控制周期做四件事：读状态、算力矩、限幅、推进一步。</p>
+                <pre>
+                  g(q) = qfrc_bias
+                       │
+ q_des ──▶ Σ ──▶ PD ───⊕──▶ τ ──▶ clip ──▶ mj_step ──▶ q
+           ▲ −                                        │
+           └──────────── q, q̇ ◀──────────────────────┘</pre>
+                <p>图中 <code>qfrc_bias</code> 是 MuJoCo 算出的偏置力（含重力与科氏项，第 8 页展开）；$q_{\text{des}},\dot q_{\text{des}}$ 是目标角度与目标角速度，$q,\dot q$ 是当前值。位置误差记 $e=q_{\text{des}}-q$，速度误差记 $\dot e=\dot q_{\text{des}}-\dot q$；$k_p$（N·m/rad）与 $k_d$（N·m·s/rad）分别是比例、微分增益（第 3 页热身 2）。</p>
+                <div class="eq-block"><span class="eq-label">式 A4-1 · PD + 重力补偿与刚体动力学</span>
+$$ \tau = k_p(q_{\text{des}}-q)+k_d(\dot q_{\text{des}}-\dot q)+g(q),\qquad
+M(q)\ddot q+C(q,\dot q)\dot q+g(q)=\tau $$
+                </div>
+                <p>上半式是<strong>控制器</strong>：它根据当前误差算一个力矩。下半式是<strong>被控对象</strong>：这个力矩进入动力学，经过 $M$、$C$、$g$ 后产生加速度，积分成新的 $q$。闭环的含义是：下一周期的 $q$ 又回到控制器里，误差被重新计算。</p>
+                <p>注意两式的 $g(q)$ 同名不同义：控制器里的 $g(q)$ 指偏置力（含重力与科氏项，低速≈重力），动力学里的 $g(q)$ 只是重力项；第 8 页展开。</p>
+                <p><strong>采样周期与控制周期不是一回事。</strong>采样/积分周期由模型固定为 <code>timestep = 0.002 s</code>（500 Hz），<code>mj_step</code> 每调用一次就推进一步；控制周期是你<strong>多久重算一次 $\tau$</strong>。仿真里常用“每 $d$ 步更新一次控制”，控制周期 $=d\times0.002$ s，两次更新之间力矩保持不变（零阶保持，zero-order hold）。</p>
+                <table>
+                    <thead><tr><th>周期</th><th>谁决定</th><th>本模型</th><th>作用</th></tr></thead>
+                    <tbody>
+                        <tr><td>采样 / 积分周期</td><td><code>model.opt.timestep</code></td><td>0.002 s（500 Hz）</td><td>物理积分步长，固定不变</td></tr>
+                        <tr><td>控制周期</td><td>你的循环与 decimation</td><td>2 / 20 / 100 ms 对照实验</td><td>力矩刷新频率，影响稳定性</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>控制周期太长会毁掉稳定性</strong>：2 ms 时 2% 稳定时间（进入目标 ±2% 带并不再离开）276 ms；拉到 20 ms 出现 $\pm0.8^\circ$ 极限环（等幅不衰减的振荡）、稳态误差（稳定后与目标的差）2.10°；拉到 100 ms 直接发散（峰值超过目标 250.7%、误差 82.3°）。数据同 A3 实验 4。原因不是“算得慢”，而是零阶保持带来相位滞后：控制器每 100 ms 才纠正一次，等它发现过冲，手臂已经冲过去了。</p>
+            </div>
+        </section>
+
+        <!-- 6 PD 物理意义 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>PD 的物理意义：一根弹簧加一个阻尼器</h2>
+                <p>先只看 PD，不管重力。令 $\dot q_{\text{des}}=0$，控制律就是“把关节拉向目标、同时刹车”：</p>
+                <div class="eq-block"><span class="eq-label">式 A4-2 · 关节 PD 控制律</span>
+$$ \tau_{\text{PD}} = k_p(q_{\text{des}}-q)-k_d\dot q $$
+                </div>
+                <p><strong>比例项（P）像弹簧。</strong>偏差 $e=q_{\text{des}}-q$ 越大，回正力矩越大；$k_p=80$、偏差 0.1 rad 时出力 $80\times0.1=8$ N·m。只有 P 时，关节会像弹簧一样在目标附近来回振荡，因为没有东西消耗动能。</p>
+                <p><strong>微分项（D）像阻尼器（dashpot）。</strong>它不关心偏差多大，只关心“现在动得多快”，总是反着速度方向出力；$k_d=8$、速度 1 rad/s 时出力 8 N·m。D 把动能变成热，压住超调（冲过目标），但不会改变最终的弹簧平衡点。</p>
+                <table>
+                    <thead><tr><th>项</th><th>物理类比</th><th>量纲</th><th>调大以后</th></tr></thead>
+                    <tbody>
+                        <tr><td>$k_p$</td><td>弹簧</td><td>N·m/rad</td><td>更硬、响应更快；太大易超调、饱和（需求超过上限被削平）</td></tr>
+                        <tr><td>$k_d$</td><td>阻尼器</td><td>N·m·s/rad</td><td>更黏、超调更小；太大变迟钝、发热</td></tr>
+                        <tr><td>$g(q)$</td><td>重力前馈（feedforward）</td><td>N·m</td><td>消掉静差（稳态误差），不改变刚度与阻尼</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>两个符号事故</strong>：① $k_d$ 写成负数，等于<strong>负阻尼</strong>，速度越大越推，关节越跑越飞；② 把 $k_p$ 当成直线弹簧的 N/m，数值上看似“差不多”，实际差一个力臂，换到真机会明显偏软或偏硬。先检查单位，再检查 <code>tau</code> 的符号，最后才调增益。</p>
+                <p>那么“多大算合适”？下一页把 PD 与二阶系统对照，给出一个可手算的起点：临界阻尼。</p>
+            </div>
+        </section>
+
+        <!-- 7 临界阻尼 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>临界阻尼：$k_d$ 该取多少</h2>
+                <p>在目标附近，把单个关节看成质量–弹簧–阻尼系统。重力已补偿、摩擦忽略，偏差 $e=q_{\text{des}}-q$（与第 6 页同号）满足：</p>
+                <div class="eq-block"><span class="eq-label">式 A4-3 · 误差的二阶系统与标准形式</span>
+$$ m\ddot e+k_d\dot e+k_pe=0
+\quad\Longleftrightarrow\quad
+\ddot e+2\zeta\omega_n\dot e+\omega_n^2e=0 $$
+                </div>
+                <p>推导每一步：</p>
+                <ol>
+                    <li>对 $m\ddot e+k_d\dot e+k_pe=0$ 两边同除以 $m$，得到 $\ddot e+\dfrac{k_d}{m}\dot e+\dfrac{k_p}{m}e=0$。</li>
+                    <li>与标准式 $\ddot e+2\zeta\omega_n\dot e+\omega_n^2e=0$ 逐项对照：常数项给出 $\omega_n^2=k_p/m$，所以 $\omega_n=\sqrt{k_p/m}$。</li>
+                    <li>一次项给出 $2\zeta\omega_n=k_d/m$。把 $\omega_n=\sqrt{k_p/m}$ 代进去：$2\zeta\sqrt{k_p/m}=k_d/m$。</li>
+                    <li>两边乘 $m$，并把 $m$ 移进根号（$m\sqrt{k_p/m}=\sqrt{k_pm}$），得到 $2\zeta\sqrt{k_pm}=k_d$。令 $\zeta=1$（临界阻尼，刚好不振荡），就得到 $k_d=2\sqrt{k_pm}$。</li>
+                </ol>
+                <div class="eq-block"><span class="eq-label">式 A4-4 · 阻尼比与临界阻尼增益</span>
+$$ \zeta=\frac{k_d}{2\sqrt{k_pm}},\qquad k_d\big|_{\zeta=1}=2\sqrt{k_pm} $$
+                </div>
+                <p>本课取 $m=1.2$（折算到关节的等效惯量，数值与上臂质量同值，便于心算），$k_p=80$：</p>
+                <table>
+                    <thead><tr><th>$k_p$</th><th>$k_d$</th><th>$\zeta$</th><th>说明（简化模型）</th></tr></thead>
+                    <tbody>
+                        <tr><td>20</td><td>2</td><td>0.20</td><td>欠阻尼，容易振荡</td></tr>
+                        <tr><td>80</td><td>8</td><td>0.41</td><td>本课默认，欠阻尼</td></tr>
+                        <tr><td>80</td><td>19.6</td><td>1.00</td><td>临界阻尼，不振荡</td></tr>
+                        <tr><td>320</td><td>32</td><td>0.82</td><td>接近临界，但实测峰值 80 N·m 饱和（第 10 页）</td></tr>
+                    </tbody>
+                </table>
+                <p>代入手算：$2\sqrt{80\times1.2}=2\sqrt{96}=2\times9.798=19.596\approx19.6$。反过来，$k_d=8$ 时 $\zeta=8/19.596=0.408\approx0.41$，所以本课默认增益在简化模型里是<strong>欠阻尼</strong>的。</p>
+                <p class="warning"><strong>$\zeta$ 只用来选初值，不用来预测超调。</strong>按线性二阶系统，$\zeta=0.41$ 理论上会有约 24% 的超调，但实测 $k_p=80,k_d=8$ 只有 1.2%（第 10 页）。差别来自：$m=1.2$ 只是数量级估算，真实等效惯量随位形变化；重力、摩擦、力矩限幅都在简化模型之外。想知道真实超调，看第 10 页的实测表，不要拿 $\zeta$ 当预言机。</p>
+                <p><strong>量纲注记</strong>：严格的转动形式是 $k_d=2\zeta\sqrt{k_pI}$，$I$ 是折算惯量（kg·m²）。本课沿用记号 $m$、数值取 1.2，只用于选初值和看趋势；实际调参仍以阶跃曲线为准。</p>
+            </div>
+        </section>
+
+        <!-- 8 重力补偿 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>重力补偿：让 PD 只管“误差”，不管“举手臂”</h2>
+                <p>PD 单独工作时，稳态下必须靠偏差产生力矩来对抗重力：$k_pe=g(q)$，所以一定留下静差。补偿的办法是直接把重力项加到控制律里，让 PD 的误差项在稳态可以为零。</p>
+                <div class="eq-block"><span class="eq-label">式 A4-5 · PD + 重力补偿</span>
+$$ \tau=k_pe+k_d\dot e+g(q),\qquad g(q)=\text{qfrc\_bias}[:6] $$
+                </div>
+                <p>在 MuJoCo 里，<code>data.qfrc_bias</code> 是逆动力学中的偏置力，等于科氏/离心项 $C(q,\dot q)\dot q$ 加真正的重力项：它已经包含重力，也包含科氏/离心项。所以式 A4-5 里的 $g(q)$ 是这一整项偏置力的简写，不是动力学式里单独的重力项；低速时科氏项很小，两者才近似相等，此时可以把它当重力用；高速时它顺便提供了科氏前馈，反而更好。<code>arm_lib.gravity_torque()</code> 会先把 <code>qvel</code> 置零再 <code>mj_forward</code>，得到<strong>纯重力</strong>；<code>pd_torque()</code> 则直接加当前的 <code>qfrc_bias</code>，包含科氏项。</p>
+                <p><strong>差多少？</strong>同样 $k_p=80$、$k_d=8$、j2 从 0 到 0.6 rad（34.4°），数据与 A3 实验 5 同源：</p>
+                <table>
+                    <thead><tr><th>条件</th><th>稳态误差</th><th>超调</th><th>峰值力矩</th></tr></thead>
+                    <tbody>
+                        <tr><td>关掉重力补偿</td><td>5.56°（不收敛：停在残差上，永远到不了目标）</td><td>17.3%</td><td>48.0 N·m</td></tr>
+                        <tr><td>开启重力补偿</td><td>0.01°</td><td>1.2%</td><td>43.6 N·m</td></tr>
+                    </tbody>
+                </table>
+                <p>5.56° 的静差可以反推重力矩的量级：$5.56^\circ=0.097$ rad，重力矩 $g\approx k_p\times0.097=80\times0.097\approx7.8$ N·m。也就是说，PD 一直在用“歪 5.56°”换取这 7.8 N·m；把这 7.8 N·m 前馈进去，误差就回到 0.01°。</p>
+                <img src="./arm/figs/fig_step.png" alt="阶跃响应：不同 PD 增益与重力补偿开关的对比曲线" loading="lazy">
+                <p class="annotation">图 4-1　阶跃响应：左图为 $k_p/k_d=20/2$、$80/8$、$320/32$ 的对比；右图为 $k_p=80,k_d=8$ 时重力补偿开/关。关掉补偿后 j2 停在 5.56° 的残差上，永远进不了 2% 带。</p>
+                <p class="warning"><strong>符号与刷新</strong>：<code>qfrc_bias</code> 要<strong>加</strong>到 PD 上；写成减号等于把重力算了两遍，静差会更大。它还必须每个控制周期重新算，因为 $q$ 变了重力矩就变了——缓存初始位形的值，只在小角度附近勉强可用。</p>
+            </div>
+        </section>
+
+        <!-- 9 20 行控制循环 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="20 行控制器">代码：一个 20 行的关节空间控制器</h2>
+                <p>下面这段就是本章的“最小可用控制器”，与 <code>lab4_control.py</code> 的阶跃实验同构：加载、PD、重力补偿、限幅、推进、打印。先读懂每一行，再谈调参。</p>
+                <pre><code class="language-python">import numpy as np
+import mujoco
+import arm_lib as A
+
+model, data = A.load()
+ee = A.site_id(model)
+q_des = np.array([0.0, 0.6, 0.0, 0.0, 0.0, 0.0])
+kp = np.array([60, 80, 60, 20, 15, 10.0])
+kd = np.array([6, 8, 6, 2, 1.5, 1.0])
+
+mujoco.mj_forward(model, data)                        # 更新 site_xpos 等派生量
+for i in range(int(2.0 / model.opt.timestep)):        # 2 s = 1000 步
+    q, qd = data.qpos[:6], data.qvel[:6]
+    tau = kp * (q_des - q) + kd * (0.0 - qd) + data.qfrc_bias[:6]
+    data.ctrl[:] = np.clip(tau, -80.0, 80.0)
+    mujoco.mj_step(model, data)
+    if i % 100 == 0:                                 # 每 0.2 s 打印
+        err = np.degrees(np.max(np.abs(q_des - data.qpos[:6])))
+        print(f"t={data.time:4.2f}s  max|e|={err:5.2f}deg  tau={np.abs(data.ctrl).max():5.1f}Nm")
+print("q  =", np.round(data.qpos[:6], 4))
+print("ee =", np.round(data.site_xpos[ee], 4))</code></pre>
+                <p>逐块解释：</p>
+                <ul>
+                    <li><code>A.load()</code> 读 <code>arm6.xml</code>，返回 <code>model</code> 与 <code>data</code>；<code>A.site_id()</code> 把末端 site 名 <code>"ee"</code> 换成整数 id，后面取 <code>site_xpos</code>（末端 site 的三维世界坐标）用。</li>
+                    <li><code>kp</code>、<code>kd</code> 是<strong>逐关节</strong>数组：大关节（j1–j3）刚度高，腕部（j4–j6）力矩上限只有 20 N·m，增益必须小。</li>
+                    <li><code>q_des - q</code> 是位置误差，<code>0.0 - qd</code> 是速度误差（目标速度设为零）；加上 <code>data.qfrc_bias[:6]</code> 抵消重力与科氏项。</li>
+                    <li><code>np.clip(tau, -80, 80)</code> 是简化写法；严格应按每个关节的 <code>actuator_ctrlrange</code> 分别限幅（第 19 页修正）。</li>
+                    <li><code>mj_step</code> 既积分物理也推进 <code>data.time</code>；打印放在 step 之后，读到的才是新状态。</li>
+                </ul>
+                <p class="warning"><strong>顺序不能反</strong>：先读 <code>q</code> 再算 <code>tau</code>，先写 <code>ctrl</code> 再 <code>mj_step</code>。如果先 <code>mj_step</code> 再算力矩，你用的永远是上一拍的状态，相当于人为增加一个控制周期的延迟。</p>
+            </div>
+        </section>
+
+        <!-- 10 阶跃响应读法 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>阶跃响应的读法：三个指标，一段代码</h2>
+                <p>调 PD 不能只看“看起来挺快”。阶跃响应（step response）用三个数把“快、稳、准”分开：</p>
+                <ul>
+                    <li><strong>2% 稳定时间（settling time）</strong>：响应最后一次进入“目标 $\pm2\%$ 带”、并从此不再离开的时刻（从 $t=0$ 算起）。目标是 0.6 rad 时，带宽 $0.02\times0.6=0.012$ rad $=0.69^\circ$。</li>
+                    <li><strong>超调（overshoot）</strong>：$\dfrac{q_{\max}-q^\ast}{q^\ast}\times100\%$；欠阻尼时最直观的“冲过头”指标。</li>
+                    <li><strong>稳态误差（steady-state error）</strong>：最后一个采样点与目标的差，单位度；重力没补时它就是 5.56°。</li>
+                </ul>
+                <pre><code class="language-python">def step_metrics(t, q, target, band=0.02):
+    e = np.abs(q - target)
+    tol = band * abs(target)
+    if e[-1] &gt; tol:
+        settle = np.inf                     # 结束时仍在带外：不收敛
+    else:
+        out = np.where(e &gt; tol)[0]
+        settle = t[out[-1] + 1] if len(out) else t[0]
+    overshoot = max(0.0, (q.max() - target) / abs(target)) * 100
+    ss = abs(q[-1] - target)
+    return settle, overshoot, ss</code></pre>
+                <p><code>out[-1]</code> 是最后一次超出 2% 带的采样下标，稳定时间取它<strong>之后</strong>的那一个采样。若最后一个点还在带外，直接记 $\infty$——这就是“不收敛”的代码定义，不是“曲线看起来还在动”。</p>
+                <p>同一组基线数据（与 A3 实验 1 同源）：</p>
+                <table>
+                    <thead><tr><th>$k_p/k_d$</th><th>2% 稳定时间</th><th>超调</th><th>稳态误差 / 峰值力矩</th></tr></thead>
+                    <tbody>
+                        <tr><td>20 / 2</td><td>798 ms</td><td>11.9%</td><td>0.00° / 9.8 N·m</td></tr>
+                        <tr><td>80 / 8</td><td>276 ms</td><td>1.2%</td><td>0.01° / 43.6 N·m</td></tr>
+                        <tr><td>320 / 32</td><td>372 ms</td><td>0.0%</td><td>0.00° / 80.0 N·m（饱和）</td></tr>
+                    </tbody>
+                </table>
+                <p>注意 320/32 <strong>反而比 80/8 慢</strong>（372 ms vs 276 ms）：它的峰值力矩顶到 80 N·m 上限，前段被限幅削平，等效于“想推得更猛但推不动”。这不是增益没用，而是执行器先饱和了。A3 的实验 1（增益）与实验 3（力矩上限）会反复看到这个现象。</p>
+            </div>
+        </section>
+
+        <!-- 11 五次多项式 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>轨迹：为什么不用线性插值</h2>
+                <p>最直接的做法是让关节从 $q_0$ 匀速走到 $q_1$：$q(t)=q_0+(q_1-q_0)t/T$。位置连续，但速度在起点从 0 <strong>瞬间跳到</strong> $(q_1-q_0)/T$，在终点又瞬间跳回 0；加速度在两端是冲激。对力矩控制来说，这意味着起步和停止各有一个巨大的力矩尖峰，容易饱和、激发振动、磨损减速器。</p>
+                <p>五次多项式（quintic polynomial）用 6 个系数同时满足 6 个边界条件：位置、速度、加速度在两端都连续。归一化时间 $s=t/T\in[0,1]$，令 $h(s)$ 从 0 走到 1：</p>
+                <div class="eq-block"><span class="eq-label">式 A4-6 · 五次多项式</span>
+$$ s=\frac{t}{T},\qquad h(s)=10s^3-15s^4+6s^5,\qquad q_d(t)=q_0+(q_1-q_0)h(s) $$
+                </div>
+                <p>系数不是猜的：前三个条件 $h(0)=h'(0)=h''(0)=0$ 已消去常数、一次、二次项，设 $h=\alpha s^3+\beta s^4+\gamma s^5$；再代入 $h(1)=1$、$h'(1)=0$、$h''(1)=0$ 解三元一次方程组，得 $\alpha=10,\ \beta=-15,\ \gamma=6$。</p>
+                <p>逐条验算边界条件：</p>
+                <ul>
+                    <li>位置：$h(0)=0$；$h(1)=10-15+6=1$，两端正好是 $q_0$ 与 $q_1$。</li>
+                    <li>速度：$h'(s)=30s^2-60s^3+30s^4$，所以 $h'(0)=0$、$h'(1)=30-60+30=0$。</li>
+                    <li>加速度：$h''(s)=60s-180s^2+120s^3$，所以 $h''(0)=0$、$h''(1)=60-180+120=0$。</li>
+                </ul>
+                <p>对应代码（与 <code>arm_lib.quintic()</code> 一致，返回位置与速度）：</p>
+                <pre><code class="language-python">def quintic(t, T, q0, q1):
+    s = np.clip(t / T, 0.0, 1.0)          # 超时后停在 1
+    h = 10*s**3 - 15*s**4 + 6*s**5
+    hd = (30*s**2 - 60*s**3 + 30*s**4) / T
+    return q0 + (q1 - q0) * h, (q1 - q0) * hd</code></pre>
+                <p><code>s</code> 被 <code>clip</code> 到 1，所以 $t&gt;T$ 后位置保持在 $q_1$、速度回到 0，不会继续外推。速度项除以 $T$，把“每归一化时间”换成“每秒”。本条轨迹在 1.5 s 内让 6 个关节同时从 <code>q0</code> 走到 <code>q1</code>，用于下一页的跟踪实验。</p>
+            </div>
+        </section>
+
+        <!-- 12 跟踪结果 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>轨迹跟踪结果：0.78° 与 7.27°</h2>
+                <p>参数：$q_0=[0,0.3,-0.7,0,0.4,0]$、$q_1=[0.8,0.6,-0.9,0.3,0.4,0]$，$T=1.5$ s，PD 仍用 $k_p=[60,80,60,20,15,10]$、$k_d=[6,8,6,2,1.5,1]$。每个控制周期用五次多项式给出 $q_d,\dot q_d$，误差按 6 个关节的欧氏范数统计，用 RMSE（均方根误差：误差平方的时间平均再开方）汇总。</p>
+                <img src="./arm/figs/fig_track.png" alt="五次多项式轨迹跟踪：末端 x-z 轨迹与有/无重力补偿的关节误差曲线" loading="lazy">
+                <p class="annotation">图 4-2　五次多项式跟踪（1.5 s、6 关节同时动）：左图为末端在 $x$–$z$ 平面的路径，右图为关节跟踪误差。实线有重力补偿，虚线无补偿；无补偿的误差整体抬高约一个数量级。</p>
+                <table>
+                    <thead><tr><th>条件</th><th>RMSE</th><th>最大误差</th><th>结论</th></tr></thead>
+                    <tbody>
+                        <tr><td>PD + 重力补偿</td><td>0.78°</td><td>1.45°</td><td>可用的关节空间跟踪</td></tr>
+                        <tr><td>去掉重力补偿</td><td>7.27°</td><td>8.04°</td><td>重力静差主导，轨迹整体下沉</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>剩下的 0.78° 来自哪里？</strong>前馈只有 $g(q)$，没有惯性项。运动时真正需要的力矩是 $M(q)\ddot q_d+C(q,\dot q)\dot q+g(q)$；其中 $M\ddot q_d$ 与 $C\dot q$ 没有被前馈，只能由 PD 的误差项“现场生成”。误差越大，PD 出力越大，直到追上所需力矩——所以误差随加速度增大，在轨迹中段最明显。</p>
+                <p>把 $g(q)$ 去掉，等于让 PD 额外承担全部重力：误差从 0.78° 抬到 7.27°，最大 8.04°，这就是“重力补偿是第一块积木”的定量证据。进一步把 $M\ddot q_d$ 也前馈进去，就是第 3 章的计算力矩（computed torque）；本章刻意停在重力，是为了让误差来源清楚可见。</p>
+            </div>
+        </section>
+
+        <!-- 13 解析 IK 1 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>解析 IK（一）：先算基座转角，再解平面 2R</h2>
+                <p>本臂的腕关节置零后，末端位置只由 $q_1,q_2,q_3$ 决定，几何退化成一个<strong>基座偏航 + 平面两连杆</strong>问题。肩部在 $(0,0,0.95)$，肩→肘 $a=0.30$ m，肘→末端 $b=0.49$ m。第 3 章的 FK 写作：</p>
+                <div class="eq-block"><span class="eq-label">式 A4-7 · 腕关节置零时的位置 FK</span>
+$$ \begin{aligned}
+x_r &= a\sin q_2+b\cos(q_2+q_3), & z &= 0.95+a\cos q_2-b\sin(q_2+q_3)\\
+x &= x_r\cos q_1, & y &= x_r\sin q_1
+\end{aligned} $$
+                </div>
+                <p><strong>第一步：$q_1$ 只负责把臂平面转到目标方位。</strong>我们取 $r=\sqrt{x^2+y^2}\ge0$ 这一支，于是 $x_r=r$，目标在水平面的方位角就是 $q_1=\operatorname{atan2}(y,x)$（atan2 是按象限返回 $(-\pi,\pi]$ 内角度的反正切）。同时把目标压成平面坐标 $r$ 与 $dz=z-0.95$。若 $r=0$（目标在基座正上方），$q_1$ 无定义，这是本臂的一个奇异情形（雅可比降秩、该方向失去可控性）。</p>
+                <p><strong>第二步：在 $(r,dz)$ 平面里解 $q_3$。</strong>把 FK 的两式平方后相加：</p>
+                <ol>
+                    <li>$r^2=a^2\sin^2q_2+2ab\sin q_2\cos(q_2+q_3)+b^2\cos^2(q_2+q_3)$。</li>
+                    <li>$dz^2=a^2\cos^2q_2-2ab\cos q_2\sin(q_2+q_3)+b^2\sin^2(q_2+q_3)$。</li>
+                    <li>相加，$\sin^2+\cos^2$ 各自并成 1：$r^2+dz^2=a^2+b^2+2ab[\sin q_2\cos(q_2+q_3)-\cos q_2\sin(q_2+q_3)]$。</li>
+                    <li>方括号是 $\sin(q_2-(q_2+q_3))=\sin(-q_3)=-\sin q_3$，于是 $r^2+dz^2=a^2+b^2-2ab\sin q_3$。</li>
+                    <li>移项并除以 $2ab$，得到 $\sin q_3=\dfrac{a^2+b^2-r^2-dz^2}{2ab}$，记作 $s_3$。</li>
+                </ol>
+                <div class="eq-block"><span class="eq-label">式 A4-8 · 肘角的正弦</span>
+$$ s_3=\frac{a^2+b^2-r^2-dz^2}{2ab},\qquad q_3=\arcsin s_3\ \text{或}\ \pi-\arcsin s_3 $$
+                </div>
+                <p>先说结论：$\sin$ 相同的两个角对应肘的两支解，第 14 页展开。用 $q=0$（第 3 页热身 3）自检：$r=0.49$、$dz=0.30$，分子 $0.09+0.2401-0.2401-0.09=0$，所以 $s_3=0$、$q_3=0$，与零位一致。若 $|s_3|&gt;1$，目标不在可达圆环内（太远或太近），直接判“不可达”。</p>
+            </div>
+        </section>
+
+        <!-- 14 解析 IK 2 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>解析 IK（二）：$q_2$、两支解与限位过滤</h2>
+                <p>$q_3$ 已知后，$q_2$ 由“目标方向角减去上臂与目标的夹角”得到。在 $(r,dz)$ 平面里，目标方向相对 $+z$ 轴的角度是 $\theta=\operatorname{atan2}(r,dz)$。把目标向量投影到上臂方向：平行分量是 $a-b\sin q_3$，垂直分量是 $b\cos q_3$，所以上臂与目标连线的夹角 $\beta$ 满足 $\tan\beta=\dfrac{b\cos q_3}{a-b\sin q_3}$，即 $\beta=\operatorname{atan2}(b\cos q_3,\ a-b\sin q_3)$。两者相减：</p>
+                <div class="eq-block"><span class="eq-label">式 A4-9 · 肩角</span>
+$$ q_2=\operatorname{atan2}(r,dz)-\operatorname{atan2}\!\big(b\cos q_3,\ a-b\sin q_3\big) $$
+                </div>
+                <p>用 $q=0$ 验算：$q_3=0$，第一项 $\operatorname{atan2}(0.49,0.30)=58.5^\circ$，第二项 $\operatorname{atan2}(0.49,0.30)=58.5^\circ$，相减得 $q_2=0$。</p>
+                <p><strong>两支解</strong>：$\sin q_3=s_3$ 在 $[-\pi,\pi]$ 内有两个根，$q_3=\arcsin s_3$ 与 $q_3=\pi-\arcsin s_3$（再按 $2\pi$ 周期包到 $[-\pi,\pi]$）。它们对应“肘向左弯”和“肘向右弯”，末端位置完全相同。每个 $q_3$ 代回式 A4-9 得到一个 $q_2$，所以平面 2R 最多两组解；加上基座 $q_1$ 的 $2\pi$ 周期性，同一末端会有多组关节角。</p>
+                <p><strong>必须过滤</strong>：本臂 j2 限位 $\pm100.3^\circ$（约 $\pm1.75$ rad），j3 限位 $\pm149.0^\circ$（约 $\pm2.60$ rad），取自 <code>model.jnt_range</code>（全表见第 19 页）。超出限位的解在仿真里会被关节限位挡住，在真机上会撞硬限位。代码里先检查 $|s_3|\le1$，再对两支解逐一检查 $q_2,q_3$，最后按“离种子最近”选一支（种子：上一拍的解或给定的初值，下一页解释为什么）。</p>
+                <pre><code class="language-python">def ik_analytic_2r(target, seed, a=0.30, b=0.49, shoulder_z=0.95):
+    x, y, z = target
+    q1 = np.arctan2(y, x)
+    r, dz = np.hypot(x, y), z - shoulder_z
+    s3 = (a*a + b*b - r*r - dz*dz) / (2*a*b)
+    if abs(s3) &gt; 1: return None                    # 不可达
+    cands = []
+    for q3 in (np.arcsin(s3), np.pi - np.arcsin(s3)):
+        q3 = (q3 + np.pi) % (2*np.pi) - np.pi      # 包到 [-pi, pi]
+        q2 = np.arctan2(r, dz) - np.arctan2(b*np.cos(q3), a - b*np.sin(q3))
+        q2 = (q2 + np.pi) % (2*np.pi) - np.pi
+        if -1.75 &lt;= q2 &lt;= 1.75 and -2.60 &lt;= q3 &lt;= 2.60:
+            cands.append(np.array([q1, q2, q3, 0.0, 0.0, 0.0]))
+    if not cands: return None                       # 两支都越限
+    return min(cands, key=lambda q: np.linalg.norm(q[:3] - np.asarray(seed)[:3]))</code></pre>
+                <p><strong>精度</strong>：公式是闭式的，误差只来自双精度浮点。目标 $(0.35,-0.15,0.95)$ 解出 $q=[-0.4049,-0.0223,0.6810]$，代回 FK 的残差为 $3.4\times10^{-16}$ m；单次求解 0.1–0.3 ms。这就是“解析法快而准”的来源——但前提是几何已知、腕关节置零。</p>
+            </div>
+        </section>
+
+        <!-- 15 数值 IK -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>数值 IK：阻尼最小二乘</h2>
+                <p>当几何不标准、有 6 个关节、或要加约束时，解析式不再适用。数值 IK 把“求 $q$ 使 $\mathrm{FK}(q)=x_d$”变成迭代：当前误差 $e=x_d-\mathrm{FK}(q)$（此处 $e$ 是三维末端误差，区别于关节误差），雅可比 $J=\partial p/\partial q$ 把关节速度映射到末端速度，于是想解 $J\,dq=e$。</p>
+                <p>但 $J$ 是 $3\times n$（位置只有 3 维，关节有 6 个），方程数少于未知数，解不唯一。取最小范数解 $dq=J^{\mathsf T}(JJ^{\mathsf T})^{-1}e$ 还不够：在奇异位形附近 $JJ^{\mathsf T}$ 接近不可逆，$dq$ 会爆炸。加一个阻尼项 $\lambda^2I$（$\lambda>0$ 是阻尼系数），就是阻尼最小二乘（damped least squares, DLS）：</p>
+                <div class="eq-block"><span class="eq-label">式 A4-10 · 阻尼最小二乘（DLS）</span>
+$$ dq=J^{\mathsf T}\left(JJ^{\mathsf T}+\lambda^2I\right)^{-1}e,\qquad J=\frac{\partial p}{\partial q} $$
+                </div>
+                <p>这个公式不是凭空来的：它等价于最小化 $\|J\,dq-e\|^2+\lambda^2\|dq\|^2$——第一项要求“误差小”，第二项要求“步子小”。对 $dq$ 求导并令其为零，得 $J^{\mathsf T}J\,dq+\lambda^2dq=J^{\mathsf T}e$；用矩阵恒等式 $(J^{\mathsf T}J+\lambda^2I)^{-1}J^{\mathsf T}=J^{\mathsf T}(JJ^{\mathsf T}+\lambda^2I)^{-1}$ 整理，就是式 A4-10。本臂位置 IK 只动 j1–j3，所以代码里取 $J$ 的前 3 列，$J$ 是 $3\times3$，$I$ 是单位矩阵 $I_3$（不是第 7 页的折算惯量）；公式对一般的 $3\times n$ 同样成立。$\lambda$ 的作用是<strong>用精度换稳定</strong>：$\lambda$ 太小，奇异附近 $dq$ 仍然很大；$\lambda$ 太大，每一步都被压短，收敛慢，残差也降不到零。本课取 $\lambda=0.05$（即 $\lambda^2=0.0025$）。</p>
+                <pre><code class="language-python">jp = np.zeros((3, model.nv)); jr = np.zeros((3, model.nv))
+# mj_jacSite：算末端 site 的位置雅可比 jp 与姿态雅可比 jr（各 3×nv）
+mujoco.mj_jacSite(model, data, jp, jr, ee)
+J = jp[:, :3]                                  # 只解 j1-j3
+e = np.asarray(target) - data.site_xpos[ee]
+# np.linalg.solve 解线性方程组 (J Jᵀ + λ²I) dq = e
+dq = J.T @ np.linalg.solve(J @ J.T + 0.05**2 * np.eye(3), e)
+q[:3] = np.clip(q[:3] + dq, lo[:3], hi[:3])    # 每步都限位</code></pre>
+                <p>循环 200 次、步长 1.0、停止阈值 $10^{-4}$ m，实测残差 $10^{-5}$ m 量级（各目标 1.1–9.4$\times10^{-5}$ m），单次 0.08–0.26 ms。它不需要“腕关节置零”的几何假设，也能在每一步把关节角夹回限位内，代价是只保证局部收敛，结果依赖种子。</p>
+                <table>
+                    <thead><tr><th>方法</th><th>残差</th><th>单次耗时</th><th>适用</th></tr></thead>
+                    <tbody>
+                        <tr><td>解析 2R + 偏航</td><td>$10^{-16}$ m</td><td>0.1–0.3 ms</td><td>腕置零、几何已知、要全部解</td></tr>
+                        <tr><td>数值 DLS</td><td>$10^{-5}$ m</td><td>0.08–0.26 ms</td><td>一般模型、带限位、局部收敛</td></tr>
+                    </tbody>
+                </table>
+                <p class="warning"><strong>不要用“迭代到不动”当收敛判据</strong>：在奇异附近 $dq$ 很小但误差很大，看起来“收敛了”，其实卡住了。必须同时看残差 $\|e\|$ 和迭代次数；两者任一不满足就返回失败，交给上层重选种子或重规划。</p>
+            </div>
+        </section>
+
+        <!-- 16 多解与跳分支 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>IK 的多解与“跳分支”</h2>
+                <p>同一个末端位置通常有两组关节角。以 $(0.35,-0.15,0.95)$ 为例，用式 A4-8、A4-9 算出的两支解都精确到达目标：</p>
+                <table>
+                    <thead><tr><th>分支</th><th>$q_1,q_2,q_3$（rad）</th><th>FK 残差</th><th>限位检查</th></tr></thead>
+                    <tbody>
+                        <tr><td>A（肘向前）</td><td>$[-0.4049,\ -0.0223,\ 0.6810]$</td><td>$3.4\times10^{-16}$ m</td><td>j2 $-1.3^\circ$、j3 $39.0^\circ$，通过</td></tr>
+                        <tr><td>B（肘向后）</td><td>$[-0.4049,\ -3.1193,\ 2.4606]$</td><td>$1.7\times10^{-16}$ m</td><td>j2 $-178.7^\circ$，超出 $\pm100.3^\circ$，拒绝</td></tr>
+                    </tbody>
+                </table>
+                <p>分支 B 的 $q_3=141.0^\circ$ 其实还在 j3 的 $\pm149.0^\circ$ 内，真正否决它的是 j2：$-178.7^\circ$ 远超 $\pm100.3^\circ$。如果代码只算 $q_3=\arcsin s_3$、不检查限位，或者随机挑一支，控制器就会命令 j2 从约 $0^\circ$ 转到 $-178.7^\circ$——在真机上这是一次穿过整个工作空间的猛甩，可能撞限位、扯线缆。</p>
+                <p><strong>为什么会“跳分支”？</strong>两支解在 $s_3=\pm1$ 处合并：$s_3\to1$ 时 $\arcsin s_3\to\pi/2$，而 $\pi-\arcsin s_3$ 也趋于 $\pi/2$。目标接近“完全伸直”（本臂最大半径 0.790 m，见 A3 参数页）时，$\arcsin$ 的导数 $1/\sqrt{1-s_3^2}$ 趋于无穷，目标毫米级的变化就能让 $q_3$ 大幅跳变；数值误差还可能让求解器在两个几乎重合的根之间来回选。表现就是：末端只动了一点，$q_d$ 突然跳了几十度，力矩瞬间饱和。</p>
+                <p><strong>工程做法</strong>：① 先按关节限位过滤，不可达就返回失败；② 在剩余解里选<strong>离当前 $q$（种子）最近</strong>的一组，保持连续性；③ 对 $q_d$ 做速率限制，单周期跳变超过阈值就停；④ 接近工作空间边界时降速，或改用笛卡尔直线 + 数值 IK 并监控条件数（条件数越大，矩阵越接近奇异）。多解不是 bug，是几何事实；跳过“选解”这一步才是 bug。</p>
+            </div>
+        </section>
+
+        <!-- 17 关节空间 vs 笛卡尔 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2 data-toc="笛卡尔空间控制">关节空间 vs 笛卡尔空间控制</h2>
+                <p>关节空间控制器跟踪的是 $q_d(t)$；笛卡尔空间（Cartesian space，也称任务空间）控制器跟踪的是末端 $x_d(t)$，每个周期先解 IK 再交给同一个关节 PD。两者的差别不在“控制器”，而在<strong>你插值哪个变量</strong>：</p>
+                <div class="eq-block"><span class="eq-label">式 A4-11 · 任务空间到关节空间的转换</span>
+$$ x=\mathrm{FK}(q),\qquad q_d=\mathrm{IK}(x_d) $$
+                </div>
+                <p><strong>末端直线不等于关节直线。</strong>在关节空间把 6 个关节从 $q_0$ 线性（或五次多项式）插到 $q_1$，末端走出的是一条<strong>曲线</strong>——图 4-2 左图的 $x$–$z$ 路径就是关节空间五次多项式的结果，不是直线。反过来，要让末端走直线，$q(t)$ 必须按 IK 的解非线性变化，中间可能经过奇异附近，关节速度会突然变大。</p>
+                <table>
+                    <thead><tr><th>控制空间</th><th>你插值什么</th><th>末端轨迹</th><th>典型任务</th></tr></thead>
+                    <tbody>
+                        <tr><td>关节空间</td><td>$q_d(t)$，6 维</td><td>曲线，形状由机构决定</td><td>自由空间点到点、大范围搬运</td></tr>
+                        <tr><td>笛卡尔空间</td><td>$x_d(t)$，3 维位置（+姿态）</td><td>直线、圆弧，可精确指定</td><td>接触、涂胶、抓取接近、装配</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>什么时候必须笛卡尔？</strong>① <strong>接触任务</strong>：擦桌子、涂胶要求末端沿表面匀速直线并保持法向压力，关节空间插值会让速度和方向都变，力也跟着变；② <strong>抓取接近</strong>：最后一段要沿物体表面法向直着进，斜着进会先把物体推跑；③ <strong>装配/插孔</strong>：需要横向对齐，误差要按笛卡尔方向修正；④ <strong>视觉伺服</strong>：误差天然定义在相机/末端坐标系，不在关节空间。</p>
+                <p>反过来，自由空间的点到点运动用关节空间更简单：不用每周期解 IK，不会在奇异附近让关节速度爆炸，也不会因为目标稍微超出工作空间就无解。工程上常见的是<strong>混合</strong>：远距离关节空间快速移动，接近段切笛卡尔直线。</p>
+                <p class="warning"><strong>算力预算</strong>：笛卡尔控制要在控制周期内解 IK。本臂解析 IK 0.1–0.3 ms、DLS 0.08–0.26 ms，放进 2 ms 周期够用；但如果换成 6 维全姿态 + 200 次迭代 + 碰撞检查，就必须先测最坏耗时，再决定周期。不要假设“IK 很快”。</p>
+            </div>
+        </section>
+
+        <!-- 18 代码组织 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>代码组织：先写库，再写脚本</h2>
+                <p><code>arm_lib.py</code> 把本章所有可复用的计算收进一组纯函数，脚本只负责“加载 → 循环 → 画图/打印”。这样做不是工程洁癖，而是为了让课件里的每个数字都能被同一个函数复现。</p>
+                <table>
+                    <thead><tr><th>函数</th><th>做什么</th><th>返回</th><th>用在哪</th></tr></thead>
+                    <tbody>
+                        <tr><td><code>load</code> / <code>site_id</code></td><td>读 XML 建 <code>model</code>/<code>data</code>；把 site 名 <code>"ee"</code> 换成 id</td><td>model, data / int</td><td>第 9 页</td></tr>
+                        <tr><td><code>forward</code> / <code>jacobian</code></td><td>给定 $q$ 算末端位置；算 $3\times6$ 位置与姿态雅可比</td><td>(3,) / 两个 (3,6)</td><td>第 13、15 页</td></tr>
+                        <tr><td><code>gravity_torque</code> / <code>pd_torque</code></td><td>零速度下算纯重力；PD + 重力并按 <code>ctrlrange</code> 限幅</td><td>(6,) / (6,)</td><td>第 8、9 页</td></tr>
+                        <tr><td><code>simulate</code> / <code>step_response</code></td><td>定目标跑 $T$ 秒并记录；算 2% 稳定时间、超调、稳态误差</td><td>dict / 三个标量</td><td>第 10 页</td></tr>
+                        <tr><td><code>quintic</code></td><td>五次多项式的位置与速度</td><td>(6,), (6,)</td><td>第 11 页</td></tr>
+                        <tr><td><code>ik_analytic_2r</code> / <code>ik_position</code></td><td>解析偏航 + 平面 2R；DLS 数值位置 IK</td><td>q 或 None / q, 残差</td><td>第 14–16 页</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>为什么先写库？</strong>① <strong>约定只写一次</strong>：关节数 6、末端 site 名 <code>"ee"</code>、限幅用 <code>actuator_ctrlrange</code>，不会在五个脚本里各写一遍、改一处忘四处；② <strong>每个函数可单独测试</strong>：<code>forward</code> 与解析 FK 对数字，<code>jacobian</code> 与数值差分对数字，<code>gravity_torque</code> 与手算力矩对数字；③ <strong>脚本变短</strong>：第 9 页的主循环只剩 20 行，读者能一眼看到控制逻辑，而不是被绘图和路径处理淹没；④ <strong>可复用</strong>：机械臂第 5 章的抓取-放置状态机直接调用同一套 <code>ik_analytic_2r</code> 与 <code>pd_torque</code>，不必重写。</p>
+                <p>库里的函数只依赖 NumPy 与 MuJoCo，不做绘图、不读命令行、不打印；I/O 留在 <code>lab4_control.py</code> 这样的脚本里。这样你可以在 notebook、单元测试或另一个脚本里直接 import，不会因为“跑脚本时顺手画了图”而拖慢控制循环。</p>
+                <p class="conclusion"><span class="highlight">写代码的顺序：</span>先用解析式/手算验证一个函数 → 再写脚本串流程 → 最后才调增益。反过来（先调参、再怀疑库）会把符号错误、单位错误和增益问题混在一起，越调越乱。</p>
+            </div>
+        </section>
+
+        <!-- 19 安全层 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>安全层：限幅、限位、看门狗、软启动</h2>
+                <p>力矩接口最透明，也最危险：你给 80 N·m，它就真的给 80 N·m。安全层要在<strong>每一层</strong>都设防，而不是只靠最后一行 <code>np.clip</code>。</p>
+                <ul>
+                    <li><strong>力矩限幅</strong>：按关节分别限，本臂是 80/80/80/20/20/20 N·m。<code>arm_lib.pd_torque()</code> 用 <code>model.actuator_ctrlrange</code> 限幅；第 9 页教学代码统一写 $\pm80$ 是为了简短，实际必须逐关节。限到 8 N·m 时手臂连重力都扛不住：稳态误差 39.0°、超调 113.5%，等于不收敛；15 N·m 则能正常收敛（294 ms、1.2%；数据同 A3 实验 3）。</li>
+                    <li><strong>速度限幅</strong>：检查 $|\dot q|$，超过任务设定的阈值就卸力或加阻尼。对位置指令，则限制每个周期的增量：$q_d\leftarrow q_d+\mathrm{clip}(q_d^{\text{target}}-q_d,\pm\dot q_{\max}\Delta t)$，防止“目标跳变”直接变成“力矩满格”。</li>
+                    <li><strong>关节限位</strong>：从 <code>model.jnt_range</code> 取上下限，留一点余量；不要等 MuJoCo 的限位约束去挡，真机上那是硬停。j1–j6 的范围分别是 $\pm170.2^\circ$、$\pm100.3^\circ$、$\pm149.0^\circ$、$\pm179.9^\circ$、$\pm119.7^\circ$、$\pm179.9^\circ$。</li>
+                    <li><strong>看门狗（watchdog）</strong>：记录最后一次收到指令的时间；超过若干个控制周期没有新指令，就进入受控停止，而不是继续执行最后一帧力矩。它区分的是“控制器还活着但算得慢”和“控制器已经死了”。</li>
+                    <li><strong>软启动（soft start）</strong>：上电时不要把 $k_p$ 直接拉满。$q=0$、$q_{\text{des}}=0.6$、$k_p=80$ 的第一拍就有 $80\times0.6=48$ N·m 的冲击（接近无补偿实验的峰值 48.0 N·m）。让 $k_p$ 从 0 线性升到目标，或让 $q_{\text{des}}$ 从当前 $q$ 缓慢移到目标，冲击会小得多。</li>
+                </ul>
+                <p>一条“越界即停”的守卫函数，每次写 <code>ctrl</code> 前调用：</p>
+                <pre><code class="language-python">def guard(model, data, tau, margin, qd_max):
+    lo = model.jnt_range[:6, 0] + margin
+    hi = model.jnt_range[:6, 1] - margin
+    q, qd = data.qpos[:6], data.qvel[:6]
+    if np.any(q &lt; lo) or np.any(q &gt; hi) or np.any(np.abs(qd) &gt; qd_max):
+        return np.zeros(6), False                 # 越界：立即卸力
+    return np.clip(tau, model.actuator_ctrlrange[:, 0],
+                        model.actuator_ctrlrange[:, 1]), True
+
+tau, ok = guard(model, data, tau, margin, qd_max)
+data.ctrl[:] = tau if ok else 0.0
+if not ok: break                                  # 交给上层停机</code></pre>
+                <p><code>margin</code> 是限位内缩量，<code>qd_max</code> 是允许的最大关节速度，两者都由任务与驱动器手册给定，不在代码里写死。注意守卫函数只负责“发现越界”，不负责“优雅停下”；真机的优雅停下是抱闸（制动器）或重力保持。</p>
+                <p class="warning"><strong>真机上“卸力”不等于“停住”</strong>：重力负载下把力矩设为零，手臂会直接掉下来。正确顺序是：先切到重力保持（$\tau=g(q)$）或抱闸，再禁用驱动器；仿真里没有抱闸，$\tau=0$ 就是自由下落，所以别把仿真里的“安全”直接搬到真机。</p>
+            </div>
+        </section>
+
+        <!-- 20 调试三板斧 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>调试三板斧：打印、录 CSV、放慢 10 倍</h2>
+                <p>控制器“不工作”时，不要先改增益。按下面三个动作收集证据，通常能在动增益之前定位到符号、单位或时序问题。</p>
+                <ol>
+                    <li><strong>打印关键量</strong>：每个控制周期或隔若干步打印 <code>q</code>、<code>q_des</code>、<code>e</code>、<code>qd</code>、<code>tau</code>、<code>qfrc_bias</code>。先看三件事：<code>tau</code> 是否真的写进了 <code>ctrl</code>（限幅前后各打一次）、误差的符号是否让关节朝目标走、<code>qfrc_bias</code> 的量级是否与重力矩估算（约 7.8 N·m）同阶。量级差 10 倍，多半是单位或漏了某个关节。</li>
+                    <li><strong>录 CSV 回放</strong>：列至少包含 <code>t, q1..q6, qd1..qd6, tau1..tau6, ee_x, ee_y, ee_z</code>。用 <code>np.savetxt("log.csv", arr, delimiter=",")</code> 落盘，离线用 matplotlib 画“目标 vs 实际”“力矩 vs 时间”。回放能看出在线时来不及看的细节：是持续偏差（重力/符号），还是周期性抖动（控制周期/接触），还是某一关节单独饱和（增益/限位）。</li>
+                    <li><strong>把仿真放慢 10 倍看</strong>：<code>timestep</code> 仍是 0.002 s，但在 viewer 里每步后 <code>time.sleep(0.02)</code>，即 0.002 s 仿真时间对 0.02 s 真实时间，正好 10 倍慢放。重点看“到达目标前有没有冲过头”“停止瞬间有没有回弹”“哪个关节先动”——这些在实时窗口里一闪而过。</li>
+                </ol>
+                <table>
+                    <thead><tr><th>现象</th><th>先查什么</th><th>典型原因</th></tr></thead>
+                    <tbody>
+                        <tr><td>完全不动</td><td><code>ctrl</code> 是否写入、执行器 id 是否对</td><td>忘记赋值、<code>ctrl</code> 全零、viewer 暂停</td></tr>
+                        <tr><td>松手就下垂 / 静差大</td><td>重力补偿符号、<code>qfrc_bias</code> 是否每步更新</td><td>减号写成加号、缓存了初始位形；无补偿残差 5.56°</td></tr>
+                        <tr><td>嗡嗡抖 / 极限环</td><td>控制周期、$k_d$ 是否太小</td><td>20 ms 周期出现 $\pm0.8^\circ$ 极限环</td></tr>
+                        <tr><td>力矩顶满、反而更慢</td><td>峰值 $\tau$ 与上限</td><td>$k_p=320$ 顶到 80 N·m，稳定时间 372 ms</td></tr>
+                        <tr><td>越跑越飞 / 发散</td><td>$k_d$ 符号、控制周期</td><td>负阻尼；100 ms 周期发散（误差 82.3°）</td></tr>
+                    </tbody>
+                </table>
+                <p class="conclusion"><span class="highlight">排错顺序：</span>单位 → 符号 → 时序（先读后算、先写后步）→ 限幅 → 增益 → 前馈。先查前两步，再动后面两步。</p>
+            </div>
+        </section>
+
+        <!-- 21 自检清单 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>本章自检清单</h2>
+                <p>合上课件，逐条自问；能说出“为什么”才算过关，否则回到对应页重读。12 条覆盖接口、回路、PD、重力、轨迹、IK 与安全。</p>
+                <ol>
+                    <li>我能说出位置、速度、力矩三种接口各给执行器什么量，以及为什么本模型的 <code>motor</code> 必须自己补重力。<strong>（第 4 页）</strong></li>
+                    <li>我能画出“$q_{\text{des}}\to$ PD $\to\tau\to$ 动力学 $\to q$”的回路，并区分采样周期（0.002 s）与控制周期。<strong>（第 5 页）</strong></li>
+                    <li>我能用弹簧/阻尼解释 P 与 D，并说出 $k_p$、$k_d$ 的量纲。<strong>（第 6 页）</strong></li>
+                    <li>我能从 $m\ddot e+k_d\dot e+k_pe=0$ 推出 $\zeta=\dfrac{k_d}{2\sqrt{k_pm}}$，并算出 $k_p=80,m=1.2$ 时 $\zeta=1$ 需要 $k_d\approx19.6$。<strong>（第 7 页）</strong></li>
+                    <li>我能写出 $\tau=k_pe+k_d\dot e+g(q)$，并解释 <code>qfrc_bias</code> 为什么含科氏项、低速时能否当重力用。<strong>（第 8 页）</strong></li>
+                    <li>我能默写 20 行控制循环，并说清“先读 $q$、再算 $\tau$、先写 <code>ctrl</code>、再 <code>mj_step</code>”的顺序。<strong>（第 9 页）</strong></li>
+                    <li>我能用 2% 带定义稳定时间、超调、稳态误差，并解释 $k_p=320$ 为什么反而比 80 慢。<strong>（第 10 页）</strong></li>
+                    <li>我能说出线性插值在端点造成速度跳变/加速度冲激，并写出五次多项式的 6 个边界条件。<strong>（第 11 页）</strong></li>
+                    <li>我能从 FK 平方相加推出 $s_3$，再写出 $q_2$，并说出两支解与限位过滤。<strong>（第 13–14 页）</strong></li>
+                    <li>我能写出 DLS 公式，解释 $\lambda$ 过大/过小分别怎样，并对比解析法与数值法的残差与适用场景。<strong>（第 15 页）</strong></li>
+                    <li>我能解释为什么同一末端有多组 $q$、为什么会“跳分支”，以及种子/限位/速率限制各自防什么。<strong>（第 16 页）</strong></li>
+                    <li>我能说出至少四层安全措施（力矩、速度、限位、watchdog、软启动），并知道真机卸力前要先重力保持或抱闸。<strong>（第 19 页）</strong></li>
+                </ol>
+                <p class="conclusion"><span class="highlight">全部打勾后</span>，做下一页的 5 道题；做错 2 道以上，回到清单里对应的两条重读，不要直接开始调参。</p>
+            </div>
+        </section>
+
+        <!-- 22 习题与结论 -->
+        <section class="slide">
+            <div class="slide-content">
+                <h2>自测题与本章结论</h2>
+                <div class="practice-container">
+                    <div class="practice-step">
+                        <h3>问题 1：手推 IK 的 $q_2$</h3>
+                        <p>目标 $(0.30,0.10,1.05)$，已知 $q_1=0.3218$ rad、$q_3=0.8460$ rad。求 $r$、$dz$、$s_3$，再用式 A4-9 算 $q_2$，并与“$q=[0.3218,-0.5092,0.8460]$”对照。</p>
+                        <div class="answer-section">
+                            <p>① $r=\sqrt{0.30^2+0.10^2}=\sqrt{0.10}=0.3162$ m；$dz=1.05-0.95=0.10$ m。</p>
+                            <p>② 分母 $2ab=2\times0.30\times0.49=0.294$；分子 $a^2+b^2-r^2-dz^2=0.09+0.2401-0.10-0.01=0.2201$；$s_3=0.2201/0.294=0.7486$。</p>
+                            <p>③ $\cos q_3=\cos0.8460=0.6626$，$\sin q_3=0.7490$；$b\cos q_3=0.49\times0.6626=0.3247$，$a-b\sin q_3=0.30-0.49\times0.7490=-0.0670$。</p>
+                            <p>④ $\operatorname{atan2}(r,dz)=\operatorname{atan2}(0.3162,0.10)=1.264$ rad（$72.4^\circ$）；$\operatorname{atan2}(0.3247,-0.0670)=1.774$ rad（$101.7^\circ$）。</p>
+                            <p>⑤ $q_2=1.264-1.774=-0.510$ rad $\approx-0.509$ rad（$-29.2^\circ$），与给定值一致（末位差来自中间四舍五入）。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 2：算 $k_d$ 使 $\zeta=1$</h3>
+                        <p>取 $m=1.2$、$k_p=80$、$k_d=8$。求当前 $\zeta$；若要把 $\zeta$ 提到 1，$k_d$ 应为多少？若 $k_p$ 改成 320，临界阻尼的 $k_d$ 又是多少？</p>
+                        <div class="answer-section">
+                            <p>① $\zeta=\dfrac{k_d}{2\sqrt{k_pm}}=\dfrac{8}{2\sqrt{80\times1.2}}=\dfrac{8}{2\sqrt{96}}=\dfrac{8}{19.596}=0.408\approx0.41$。</p>
+                            <p>② $\zeta=1$ 时 $k_d=2\sqrt{k_pm}=2\sqrt{96}=19.596\approx19.6\ \text{N·m·s/rad}$。</p>
+                            <p>③ $k_p=320$ 时 $k_d=2\sqrt{320\times1.2}=2\sqrt{384}=2\times19.596=39.2\ \text{N·m·s/rad}$；本课用 32，$\zeta=32/39.2=0.816$，接近临界但仍欠阻尼。</p>
+                            <p>④ 注意：这只是选初值。$k_p=320$ 的实测峰值力矩已经顶到 80 N·m，$\zeta$ 再接近 1 也救不了饱和；先看执行器上限，再谈阻尼比。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 3：判断哪段代码错了</h3>
+                        <p>下面三行各自错在哪？给出修正。</p>
+                        <pre><code class="language-python">data.ctrl[:] = q_des
+tau = kp * (q_des - q) - kd * qd - data.qfrc_bias[:6]
+q3 = np.arcsin(s3)          # 只算这一支，没有检查 s3</code></pre>
+                        <div class="answer-section">
+                            <p>① 第一行：<code>motor</code> 执行器的 <code>ctrl</code> 是<strong>力矩</strong>，不是角度。把 <code>q_des</code> 直接写进去，等于给了一个数值上等于角度的力矩。修正：先用 PD + 重力算出 <code>tau</code>，再写 <code>data.ctrl[:] = np.clip(tau, lo, hi)</code>。</p>
+                            <p>② 第二行：重力项符号反了。<code>qfrc_bias</code> 应该<strong>加</strong>，不是减；减号等于把重力补偿了两遍，静差更大。修正：<code>tau = kp*(q_des-q) + kd*(0-qd) + data.qfrc_bias[:6]</code>。</p>
+                            <p>③ 第三行：没检查 $|s_3|\le1$，不可达时 <code>arcsin</code> 返回 <code>nan</code>；也没算第二支 $q_3=\pi-\arcsin s_3$，更没做限位过滤和种子选择。修正：先判 $|s_3|&gt;1$ 返回 <code>None</code>，再遍历两支、包到 $[-\pi,\pi]$、按 j2/j3 限位过滤，最后选离种子最近的一组。</p>
+                            <p>④ 三行分别对应本章三个高频错误：<strong>接口量纲、重力符号、多解/不可达</strong>。调试时按这个顺序查，比调增益有效。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 4：给跟踪误差选前馈</h3>
+                        <p>五次多项式跟踪的 RMSE 是 0.78°（有重力补偿）。现在想把误差再降一个量级，四个方案：A. 把 $k_p$ 从 80 提到 320；B. 增加 $M(q)\ddot q_d+C(q,\dot q)\dot q$ 前馈；C. 把 $k_d$ 加倍；D. 把 $T$ 从 1.5 s 缩短一半。选哪个？说明其余三个为什么不行。</p>
+                        <div class="answer-section">
+                            <p><strong>选 B。</strong>当前前馈只有 $g(q)$，运动所需的惯性力矩 $M\ddot q_d$ 与科氏力矩 $C\dot q$ 全靠 PD 误差“现场生成”；把这两项前馈进去，PD 只需修正模型误差，跟踪误差会显著下降（本章未测这个新数字，不虚构）。</p>
+                            <p>A 不行：$k_p=320$ 的阶跃峰值已经顶到 80 N·m 饱和，稳定时间反而从 276 ms 变成 372 ms；跟踪时饱和会让误差更大。</p>
+                            <p>C 不行：$k_d$ 只增加阻尼，减少振荡，不提供稳态/惯性前馈；加倍还会让响应变迟钝，误差不会降一个量级。</p>
+                            <p>D 不行：$T$ 缩短意味着同样的角度变化需要更大加速度，$M\ddot q_d$ 更大，而前馈仍然只有重力，误差只会变大。</p>
+                            <p>一句话：<strong>PD 负责“修正”，前馈负责“预测”</strong>；想让跟踪误差小，先补全前馈，而不是把反馈增益拉爆。</p>
+                        </div>
+                    </div>
+                    <div class="practice-step">
+                        <h3>问题 5：多解、跳分支与工作空间</h3>
+                        <p>目标 $(0.35,-0.15,0.95)$ 的解析 IK 有两支解 A、B（见第 16 页）。1）为什么不能随机选一支？2）如果目标沿 $+x$ 方向移到半径超过 0.790 m，会发生什么？3）为什么关节空间直线插值不能让末端走直线？</p>
+                        <div class="answer-section">
+                            <p>1）两支都精确到达同一位置，但 B 的 $q_2=-178.7^\circ$ 超出 j2 的 $\pm100.3^\circ$。随机选可能命令关节穿过整个工作空间猛甩，撞限位或扯线缆；即使都在限位内，突然换支也会让 $q_d$ 跳变、力矩饱和。正确做法：限位过滤 + 选离当前种子最近的解 + 速率限制。</p>
+                            <p>2）本臂最大半径 0.790 m。超过后 $s_3=(a^2+b^2-r^2-dz^2)/(2ab)$ 会小于 $-1$，$\arcsin$ 无实数解，解析 IK 返回“不可达”；数值 DLS 则会发现残差降不下去，或在奇异附近给出很大的 $dq$。控制器应报错/停住，而不是继续追一个到不了的目标。</p>
+                            <p>3）因为 FK 是非线性的：$x=a\sin q_2+b\cos(q_2+q_3)$ 等式中 $q$ 与 $x$ 不是线性关系。让 $q(t)$ 走直线，$x(t)$ 自然是曲线；要让 $x(t)$ 走直线，必须每个周期解 IK 得到非线性的 $q_d(t)$，并承担奇异附近关节速度变大的代价。</p>
+                        </div>
+                    </div>
+                </div>
+                <p class="conclusion"><span class="highlight">本章三个必须内化的心智模型：</span>① <strong>接口决定你写什么</strong>——<code>motor</code> 收力矩，位置/速度接口把内环交给驱动器；② <strong>PD 是弹簧 + 阻尼，重力前馈消静差</strong>，轨迹要位置/速度/加速度连续，否则力矩会冲击；③ <strong>IK 是多解的几何问题</strong>——解析法快而准但依赖几何，数值法稳而近似但依赖种子，选解必须限位 + 最近种子 + 速率限制。下一章 <a href="arm-5-tasks.html">《从运动到任务：抓取与放置》</a> 把 PD、轨迹、IK 串成状态机；接触与力控在第 9 章展开。</p>
+            </div>
+        </section>
+
+        <div class="progress-bar-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button id="prevBtn">上一页</button>
+            <span id="slide-counter">1 / 22</span>
+            <button id="nextBtn">下一页</button>
+        </div>
+    </main>
+    <script src="../prism/prism.js"></script>
+    <script src="../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script src="./js/math.js"></script>
+    <script src="./js/answers.js"></script>
+    <script src="./js/ppt.js"></script>
+    <script src="./js/nav.js"></script>
+    <script src="../shared/ai-chat/js/chat-with-ai.js" data-subject="具身智能（Embodied AI）课程"></script>
+</body>
+</html>

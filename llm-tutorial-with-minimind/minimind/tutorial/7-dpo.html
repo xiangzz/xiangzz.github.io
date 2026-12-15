@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="../../../prism/prism.css">
     <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
     <script>mermaid.initialize({ startOnLoad: true, theme: 'neutral' });</script>
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
 </head>
 <body>
     <main id="presentation">
@@ -616,6 +617,111 @@
             </div>
         </section>
 
+
+
+
+        <!-- ======== notes-part: part_dpo_math 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>DPO 推导（一）：从 RLHF 目标反解奖励</h3>
+                <h4>KL 约束下的最优策略存在闭式解</h4>
+                <p>RLHF 的目标是在奖励与 KL 约束之间找平衡：</p>
+                <p>$$\max_{\pi}\ \mathbb{E}_{x\sim\mathcal{D},\,y\sim\pi(y\mid x)}\big[r(x,y)\big]-\beta\,D_{\mathrm{KL}}\big[\pi(y\mid x)\,\|\,\pi_{\mathrm{ref}}(y\mid x)\big]$$</p>
+                <p>对概率分布做变分求极值，可以直接写出它的精确最优策略 $\pi_r$：</p>
+                <p>$$\pi_r(y\mid x)=\frac{1}{Z(x)}\,\pi_{\mathrm{ref}}(y\mid x)\,\exp\!\left(\frac{1}{\beta}r(x,y)\right),\qquad Z(x)=\sum_{y}\pi_{\mathrm{ref}}(y\mid x)\exp\!\left(\frac{1}{\beta}r(x,y)\right)$$</p>
+                <h4>两边取对数，把奖励写成策略比</h4>
+                <p>$$r(x,y)=\beta\log\frac{\pi_r(y\mid x)}{\pi_{\mathrm{ref}}(y\mid x)}+\beta\log Z(x)$$</p>
+                <div class="intro-block">
+                    <p><strong>卡点在哪</strong>：配分函数 $Z(x)$ 要对所有可能回答 $y$ 求和，根本算不出来。下一步就是看 DPO 怎么把它彻底消掉。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>DPO 推导（二）：代入 Bradley-Terry 消掉 Z(x)</h3>
+                <h4>偏好模型只看两个回答的奖励差</h4>
+                <p>Bradley-Terry 模型用两个回答的奖励之差给出人类偏好概率：</p>
+                <p>$$P(y_w\succ y_l\mid x)=\sigma\big(r(x,y_w)-r(x,y_l)\big)$$</p>
+                <p>把上一页的 $r(x,y)$ 代入差值中，$Z(x)$ 只依赖 $x$ 不依赖 $y$，两项相减<strong>恰好抵消</strong>：</p>
+                <p>$$r(x,y_w)-r(x,y_l)=\beta\log\frac{\pi_\theta(y_w\mid x)}{\pi_{\mathrm{ref}}(y_w\mid x)}-\beta\log\frac{\pi_\theta(y_l\mid x)}{\pi_{\mathrm{ref}}(y_l\mid x)}$$</p>
+                <h4>代入负对数似然即得 DPO 损失</h4>
+                <p>$$\begin{aligned}
+                    \mathcal{L}_{\mathrm{DPO}}(\pi_\theta;\pi_{\mathrm{ref}})
+                    &=-\mathbb{E}_{(x,y_w,y_l)\sim\mathcal{D}}\!\left[\log\sigma\!\left(\beta\log\frac{\pi_\theta(y_w\mid x)}{\pi_{\mathrm{ref}}(y_w\mid x)}\right.\right.\\
+                    &\qquad\qquad\qquad\qquad\qquad\left.\left.-\,\beta\log\frac{\pi_\theta(y_l\mid x)}{\pi_{\mathrm{ref}}(y_l\mid x)}\right)\right]
+                    \end{aligned}$$</p>
+                    <p>括号里的两项对数差，就是 MiniMind 源码里的 <code>pi_logratios - ref_logratios</code>。</p>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>DPO 的梯度：为什么它自带“难样本加权”</h3>
+                <h4>定义隐式奖励并对参数 $\theta$ 求导</h4>
+                <p>记隐式奖励 $\hat{r}_\theta(x,y)=\beta\log\dfrac{\pi_\theta(y\mid x)}{\pi_{\mathrm{ref}}(y\mid x)}$，对 $\mathcal{L}_{\mathrm{DPO}}$ 求梯度：</p>
+                <p>$$\begin{aligned}
+                    \nabla_\theta\mathcal{L}_{\mathrm{DPO}}&=-\beta\,\mathbb{E}_{(x,y_w,y_l)\sim\mathcal{D}}\!\Big[\underbrace{\sigma\big(\hat{r}_\theta(x,y_l)-\hat{r}_\theta(x,y_w)\big)}_{\text{排错时权重大}}\\
+                    &\qquad\qquad\qquad\cdot\big(\nabla_\theta\log\pi_\theta(y_w\mid x)-\nabla_\theta\log\pi_\theta(y_l\mid x)\big)\Big]
+                    \end{aligned}$$</p>
+                    <table>
+                        <thead><tr><th>部分</th><th>作用</th></tr></thead>
+                        <tbody>
+                            <tr><td>$\nabla_\theta\log\pi_\theta(y_w\mid x)-\nabla_\theta\log\pi_\theta(y_l\mid x)$</td><td>抬高好回答 $y_w$ 的概率，压低差回答 $y_l$ 的概率</td></tr>
+                            <tr><td>权重 $\sigma(\hat{r}_\theta(x,y_l)-\hat{r}_\theta(x,y_w))$</td><td>若模型把好坏<strong>排反了</strong>（$\hat{r}_l&gt;\hat{r}_w$），权重接近 $1$，重罚；若已拉开差距，权重趋近 $0$</td></tr>
+                        </tbody>
+                    </table>
+                    <div class="intro-block">
+                        <p>如果去掉权重只做对比，模型会把已经学好的样本越推越远直至崩坏；有了这个 $\sigma$ 门控，更新自动聚焦在“还排错的样本”上。</p>
+                    </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>DPO 家族演进：IPO、KTO、ORPO 与 SimPO</h3>
+                <table>
+                    <thead><tr><th>算法</th><th>目标函数</th><th>解决 DPO 的什么缺陷</th></tr></thead>
+                    <tbody>
+                        <tr>
+                            <td><strong>IPO</strong></td>
+                            <td>$\big(h_\pi(y_w,y_l)-\frac{1}{2\tau}\big)^2$</td>
+                            <td>用平方损失取代 $\log\sigma$，给偏好差设有限目标 $\frac{1}{2\tau}$，避免确定偏好下 KL 失效</td>
+                        </tr>
+                        <tr>
+                            <td><strong>KTO</strong></td>
+                            <td>$\lambda_y-v\big(\beta(r_\theta(x,y)-z_0)\big)$</td>
+                            <td>参考点从 $y_l$ 换成 $z_0=\mathrm{KL}(\pi_\theta\|\pi_{\mathrm{ref}})$，<strong>无需成对数据</strong>，单条好/坏标签即可训</td>
+                        </tr>
+                        <tr>
+                            <td><strong>ORPO</strong></td>
+                            <td>$\mathcal{L}_{\mathrm{SFT}}-\lambda\log\sigma\!\big(\log\frac{\mathrm{odds}(y_w)}{\mathrm{odds}(y_l)}\big)$</td>
+                            <td>去掉 $\pi_{\mathrm{ref}}$，把 SFT 与偏好对比合为单阶段，节省一半显存</td>
+                        </tr>
+                        <tr>
+                            <td><strong>SimPO</strong></td>
+                            <td>$-\log\sigma\!\big(\frac{\beta}{|y_w|}\log\pi_\theta(y_w)-\frac{\beta}{|y_l|}\log\pi_\theta(y_l)-\gamma\big)$</td>
+                            <td>去掉 $\pi_{\mathrm{ref}}$ 并除以长度 $|y|$，消除长度偏置，目标与推理打分对齐</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>从 DPO 到 SimPO：为什么要除以序列长度 |y|</h3>
+                <h4>MiniMind 源码里的求和写法隐藏着长度偏置</h4>
+                <pre><code class="language-python"># 教程「dpo_loss」页：对所有有效 token 的 log_prob 直接求和
+ref_log_probs = (ref_log_probs * mask).sum(dim=1)
+policy_log_probs = (policy_log_probs * mask).sum(dim=1)</code></pre>
+                <p>展开成公式，DPO 隐式奖励是逐 token 对数比的<strong>总和</strong>而非均值：</p>
+                <p>$$r_\theta(x,y)=\beta\sum_{t=1}^{|y|}\Big[\log\pi_\theta(y_t\mid x,y_{&lt;t})-\log\pi_{\mathrm{ref}}(y_t\mid x,y_{&lt;t})\Big]$$</p>
+                <p>而解码评测时衡量回答好坏看的是<strong>长度归一化的平均对数似然</strong> $\frac{1}{|y|}\log\pi_\theta(y\mid x)$。SimPO 直接把它作为奖励并加间隔 $\gamma&gt;0$，同时省去参考模型 $\pi_{\mathrm{ref}}$。</p>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_dpo_math 结束 ======== -->
+
         <section class="slide">
             <div class="slide-content">
                 <h3>logits 转概率</h3>
@@ -1182,6 +1288,46 @@ del ref_outputs, ref_logits, ref_log_probs, outputs, logits, policy_log_probs</c
             </div>
         </section>
 
+
+
+
+        <!-- ======== notes-part: part_dpo_diag 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>进阶诊断（一）：DPO 训练后输出越来越长怎么办</h3>
+                <h4>双重放大机制</h4>
+                <ol>
+                    <li><strong>算法偏置</strong>：标准 DPO 的 $\log\pi_\theta(y\mid x)=\sum_{t=1}^{|y|}\log\pi_\theta(y_t\mid x,y_{&lt;t})$ 随 $|y|$ 累加，梯度同样正比于序列长度；当 $|y_w|&gt;|y_l|$ 时，长回答获得更强正向梯度。</li>
+                    <li><strong>数据偏置</strong>：人工或 LLM-as-a-Judge 标注的偏好数据往往 $\mathbb{E}[|y_w|]&gt;\mathbb{E}[|y_l|]$，算法与数据叠加，训练后期极易产生冗长废话与 OOD 长度爆炸。</li>
+                </ol>
+                <h4>三种工程修法</h4>
+                <table>
+                    <thead><tr><th>方案</th><th>做法</th></tr></thead>
+                    <tbody>
+                        <tr><td><strong>SimPO（长度归一化）</strong></td><td>用 $\frac{\beta}{|y|}\log\pi_\theta(y\mid x)$ 替代求和，从目标上切断长度累积</td></tr>
+                        <tr><td><strong>R-DPO（长度正则）</strong></td><td>在 logit 里加上 $\alpha(|y_w|-|y_l|)$ 惩罚项，抑制长序列过拟合</td></tr>
+                        <tr><td><strong>SamPO（数据均衡）</strong></td><td>从 chosen 与 rejected 中随机下采样相同数量 token 参与梯度计算</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>进阶诊断（二）：chosen 和 rejected 概率同时下降</h3>
+                <h4>似然位移（Likelihood Displacement）的梯度条件</h4>
+                <p>DPO 只保证 $r_w-r_l$ 增大，不保证 $a=\log\pi_\theta(y_w\mid x)$ 上升。记 $g_w=\nabla_\theta a$、$g_l=\nabla_\theta b$、$c=\beta\sigma(-\beta m)&gt;0$，按 $\Delta\theta=\eta c(g_w-g_l)$ 更新后，一阶变化为：</p>
+                <p>$$\Delta a=\eta c\big(\|g_w\|_2^2-\langle g_w,g_l\rangle\big),\qquad \Delta b=\eta c\big(\langle g_w,g_l\rangle-\|g_l\|_2^2\big)$$</p>
+                <p>当样本过于相似、满足 $\|g_w\|_2^2&lt;\langle g_w,g_l\rangle&lt;\|g_l\|_2^2$ 时，<strong>两条概率曲线同时下降</strong>（间隔 $\Delta m=\eta c\|g_w-g_l\|_2^2$ 仍在增大），概率质量流向其他回答。</p>
+                <h4>两种修法</h4>
+                <ul>
+                    <li><strong>DPO + NLL（LLaMA 3.1 做法）</strong>：加上 chosen 的 SFT 损失 $\ell_{\mathrm{mix}}=\ell_{\mathrm{DPO}}-\frac{\alpha}{|y_w|}\log\pi_\theta(y_w\mid x)$，直接锚定正样本概率。</li>
+                    <li><strong>DPO-Positive</strong>：当 $r_w&lt;0$ 时在 $\log\sigma$ 内加罚项 $-\lambda\max(0,-r_w)$，惩罚 chosen 相对 $\pi_{\mathrm{ref}}$ 的概率下跌。</li>
+                </ul>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_dpo_diag 结束 ======== -->
+
         <section class="slide">
             <div class="slide-content">
                 <h3>动手练习</h3>
@@ -1383,6 +1529,26 @@ python trainer/train_dpo.py --beta 0.5 --save_weight dpo_050</code></pre>
     </div>
     <script src="../../../prism/prism.js"></script>
     <script src="../../../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script>
+        // 公式渲染：$$…$$ 块级，$…$ 与 \(…\) 行内；跳过代码块
+        document.addEventListener('DOMContentLoaded', function () {
+            if (typeof renderMathInElement !== 'function') return;
+            renderMathInElement(document.body, {
+                delimiters: [
+                    { left: '$$', right: '$$', display: true },
+                    { left: '\\[', right: '\\]', display: true },
+                    { left: '$', right: '$', display: false },
+                    { left: '\\(', right: '\\)', display: false }
+                ],
+                throwOnError: false,
+                errorColor: '#C2410C',
+                strict: false,
+                ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option']
+            });
+        });
+    </script>
     <script src="./references/slide-nav.js"></script>
     <script src="./references/slide-toc.js"></script>
     <script src="../../../shared/ai-chat/js/chat-with-ai.js" data-subject="MiniMind 大语言模型从零训练教程"></script>

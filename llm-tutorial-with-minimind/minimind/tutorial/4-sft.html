@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="../../../prism/prism.css">
     <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
     <script>mermaid.initialize({ startOnLoad: true, theme: 'neutral' });</script>
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
 </head>
 <body>
     <main id="presentation">
@@ -231,6 +232,59 @@
                 <p>我们只想让它学"1+1等于2"这部分。</p>
             </div>
         </section>
+
+
+
+
+        <!-- ======== notes-part: part_sft_math 开始 ======== -->
+        <section class="slide">
+            <div class="slide-content">
+                <h3>SFT 的数学定义：条件自回归负对数似然</h3>
+                <h4>单样本损失：只对回答序列 $\mathbf{y}$ 求条件似然</h4>
+                <p>给定提示词 $\mathbf{x}=(x_1,\dots,x_m)$ 与目标回答 $\mathbf{y}=(y_1,\dots,y_n)$，SFT 最大化在 $\mathbf{x}$ 条件下自回归生成 $\mathbf{y}$ 的对数概率：</p>
+                <p>$$\mathcal{L}_{\mathrm{SFT}}(\phi;\mathbf{x},\mathbf{y})=-\frac{1}{n}\sum_{t=1}^{n}\log P_\phi\big(y_t\mid x_1,\dots,x_m,\,y_1,\dots,y_{t-1}\big)$$</p>
+                <p>整个微调数据集 $\mathcal{D}=\{(\mathbf{x}^i,\mathbf{y}^i)\}_{i=1}^N$ 上的优化目标为：</p>
+                <p>$$\phi^*=\arg\min_\phi\frac{1}{N}\sum_{i=1}^{N}\Big[-\frac{1}{|\mathbf{y}^i|}\sum_{t=1}^{|\mathbf{y}^i|}\log P_\phi\big(y_t^i\mid \mathbf{x}^i,\,y_{&lt;t}^i\big)\Big]$$</p>
+                <div class="intro-block">
+                    <p>因果注意力（Causal Mask）保证预测 $y_t$ 时只能看到 $\mathbf{x}$ 和前文 $y_{&lt;t}$，因此可以整条序列并行算完所有位置的交叉熵。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>Pre-train 与 SFT 的本质区别：指示掩码 m_t</h3>
+                <h4>用一个统一公式看清两阶段差在哪</h4>
+                <p>把拼接后的完整序列记为 $\mathbf{z}=[\mathbf{x};\mathbf{y}]$，引入逐 token 掩码 $m_t\in\{0,1\}$：</p>
+                <p>$$\mathcal{L}(\phi)=-\frac{1}{\sum_t m_t}\sum_{t}m_t\log P_\phi(z_t\mid z_{&lt;t})$$</p>
+                <table>
+                    <thead><tr><th>阶段</th><th>掩码 $m_t$ 取值</th><th>PyTorch <code>labels</code></th><th>为什么这样设</th></tr></thead>
+                    <tbody>
+                        <tr><td><strong>Pre-train</strong></td><td>全序列 $m_t\equiv 1$</td><td>所有位置均保留真实 ID</td><td>无监督学习语言分布，每个词都要预测</td></tr>
+                        <tr><td><strong>SFT</strong></td><td>Prompt 段 $m_t=0$，Response 段 $m_t=1$</td><td>Prompt 填 <code>-100</code>（<code>ignore_index</code>）</td><td>用户提问是条件不是答案，拟合提问会引入噪声</td></tr>
+                    </tbody>
+                </table>
+                <div class="intro-block">
+                    <p><strong>Pre-Norm vs Post-Norm 补充结论</strong>：同等设置下 Pre-Norm 训练更稳，但 SFT 后在下游任务的迁移上限往往略逊于带稳态缩放的 Post-Norm / DeepNorm。</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="slide">
+            <div class="slide-content">
+                <h3>SFT 的两个顽疾：复读机现象与灾难性遗忘</h3>
+                <h4>1. 怎么抑制“复读机”（推理期重复惩罚公式）</h4>
+                <p>对已经生成过的历史词集合 $g$，把对应 logit 除以惩罚系数 $\theta&gt;1$（若 logit 为负则乘 $\theta$，MiniMind 与 HF 一致），拉低重复概率：</p>
+                <p>$$p_i=\frac{\exp\!\big(x_i / (T\cdot I(i\in g))\big)}{\sum_j\exp\!\big(x_j / (T\cdot I(j\in g))\big)},\qquad I(c)=\begin{cases}\theta &amp; c\text{ 为真}\\ 1 &amp; \text{否则}\end{cases}$$</p>
+                <p>还可叠加 <code>no_repeat_ngram_size=n</code>（已出现的 $n$-gram 候选 logit 置 $-\infty$）与对比解码。</p>
+                <h4>2. 怎么缓解特定领域 SFT 导致通用能力退化</h4>
+                <ul>
+                    <li><strong>通用数据回放（Rehearsal）</strong>：在下游 SFT 数据中按比例混入通用指令或预训练语料，锚定原分布。</li>
+                    <li><strong>控制偏移幅度</strong>：调低学习率（如教程从 <code>5e-4</code> 降到 <code>1e-5</code>）、减少 epoch 或改用 LoRA；训后也可与基座权重做线性插值平均。</li>
+                </ul>
+            </div>
+        </section>
+        <!-- ======== notes-part: part_sft_math 结束 ======== -->
 
         <section class="slide">
             <div class="slide-content">
@@ -1271,6 +1325,26 @@ $ python train_full_sft.py</code></pre>
 
     <script src="../../../prism/prism.js"></script>
     <script src="../../../prism/prism-autoloader.min.js"></script>
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/auto-render.min.js"></script>
+    <script>
+        // 公式渲染：$$…$$ 块级，$…$ 与 \(…\) 行内；跳过代码块
+        document.addEventListener('DOMContentLoaded', function () {
+            if (typeof renderMathInElement !== 'function') return;
+            renderMathInElement(document.body, {
+                delimiters: [
+                    { left: '$$', right: '$$', display: true },
+                    { left: '\\[', right: '\\]', display: true },
+                    { left: '$', right: '$', display: false },
+                    { left: '\\(', right: '\\)', display: false }
+                ],
+                throwOnError: false,
+                errorColor: '#C2410C',
+                strict: false,
+                ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option']
+            });
+        });
+    </script>
     <script src="./references/slide-nav.js"></script>
     <script src="./references/slide-toc.js"></script>
     <script src="../../../shared/ai-chat/js/chat-with-ai.js" data-subject="MiniMind 大语言模型从零训练教程"></script>
