@@ -19,7 +19,7 @@
 
 工具会越来越多（真实的智能体动辄几十个），所以需要**集中管理**：登记一次，菜单自动生成；执行走统一入口，任何异常都接得住。
 
-![配图 6-1：工具注册表](../images/ch06-01-registry.png)
+![配图 6-1：工具注册表](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch06-01-registry.png/webp)
 
 🖼️ **配图 6-1 · 工具注册表**（建议保存为 `images/ch06-01-registry.png`）
 
@@ -131,7 +131,7 @@ if __name__ == "__main__":
 
 把 4 个工具全部注册后，你会发现一个神奇现象：**你根本不用写任何"选择工具"的逻辑**——模型读着菜单和问题，自己决定点哪道菜。问时间它点 `get_now`，问天气它点 `get_weather`，问算术它点 `calculator`。
 
-![配图 6-2：模型自主路由](../images/ch06-02-routing.png)
+![配图 6-2：模型自主路由](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch06-02-routing.png/webp)
 
 这种"按问题自动分发"的行为叫**工具路由（tool routing）**，是模型基于语义理解免费送给你的。第 12 章会讨论工具太多时（几十上百个）如何优化这个环节。
 
@@ -271,7 +271,7 @@ if __name__ == "__main__":
 
 > **错误不是事故，是观察结果。把错误如实告诉模型，让它自己调整。**
 
-![配图 6-3：error as observation](../images/ch06-03-error-observation.png)
+![配图 6-3：error as observation](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch06-03-error-observation.png/webp)
 
 🖼️ **配图 6-3 · 错误是观察结果**（建议保存为 `images/ch06-03-error-observation.png`）
 
@@ -343,7 +343,7 @@ chat_and_show("用计算器算一下 9999999999999999999999999999999999999999999
 
 这解释了为什么第 5 章封装时我们要写 `for call in msg.tool_calls`——不是防御性编程，而是**模型真的会这么干**。这也带来一个重要好处：多个独立查询可以**并行执行**（用线程/异步），省一半等待时间。
 
-![配图 6-4：并行工具调用](../images/ch06-04-parallel.png)
+![配图 6-4：并行工具调用](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch06-04-parallel.png/webp)
 
 🖼️ **配图 6-4 · 并行点菜**（建议保存为 `images/ch06-04-parallel.png`）
 

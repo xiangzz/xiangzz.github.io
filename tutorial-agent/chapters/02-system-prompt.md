@@ -19,7 +19,7 @@
 
 > **系统提示词（System Prompt）= 你写给模型的"岗位说明书"**，它定义了模型是谁、遵守什么规则、输出什么格式。
 
-![配图 2-1：人格面具示意图](../images/ch02-01-persona.png)
+![配图 2-1：人格面具示意图](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch02-01-persona.png/webp)
 
 为什么它如此重要？因为你要做的不是"聊天玩具"，而是**专用智能体**：翻译器就该只输出译文，客服就该用公司口径，数据分析员就该只吐数字。**裸模型是通才，通才意味着不可控；系统提示词是把通才雕琢成专才的刻刀。**
 
@@ -79,7 +79,7 @@ print(chat([
 
 想象你在做一个翻译 API：上游是模型，下游是你的程序。如果模型高兴时输出译文、不高兴时输出"好的，这句话可以这样翻译：……"，下游程序就没法稳定工作。所以专才的第二要素是**输出约束**：规定只输出什么、不输出什么、什么格式。
 
-![配图 2-2：输出约束示意图](../images/ch02-02-constraints.png)
+![配图 2-2：输出约束示意图](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch02-02-constraints.png/webp)
 
 🖼️ **配图 2-2 · 输出约束是一份合同**（建议保存为 `images/ch02-02-constraints.png`）
 
@@ -135,7 +135,7 @@ A 场景下，模型很可能输出"这句话可以翻译为：……"之类的�
 
 约束多了以后，随手写会乱。业界通用做法是把系统提示词组织成**四个区块**：
 
-![配图 2-3：系统提示词四段式模板](../images/ch02-03-template.png)
+![配图 2-3：系统提示词四段式模板](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch02-03-template.png/webp)
 
 ```text
 # 身份（Role）    你是谁，擅长什么

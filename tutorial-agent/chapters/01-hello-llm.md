@@ -19,7 +19,7 @@
 
 **大语言模型（LLM）就是一个"文字接龙机器"**。你给它一段文字（提示词），它根据海量文本中学到的规律，预测"接下来最可能出现什么字"，一个字一个字地接下去。
 
-![配图 1-1：大模型文字接龙示意图](../images/ch01-01-text-completion.png)
+![配图 1-1：大模型文字接龙示意图](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch01-01-text-completion.png/webp)
 
 它有三个你必须知道的特点：
 
@@ -145,7 +145,7 @@ python ch1_hello.py
 | `user` | 用户 | 提问、下指令 |
 | `assistant` | 模型自己 | 模型说过的话（也是它"记忆"的一部分） |
 
-![配图 1-2：三种角色示意图](../images/ch01-02-roles.png)
+![配图 1-2：三种角色示意图](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch01-02-roles.png/webp)
 
 一个关键认知：**模型只看 messages 列表来决定说什么**。如果你在列表里塞一条 `assistant` 消息，模型就把它当成"自己已经说过的话"——这个技巧马上就能看到威力。
 
@@ -207,7 +207,7 @@ print("C（接龙被操纵）:", chat(messages_c))
 - `temperature → 1.0`：正常发挥。
 - `temperature → 1.5+`：经常抽到冷门词。有创造力，也可能语无伦次。
 
-![配图 1-3：温度旋钮示意图](../images/ch01-03-temperature.png)
+![配图 1-3：温度旋钮示意图](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch01-03-temperature.png/webp)
 
 什么时候用低温度？让模型**提取信息、输出 JSON、执行工具**的时候——我们要它准，不要它创造（第 3、5 章会默认调低）。什么时候用高温度？起名字、写文案、头脑风暴。
 
@@ -254,7 +254,7 @@ print(chat(question, temperature=1.5))
 
 模型本来就是逐词生成的，但默认 API 会**等全文写完才一次性返回**。长回答时用户会盯着空屏幕干等。打开 `stream=True`，服务器就会把每个词生成时立刻推给你——这就是 ChatGPT 界面"打字机效果"的原理。
 
-![配图 1-4：流式输出示意图](../images/ch01-04-streaming.png)
+![配图 1-4：流式输出示意图](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch01-04-streaming.png/webp)
 
 🖼️ **配图 1-4 · 流式输出**（建议保存为 `images/ch01-04-streaming.png`）
 

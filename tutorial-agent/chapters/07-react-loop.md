@@ -21,7 +21,7 @@
 
 模型先想"我需要什么信息"，决定调用某个工具；程序执行工具，把结果回传；模型看着结果再想"够了吗？还缺什么？"——如此循环，直到它认为可以回答用户。**"推理"和"行动"交替进行，行动的结果反过来滋养推理**——这就是 2022 年论文《ReAct: Synergizing Reasoning and Acting in Language Models》提出的模式，也是现代 Agent 框架的公共底座。
 
-![配图 7-1：ReAct 循环](../images/ch07-01-react-loop.png)
+![配图 7-1：ReAct 循环](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch07-01-react-loop.png/webp)
 
 🖼️ **配图 7-1 · ReAct 循环**（建议保存为 `images/ch07-01-react-loop.png`）
 
@@ -161,7 +161,7 @@ if __name__ == "__main__":
 
 智能体循环一旦跑起来，最大的痛点是**黑盒**：它点了什么菜、拿到了什么结果、为什么继续循环？排查错误、评估质量、建立信任，全都需要把过程打印出来。生产系统里这叫**可观测性（observability）**，最朴素的形式就是结构化日志。
 
-![配图 7-2：过程可见化](../images/ch07-02-trace.png)
+![配图 7-2：过程可见化](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch07-02-trace.png/webp)
 
 🖼️ **配图 7-2 · 打开黑盒**（建议保存为 `images/ch07-02-trace.png`）
 
@@ -262,7 +262,7 @@ if __name__ == "__main__":
 
 第 6 章说过 error as observation。在循环里，它的威力翻倍：**工具报错后，下一轮思考会看到错误，主动换方法**。但硬币的另一面是：模型也可能反复失败、原地打转，所以必须配上**停止条件**（出口二）和**体面的失败话术**。
 
-![配图 7-3：自我纠错](../images/ch07-03-self-heal.png)
+![配图 7-3：自我纠错](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch07-03-self-heal.png/webp)
 
 🖼️ **配图 7-3 · 从错误中爬出来**（建议保存为 `images/ch07-03-self-heal.png`）
 

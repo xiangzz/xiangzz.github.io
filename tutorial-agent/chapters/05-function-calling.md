@@ -68,7 +68,7 @@ print(chat([{"role": "user", "content": "请精确计算 183472 乘以 928451 �
 
 调用 API 时多传一个 `tools` 参数，里面列出每个工具的**说明书**：叫什么名字、干什么用、需要什么参数。这份说明书写成 JSON Schema 格式——注意它和第 3 章的 schema 思想一脉相承。
 
-![配图 5-1：工具声明像一张菜单](../images/ch05-01-menu.png)
+![配图 5-1：工具声明像一张菜单](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch05-01-menu.png/webp)
 
 **`description` 字段极其重要**：模型就是靠读它来决定"什么时候用这个工具、怎么填参数"。写菜单给谁看？给一个看不见你的代码、只读得到文字的大脑看。
 
@@ -158,7 +158,7 @@ for call in msg.tool_calls:
 
 ### 概念：一次工具调用的完整往返
 
-![配图 5-2：工具调用完整回合](../images/ch05-02-roundtrip.png)
+![配图 5-2：工具调用完整回合](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch05-02-roundtrip.png/webp)
 
 完整回合共五步：
 
@@ -261,7 +261,7 @@ print("最终回答：", final.choices[0].message.content)
 
 每写一个智能体就复制一遍五步太蠢了。封装一个 `run_tool_round()`，把"点菜—执行—回传—回答"藏进去。**这个函数就是未来 ReAct 循环的胚胎**。
 
-![配图 5-3：从回合到循环](../images/ch05-03-to-loop.png)
+![配图 5-3：从回合到循环](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch05-03-to-loop.png/webp)
 
 🖼️ **配图 5-3 · 回合的封装**（建议保存为 `images/ch05-03-to-loop.png`）
 

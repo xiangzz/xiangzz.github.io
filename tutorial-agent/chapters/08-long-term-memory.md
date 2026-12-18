@@ -24,7 +24,7 @@
 
 > **长期记忆 = 存在磁盘上的、按条管理的"关于用户的事实"**，在新会话开始时挑选 relevant 的部分注入上下文。
 
-![配图 8-1：短期与长期记忆](../images/ch08-01-two-memories.png)
+![配图 8-1：短期与长期记忆](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch08-01-two-memories.png/webp)
 
 🖼️ **配图 8-1 · 双记忆系统**（建议保存为 `images/ch08-01-two-memories.png`）
 
@@ -77,7 +77,7 @@ print(session.send("我叫什么？"))          # 同一进程内：记得
 
 记忆的载体不需要花哨：一个 JSON 文件足够撑起教学和中小型应用。核心动作只有两个：**退出前 dump，启动时 load**。
 
-![配图 8-2：对话写入磁盘](../images/ch08-02-persist.png)
+![配图 8-2：对话写入磁盘](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch08-02-persist.png/webp)
 
 🖼️ **配图 8-2 · 落盘**（建议保存为 `images/ch08-02-persist.png`）
 
@@ -165,7 +165,7 @@ AI >  你叫小明呀。
 
 对话里 90% 是寒暄和过程，值得长期保存的是**事实**：身份（"我是后端程序员"）、偏好（"不吃香菜"）、决定（"项目改到周四"）。提取这个动作本身交给模型做最合适——**用第 3 章的结构化输出，让模型输出"事实列表"**：
 
-![配图 8-3：记忆提取](../images/ch08-03-extract.png)
+![配图 8-3：记忆提取](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch08-03-extract.png/webp)
 
 🖼️ **配图 8-3 · 从对话提炼事实**（建议保存为 `images/ch08-03-extract.png`）
 
@@ -278,7 +278,7 @@ assistant: 是呀，适合出门走走。"""
 
 长期记忆的价值在**下一场对话开始的那一秒**兑现：把档案柜里的相关事实拼进系统提示词，模型开口就是"老朋友"的语气。
 
-![配图 8-4：带着记忆醒来](../images/ch08-04-wake.png)
+![配图 8-4：带着记忆醒来](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch08-04-wake.png/webp)
 
 🖼️ **配图 8-4 · 新会话注入记忆**（建议保存为 `images/ch08-04-wake.png`）
 

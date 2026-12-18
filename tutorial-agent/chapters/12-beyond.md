@@ -19,7 +19,7 @@
 
 第 11 章的一号机是**单体智能体**。但有些任务天然需要不同"视角"：写方案的需要创意，审方案的需要挑剔。**多智能体（Multi-Agent）**就是让多个提示词各异的智能体互相协作——再次强调：它们背后往往是**同一个模型**，不同的只是人格与职责。
 
-![配图 12-1：多智能体团队](../images/ch12-01-team.png)
+![配图 12-1：多智能体团队](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch12-01-team.png/webp)
 
 🖼️ **配图 12-1 · 多智能体团队**（建议保存为 `images/ch12-01-team.png`）
 
@@ -87,7 +87,7 @@ if __name__ == "__main__":
 
 **检索是重点**。工业级方案用 embedding 向量 + 向量数据库做语义检索；入门版用**关键词重合度**就够跑通思想：
 
-![配图 12-2：RAG 检索](../images/ch12-02-rag.png)
+![配图 12-2：RAG 检索](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch12-02-rag.png/webp)
 
 🖼️ **配图 12-2 · 图书馆管理员**（建议保存为 `images/ch12-02-rag.png`）
 
@@ -153,7 +153,7 @@ if __name__ == "__main__":
 
 还记得第 7 章那个十几行的循环吗？现在你可以坦然地读任何框架文档了，因为你知道每个名词对应你写过的哪段代码：
 
-![配图 12-3：手写与框架的对应](../images/ch12-03-frameworks.png)
+![配图 12-3：手写与框架的对应](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch12-03-frameworks.png/webp)
 
 | 你手写过的 | 框架里的名字（以 LangChain/LangGraph 为例） |
 |---|---|

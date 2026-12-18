@@ -21,7 +21,7 @@
 {"date": "2026-09-02", "time": "15:00", "event": "会议"}
 ```
 
-![配图 3-1：结构化输出桥梁示意图](../images/ch03-01-bridge.png)
+![配图 3-1：结构化输出桥梁示意图](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch03-01-bridge.png/webp)
 
 > **一句定调：没有结构化输出，就没有工具调用，也就没有 Agent。** 第 5 章模型"点菜式"地告诉你"帮我调用 get_weather(北京)"，靠的就是这章的技术。
 
@@ -101,7 +101,7 @@ response_format={"type": "json_object"}
 
 打开后，**服务端保证**返回的字符串一定是合法 JSON——不是靠模型自觉，而是解码阶段就有硬约束兜底。
 
-![配图 3-2：JSON 模式开关示意图](../images/ch03-02-json-mode.png)
+![配图 3-2：JSON 模式开关示意图](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch03-02-json-mode.png/webp)
 
 🖼️ **配图 3-2 · JSON 模式：焊死的输出管道**（建议保存为 `images/ch03-02-json-mode.png`）
 
@@ -156,7 +156,7 @@ print("解析成功：", data)
          └─ 否 → 把错误信息发回模型 → 重新生成（最多 N 次）
 ```
 
-![配图 3-3：校验修复循环](../images/ch03-03-repair-loop.png)
+![配图 3-3：校验修复循环](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch03-03-repair-loop.png/webp)
 
 这个循环是全书第一个"智能体模式"——**模型出错了，不是程序崩溃，而是模型自我修正**。第 7 章的 ReAct 循环、第 9 章的重规划，都是同一个思想的放大版。
 

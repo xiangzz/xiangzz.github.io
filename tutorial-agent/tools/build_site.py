@@ -7,7 +7,6 @@
 import html
 import json
 import re
-import shutil
 from pathlib import Path
 
 import markdown
@@ -51,7 +50,9 @@ STYLE_PREFIX = (
 
 CP_RE = re.compile(r"^- \[( |x)\] (\d+\.\d+) (.+?)\s*$")
 TODO_RE = re.compile(r"^- \[( |x)\] (.+?)\s*$")
-IMG_RE = re.compile(r"^!\[([^\]]*)\]\(\.\./images/([\w\-]+\.png)\)\s*$")
+IMG_BASE = "https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/"
+IMG_RE = re.compile(
+    r"^!\[([^\]]*)\]\((?:\.\./images/|" + re.escape(IMG_BASE) + r")([\w\-]+\.png)(?:/webp)?\)\s*$")
 FENCE_RE = re.compile(r"^```([\w:+-]*)\s*$")
 FILE_MARK_RE = re.compile(r"^<!-- file: (.+?) -->\s*$")
 
@@ -174,17 +175,11 @@ def mermaid_card(code: str) -> str:
 
 
 def fig_card(alt: str, fname: str) -> str:
-    img = SITE / "images" / fname
     title = alt or fname
-    if img.exists():
-        inner = f'<img src="images/{fname}" alt="{esc(title)}" loading="lazy">'
-        cls = "figcard has-img"
-    else:
-        inner = (f'<div class="fig-stage"><span class="fig-mark">🖼️</span>'
-                 f'<span class="fig-note">配图待生成 · Prompt 见下方卡片</span></div>')
-        cls = "figcard"
-    return (f'<figure class="{cls}"><figcaption><span>{esc(title)}</span>'
-            f'<code>{esc(fname)}</code></figcaption>{inner}</figure>')
+    src = f"{IMG_BASE}{fname}/webp"
+    return (f'<figure class="figcard has-img"><figcaption><span>{esc(title)}</span>'
+            f'<code>{esc(fname)}</code></figcaption>'
+            f'<img src="{src}" alt="{esc(title)}" loading="lazy"></figure>')
 
 
 def preprocess(text: str, *, prompts_page: bool = False, chap_no: int = 0):
@@ -382,10 +377,6 @@ def first_h1(raw: str) -> str:
 
 
 def main():
-    (SITE / "images").mkdir(parents=True, exist_ok=True)
-    for png in (ROOT / "images").glob("*.png"):
-        shutil.copy(png, SITE / "images" / png.name)
-
     # 载入 TypeScript 对照代码
     ts_dir = ROOT / "typescript"
     if ts_dir.exists():

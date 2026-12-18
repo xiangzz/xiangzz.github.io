@@ -28,7 +28,7 @@ Plan-and-Execute 模式：
 
 > 实战经验：很多模型（GLM、DeepSeek 等）会把 JSON 包进 \`\`\`json 围栏里输出，所以第 9 章起所有 `json.loads` 前都先剥围栏——第 3 章说过，永远不要信任模型的原始输出。
 
-![配图 9-1：先看地图再上路](../images/ch09-01-map.png)
+![配图 9-1：先看地图再上路](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch09-01-map.png/webp)
 
 🖼️ **配图 9-1 · 规划是先看地图**（建议保存为 `images/ch09-01-map.png`）
 
@@ -75,7 +75,7 @@ agent_loop_trace(
 
 Plan-and-Execute 用三次角色分工完成任务，注意**它们其实都是同一个模型**，只是提示词不同：
 
-![配图 9-2：Plan-and-Execute 流程](../images/ch09-02-plan-execute.png)
+![配图 9-2：Plan-and-Execute 流程](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch09-02-plan-execute.png/webp)
 
 ```text
 ① 规划器 Planner：  任务 → JSON 步骤清单（第 3 章技术）
@@ -188,7 +188,7 @@ if __name__ == "__main__":
 - **步内自愈**（第 7 章已实现）：小失败执行器自己重试；
 - **重规划**（本关）：步骤**结构性失败**时，把"原计划 + 已完成的结果 + 失败原因"交回规划器，生成剩余的新计划。
 
-![配图 9-3：重规划](../images/ch09-03-replan.png)
+![配图 9-3：重规划](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch09-03-replan.png/webp)
 
 🖼️ **配图 9-3 · 重规划闭环**（建议保存为 `images/ch09-03-replan.png`）
 
@@ -274,7 +274,7 @@ if __name__ == "__main__":
 
 前两关永远只生成**一条**计划。但规划质量波动很大。**思维树（Tree of Thought, ToT）**的思路：让模型生成多个候选方案，**用明确的标准给每个方案打分，选最优执行**；执行中途还能剪掉劣质分支。
 
-![配图 9-4：思维树](../images/ch09-04-tot.png)
+![配图 9-4：思维树](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch09-04-tot.png/webp)
 
 🖼️ **配图 9-4 · 思维树：分叉与择优**（建议保存为 `images/ch09-04-tot.png`）
 

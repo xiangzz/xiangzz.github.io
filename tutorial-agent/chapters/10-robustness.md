@@ -23,7 +23,7 @@
 - 工具依赖的外部服务**说挂就挂**；
 - 用户输入一张 10MB 的文本，账单和上下文双双爆炸。
 
-![配图 10-1：演示与产品的鸿沟](../images/ch10-00-gap.png)
+![配图 10-1：演示与产品的鸿沟](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch10-00-gap.png/webp)
 
 > **健壮性的目标不是"永不失败"，而是：失败可预期、可恢复、可解释、有底线。**
 
@@ -47,7 +47,7 @@
 1. **指数退避（backoff）**：第 1 次失败等 1 秒，第 2 次等 2 秒，第 3 次等 4 秒……避免在服务最拥堵时火上浇油；
 2. **抖动（jitter）**：在等待时长上叠加随机量，避免成千上万个客户端"整齐划一"地同时重试。
 
-![配图 10-1：指数退避曲线](../images/ch10-01-backoff.png)
+![配图 10-1：指数退避曲线](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch10-01-backoff.png/webp)
 
 🖼️ **配图 10-1 · 指数退避 + 抖动**（建议保存为 `images/ch10-01-backoff.png`）
 
@@ -145,7 +145,7 @@ def chat_stable(messages, **kwargs):
 | **致命**（重试无益） | 鉴权失败 401、参数错误 400、余额不足 | 立刻上报，修配置去 |
 | **业务失败**（请求成功但事没办成） | 工具返回 `{"error": ...}`、模型拒绝回答 | 当观察结果交给上层（第 6/7 章） |
 
-![配图 10-2：错误分诊台](../images/ch10-02-triage.png)
+![配图 10-2：错误分诊台](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch10-02-triage.png/webp)
 
 🖼️ **配图 10-2 · 错误分诊台**（建议保存为 `images/ch10-02-triage.png`）
 
@@ -222,7 +222,7 @@ def robust_chat(messages, **kwargs):
 ④ 确定性兜底话术（规则代码生成）      → 服务兜底
 ```
 
-![配图 10-3：优雅降级](../images/ch10-03-fallback.png)
+![配图 10-3：优雅降级](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch10-03-fallback.png/webp)
 
 🖼️ **配图 10-3 · 降级三连**（建议保存为 `images/ch10-03-fallback.png`）
 
@@ -292,7 +292,7 @@ if __name__ == "__main__":
 
 最后一层免疫是**事前防御**——在危险发生前拦住它：
 
-![配图 10-4：防护栏与预算](../images/ch10-04-guardrails.png)
+![配图 10-4：防护栏与预算](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch10-04-guardrails.png/webp)
 
 - **输入防护栏**：超长输入截断/拒收，防上下文爆炸与账单爆炸；
 - **行为白名单**：模型能用的工具只能是注册表里登记过的（第 6 章的 `execute` 已实现）；

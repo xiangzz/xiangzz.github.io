@@ -19,7 +19,7 @@
 
 错。模型是纯函数：`f(messages) → 回复`。同样输入永远同样能力，它一个字都不记得。你在 ChatGPT 里感觉到的"记忆"，是产品把**历史消息重新塞回每次请求**的结果。
 
-![配图 4-1：金鱼记忆示意图](../images/ch04-01-goldfish.png)
+![配图 4-1：金鱼记忆示意图](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch04-01-goldfish.png/webp)
 
 这个认知决定了本章的全部工程：**所谓"给智能体加记忆"，就是决定"每次请求时往 messages 里塞什么、塞多少"。**
 
@@ -78,7 +78,7 @@ messages = [
 
 注意 **assistant 消息必须放回**：那是"模型自己说过的话"，删掉它，模型会人格分裂（它不记得自己答应过什么）。
 
-![配图 4-2：消息列表累积成记忆](../images/ch04-02-history.png)
+![配图 4-2：消息列表累积成记忆](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch04-02-history.png/webp)
 
 🖼️ **配图 4-2 · 记忆 = 越长越长的消息列表**（建议保存为 `images/ch04-02-history.png`）
 
@@ -136,7 +136,7 @@ print(session.send("我叫什么？我最喜欢什么水果？"))   # 同一个 
 
 所以工程上不能无限追加，最常见的策略是**滑动窗口**：永远只保留最近 N 条消息，老的自然淘汰。
 
-![配图 4-3：滑动窗口示意图](../images/ch04-03-sliding-window.png)
+![配图 4-3：滑动窗口示意图](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch04-03-sliding-window.png/webp)
 
 🖼️ **配图 4-3 · 滑动窗口**（建议保存为 `images/ch04-03-sliding-window.png`）
 
@@ -205,7 +205,7 @@ print(session.send("我们对话里出现过的最小数字是几？"))
 
 滑动窗口是"硬丢"，更聪明的做法是：**丢掉原文之前，先让模型把旧对话压缩成一段摘要**，把摘要放进 system 里传下去——几百轮对话可以压成几句话，像大象一样什么都记得，又像金鱼一样轻。
 
-![配图 4-4：摘要记忆示意图](../images/ch04-04-summary.png)
+![配图 4-4：摘要记忆示意图](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch04-04-summary.png/webp)
 
 🖼️ **配图 4-4 · 摘要记忆**（建议保存为 `images/ch04-04-summary.png`）
 

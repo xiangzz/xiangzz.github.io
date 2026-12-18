@@ -27,7 +27,7 @@
 | 工具箱 | `tools.py` | 第 5、6 章 | 工具注册与执行 |
 | 大脑总成 | `agent.py` | 第 7、9 章 | ReAct 循环 + 记忆沉淀 |
 
-![配图 11-1：一号机总架构](../images/ch11-00-architecture.png)
+![配图 11-1：一号机总架构](https://s1.tuoguanyun.cn/autoupload/d75wz/tutorial-agent/ch11-00-architecture.png/webp)
 
 🖼️ **配图 11-1 · 一号机的总架构**（建议保存为 `images/ch11-00-architecture.png`）
 
